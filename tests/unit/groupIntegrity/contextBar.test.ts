@@ -140,3 +140,15 @@ describe("page-side availability of the whole-design commands (S, P)", () => {
     expect(editor).toContain('} else if (command.op === "finishToLevel") {\n        void finishToLevel(command.groupId);');
   });
 });
+
+describe("Build 0133: the legacy floating Group Editing capsule is retired in the native edition only (S)", () => {
+  it("the capsule renders only without a native document; the browser keeps it; its functions remain (per-level Done/Cancel in the rows, whole-session in the bar)", () => {
+    expect(editor).toContain("{openGroup && !nativeDocument ? (\n        <div className=\"open-group-banner\" role=\"status\">");
+    expect(editor).toContain('overhangWarning ? (openGroup && !nativeDocument ? " stacked-2" : " stacked-1")');
+    expect(editor).toContain("onClick={() => requestCancelOpenGroup()} disabled={openGroupBusy}>{t(\"common.cancel\")}");   // the browser's capsule still works
+  });
+  it("the edge-treatment warning the capsule carried is kept as the bar title's tooltip (the layout does not change)", () => {
+    expect(editor).toContain('note={openGroups[openGroups.length - 1].original.edgeTreatments?.length ? t("group.editingEdgeWarning").trim() : undefined}');
+    expect(read("apps/web/src/components/workplane/GroupEditingContextBar.tsx")).toContain("title={note ? `Editing Group ${name}. ${note}` : `Editing Group ${name}`}");
+  });
+});

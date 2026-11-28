@@ -12,13 +12,15 @@ export type GroupEditingContextBarProps = {
   name: string;
   state: SurroundingsState;
   busy: boolean;
+  /** A warning that belongs to the group being edited (edge treatments that the rebuild loses): the tooltip of the title; the layout does not change. */
+  note?: string;
   onOpacity: (value: number) => void;
   onReferences: (value: boolean) => void;
   onDone: () => void;
   onCancel: () => void;
 };
 
-export function GroupEditingContextBar({ name, state, busy, onOpacity, onReferences, onDone, onCancel }: GroupEditingContextBarProps) {
+export function GroupEditingContextBar({ name, state, busy, note, onOpacity, onReferences, onDone, onCancel }: GroupEditingContextBarProps) {
   const percent = Math.round(state.opacity * 100);
   const disabled = referencesCheckboxDisabled(state);
   return (
@@ -34,7 +36,7 @@ export function GroupEditingContextBar({ name, state, busy, onOpacity, onReferen
           <span>Use as references</span>
         </label>
       </div>
-      <div className="context-bar-centre" title={`Editing Group ${name}`}>
+      <div className="context-bar-centre" title={note ? `Editing Group ${name}. ${note}` : `Editing Group ${name}`}>
         <span className="context-bar-title">Editing Group {name}</span>
       </div>
       <div className="context-bar-right">

@@ -21652,6 +21652,7 @@ export function LayerlingEditor({
           name={displayShapeName(openGroups[openGroups.length - 1].original)}
           state={surroundings}
           busy={openGroupBusy}
+          note={openGroups[openGroups.length - 1].original.edgeTreatments?.length ? t("group.editingEdgeWarning").trim() : undefined}
           onOpacity={(value) => setSurroundings((current) => setSurroundingsOpacity(current, value))}
           onReferences={(value) => setSurroundings((current) => setUseAsReferences(current, value))}
           onDone={() => void finishAllOpenGroups()}
@@ -21724,7 +21725,8 @@ export function LayerlingEditor({
           {projectUnsaved.detail ? <small className="unsaved-design-detail">{t("notice.designNotSavedDetail", { detail: projectUnsaved.detail })}</small> : null}
         </div>
       ) : null}
-      {openGroup ? (
+      {/* Build 0132: the native app has the Workspace Context Bar and the sidebar row buttons; the legacy floating capsule remains in the browser edition only. */}
+      {openGroup && !nativeDocument ? (
         <div className="open-group-banner" role="status">
           <span>
             {t("group.editing", { path: openGroups.map((level) => displayShapeName(level.original)).join(" › ") })}
@@ -21735,7 +21737,7 @@ export function LayerlingEditor({
         </div>
       ) : null}
       {overhangLine ? (
-        <div className={`overhang-figures${overhangWarning ? (openGroup ? " stacked-2" : " stacked-1") : ""}`} role="status" data-testid="overhang-figures">
+        <div className={`overhang-figures${overhangWarning ? (openGroup && !nativeDocument ? " stacked-2" : " stacked-1") : ""}`} role="status" data-testid="overhang-figures">
           <span className="overhang-figures-swatch" aria-hidden="true" />
           <span>{overhangFiguresText(overhangLine)}</span>
         </div>
