@@ -106,7 +106,7 @@ export async function rebuildGroupFromParts(original: WorkplaneShape, parts: Wor
       ? await buildSketchLoftFromSelection(buildFrom)
       : operation === "bundle"
       ? { group: groupedShape(buildFrom) }
-      : await buildGroupedShapeOffThread(buildFrom, context.triangleLimit, context.signal, { clearHoles: Boolean(context.strict), unionHoles: Boolean(context.strict) });
+      : await buildGroupedShapeOffThread(buildFrom, context.triangleLimit, context.signal, { clearHoles: Boolean(context.strict), unionHoles: Boolean(context.strict), keepNestedGroups: Boolean(context.strict) });
   const quality: GroupBuildQuality | undefined = "quality" in result ? (result.quality as GroupBuildQuality | undefined) : undefined;
   const name = displayShapeName(original);
   if (!result.group) {

@@ -45,6 +45,11 @@ export type GroupBuildOptions = {
   clearHoles?: boolean;
   /** Build 0126 (native Done): a group of imported-mesh HOLES only gets one kernel union of them as its body (it fails, and Done refuses, when that cannot be made) instead of the meshes laid together. */
   unionHoles?: boolean;
+  /**
+   * Build 0134 (native Done): a constituent group stays one group of its own. Without this a group that shows its parts in 2+ colours (Multicolor on, or an older group that never chose) is opened into its
+   * parts when it is brought into another group (#418), which is meant for the Group command with a hole but dissolved such a constituent when Done rebuilt its parent.
+   */
+  keepNestedGroups?: boolean;
 };
 
 export type GroupBuildResult = {
@@ -3240,7 +3245,7 @@ async function groupWhenHolesClearSolids(booleanSelection: WorkplaneShape[], gro
 export async function buildGroupedShapeFromSelection(selected: WorkplaneShape[], triangleLimit: number, options: GroupBuildOptions = {}): Promise<GroupBuildResult> {
   takeHoleFillTally();
   // What the group carries as its parts; the cut itself is made from what was selected.
-  const groupable = withMulticolorGroupsOpened(selected);
+  const groupable = options.keepNestedGroups ? selected : withMulticolorGroupsOpened(selected);
   const booleanSelection = expandGroupsForBoolean(selected);
   const hasSolid = booleanSelection.some((shape) => !shape.hole);
   // A bundle's hole can sit in a bundle inside it, one level deeper than the selection is opened here: then the group
