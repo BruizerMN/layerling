@@ -42,7 +42,7 @@ import { createThreadGeometry } from "@/lib/threadGeometry";
 import { createSpringGeometry } from "@/lib/springGeometry";
 import { textDisplayGeometry } from "@/lib/textFill";
 import { loadedManifoldRuntime, manifoldRevision, requestManifoldRuntime } from "@/lib/manifoldHandle";
-import { buildGroupDisplayMesh } from "@/lib/editorBooleans";
+import { buildGroupDisplayMesh, restoreGroupedChildren } from "@/lib/editorBooleans";
 import { boundsForShapesOfVertices } from "@/lib/editorMeshCore";
 import { customFontRevision } from "@/lib/textFonts";
 import { rulerTicks } from "@/lib/rulerDimensions";
@@ -3212,6 +3212,19 @@ export function getPartColoredMeshGeometry(shape: WorkplaneShape): THREE.BufferG
   return geometry;
 }
 
+/**
+ * Build 0135: a part that is itself a group showing its parts in their own colours (a nested Multicolor group) is probed as its parts, in the same frame, so the parent's surface takes the colours of THOSE parts.
+ * Probed as one body it gave white: a vertex-coloured material's base colour is white. The editable hierarchy is untouched (this is only the list of colour sources); bundles keep their own rendering, and a group
+ * that does not show its part colours stays one body in its colour.
+ */
+function withOwnPartColors(parts: WorkplaneShape[]): WorkplaneShape[] {
+  return parts.flatMap((part) => (
+    !part.hole && !part.hidden && part.groupedShapes?.length && part.groupOperation !== "bundle" && groupShowsPartColors(part)
+      ? withOwnPartColors(restoreGroupedChildren(part))
+      : [part]
+  ));
+}
+
 export function buildPartColoredMeshGeometry(
   mesh: NonNullable<WorkplaneShape["importedMesh"]>,
   parts: WorkplaneShape[],
@@ -3219,7 +3232,7 @@ export function buildPartColoredMeshGeometry(
   // The parts in the frame of the mesh: both are stored around the group's
   // centre, standing on its lowest point.
   const solids: PartColorSolid[] = [];
-  parts.forEach((part) => {
+  withOwnPartColors(parts).forEach((part) => {
       if (part.hole || part.hidden) return;
       const object = createShapeObject(part, false, undefined, false);
       object.updateMatrixWorld(true);

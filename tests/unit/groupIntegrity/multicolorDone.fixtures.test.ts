@@ -7,9 +7,12 @@ import { exportLylProject, importLylProject } from "@/lib/lylProject";
 import { DEFAULT_SNAP_GRID, DEFAULT_WORKPLANE_WORKSPACE } from "@/lib/workplaneSettings";
 import { rebuildGroupFromParts } from "@/lib/groupReconstruction";
 import type { WorkplaneShape } from "@/types/layerling";
+import * as THREE from "three";
+import { buildPartColoredMeshGeometry } from "@/components/workplane/viewportShapeObjects";
+import { rememberManifoldRuntime } from "@/lib/manifoldHandle";
 import { assertKernelLive, fixturePath, flatLeaves, loadFixture, maxVertexDeviation, startKernel, TRIANGLE_LIMIT } from "./support";
 
-beforeAll(async () => { kernel.runtime = Promise.resolve(await startKernel()); await assertKernelLive(); });
+beforeAll(async () => { const rt = await startKernel(); kernel.runtime = Promise.resolve(rt); rememberManifoldRuntime(rt as never); await assertKernelLive(); });
 
 /* Build 0134, real document (LAYERLING_INTEGRITY_FIXTURES, saud-fresh.lyl = Bill's fresh SAUD Waiting Room copy): the Tracks assembly, Multicolor switched on for every constituent group, through the PRODUCTION strict Done. */
 const base = (shapes: WorkplaneShape[]) => ({ projectId: "p", projectName: "t", createdAt: 1, modifiedAt: 2, shapes, history: [editorHistoryEntry(shapes, [])], historyIndex: 0, assets: [], workspace: DEFAULT_WORKPLANE_WORKSPACE, snapGrid: DEFAULT_SNAP_GRID, placementElevation: 0 });
@@ -69,4 +72,32 @@ describe.skipIf(!fixturePath("saud-fresh.lyl"))("saud-fresh.lyl: Tracks, Multico
       for (const n of names) expect(reopened.shapes[0].groupedShapes!.find((c) => c.name === n)?.groupedShapes?.length).toBe(2);
     }, 300000);
   }
+  it("Build 0135: SURFACE colours of Tracks after Bill's workflow match the original (renderer data, share of triangles per colour)", async () => {
+    const project = await loadFixture(fixturePath("saud-fresh.lyl")!);
+    const tracks = project.shapes.find((s) => s.name === "Tracks" && s.groupedShapes?.length)!;
+    const share = (g: WorkplaneShape) => {
+      const geo = buildPartColoredMeshGeometry(g.importedMesh!, g.groupedShapes!);
+      expect(geo, "the renderer builds part colours for Tracks").toBeTruthy();
+      const col = geo!.getAttribute("color"); const out = new Map<string, number>();
+      for (let i = 0; i < col.count; i += 3) { const h = new THREE.Color(col.getX(i), col.getY(i), col.getZ(i)).getHexString(); out.set(h, (out.get(h) ?? 0) + 1); }
+      const total = [...out.values()].reduce((a, b) => a + b, 0);
+      return new Map([...out].map(([h, n]) => [h, n / total]));
+    };
+    const before = share(tracks);
+    const opened = restoreGroupedChildren(tracks, undefined, { keepPartVisibility: true }).map((p) => ({ ...p, locked: false }));
+    const pairs: [WorkplaneShape, WorkplaneShape][] = [];
+    for (let i = 0; i + 1 < opened.length; i += 1) if (opened[i].groupedShapes?.length && opened[i].name === "Group" && opened[i + 1].name === "Box") { pairs.push([opened[i], opened[i + 1]]); i += 1; }
+    const replaced = new Map<string, WorkplaneShape>(); const dropped = new Set<string>();
+    for (const [k, [a, b]] of pairs.entries()) { const built = await buildGroupedShapeFromSelection([a, b], TRIANGLE_LIMIT); replaced.set(a.id, { ...built.group!, name: `Track base ${k + 1}`, multicolor: true } as WorkplaneShape); dropped.add(b.id); }
+    const parts = opened.flatMap((p) => (replaced.has(p.id) ? [replaced.get(p.id)!] : dropped.has(p.id) ? [] : [p]));
+    const r = await rebuildGroupFromParts(tracks, parts, { triangleLimit: TRIANGLE_LIMIT, strict: true, opened });
+    if (!r.group) throw new Error(`refused: ${"failure" in r ? r.failure : ""}`);
+    const after = share(r.group);
+    console.log("COLOURS before", JSON.stringify([...before].map(([h, v]) => [h, +v.toFixed(3)])), "after", JSON.stringify([...after].map(([h, v]) => [h, +v.toFixed(3)])));
+    expect(after.get("ffffff") ?? 0).toBeLessThan((before.get("ffffff") ?? 0) + 0.01);
+    for (const [h, v] of before) expect(Math.abs((after.get(h) ?? 0) - v), `colour ${h}`).toBeLessThan(0.03);
+    const reopened = await importLylProject(await exportLylProject(base([r.group]) as never));
+    const again = share(reopened.shapes[0]);
+    for (const [h, v] of after) expect(Math.abs((again.get(h) ?? 0) - v), `reopened ${h}`).toBeLessThan(1e-6);
+  }, 300000);
 });
