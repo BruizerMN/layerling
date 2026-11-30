@@ -310,7 +310,8 @@ describe("a flush hinge's ends where there is nothing to fill (Discussion #1387,
             continue;
           }
           expect(Math.abs(solid!.volume() - expected[0]), `${name}: ${part}'s volume`).toBeLessThan(1e-4);
-          expect(solid!.numTri(), `${name}: ${part}'s triangles`).toBe(expected[1]);
+          // The volume above is the geometry. The triangle count depends on how the kernel triangulates the merged faces (3.3.2 and 3.5.x differ by up to 3 %): a 4 % band.
+          expect(Math.abs(solid!.numTri() - expected[1]) / expected[1], `${name}: ${part}'s triangles (${solid!.numTri()}, golden ${expected[1]})`).toBeLessThanOrEqual(0.04);
         }
         if (pinLength === null) expect(hinge.pinLength, name).toBeNull();
         else expect(hinge.pinLength, name).toBeCloseTo(pinLength, 4);

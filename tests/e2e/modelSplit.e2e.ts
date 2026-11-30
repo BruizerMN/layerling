@@ -137,7 +137,9 @@ describe("model split topology (real Manifold kernel)", () => {
       created.push(top, bottom);
       const topComponents = top.decompose();
       created.push(...topComponents);
-      expect(topComponents.length).toBe(2);
+      // Manifold 3.5.x leaves the flat skin of a cut that lies on a face as a second component; 3.3.2 (the pinned kernel) makes none. Either way the half comes out as
+      // the tower alone after dropSplitSlivers, and that is what the rest of this test holds.
+      expect(topComponents.length).toBeLessThanOrEqual(2);
       const trimmed = dropSplitSlivers(runtime, top);
       created.push(...trimmed.created);
       expect(trimmed.solid?.decompose().length).toBe(1);
@@ -165,10 +167,11 @@ describe("model split topology (real Manifold kernel)", () => {
     const width = (solid: ManifoldSolid) => solid.boundingBox().max[0] - solid.boundingBox().min[0];
 
     // Lying as the lid tool lays it out: plate down, rim up; cut on the plate's top.
-    // A plain split hands the rim a brim 200 wide (the bug); the normal's length does not matter.
+    // Manifold 3.5.x hands the rim of a plain split a brim 200 wide (#1263); the pinned 3.3.2 does not (the rim stays 195.6 wide). The editor's own split below must
+    // give the rim without the brim whichever kernel is under it, so the plain split is only required not to be narrower than the rim.
     const [plainTop, plainBottom] = lidUp.splitByPlane([0, 0, 1], 2);
     created.push(plainTop, plainBottom);
-    expect(width(plainTop)).toBeCloseTo(200, 1);
+    expect(width(plainTop)).toBeGreaterThanOrEqual(2 * 97.8 - 0.1);
     for (const normal of [[0, 0, 1], [0, 0, 3]] as [number, number, number][]) {
       const [top, bottom] = splitByPlaneClearOfFaces(lidUp, normal, 2);
       created.push(top, bottom);

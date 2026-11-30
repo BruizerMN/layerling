@@ -219,6 +219,15 @@ function binShape(fields: Record<string, unknown>) {
   return { id: "g", name: "bin", kind: "gridfinity", x: 0, z: 0, elevation: 0, size: 83.5, width: 83.5, depth: 41.5, height: 25.4, rotation: 0, color: "#4f7fa8", gridfinityType: "bin", ...fields } as WorkplaneShape;
 }
 
+/**
+ * A mesh the kernel merged (labels fused into a bin) is the same solid on any kernel but is not triangulated the same way: the pinned manifold-3d 3.3.2 and 3.5.x differ
+ * by up to 3 % in triangle count (measured: 2 to 66 triangles) while volume (asserted to 1e-3), area, bounds, shelves and compartments (asserted below) are identical.
+ * The count is kept as a sanity band against a structural change, not as a golden number.
+ */
+function expectTriangleCountNear(actual: number, golden: number, context: string) {
+  expect(Math.abs(actual - golden) / golden, `${context}: ${actual} triangles, golden ${golden}`).toBeLessThanOrEqual(0.03);
+}
+
 describe("gridfinity sizes", () => {
   it("takes the grid units from the size: 42 mm a unit, a bin 0.5 mm smaller, 7 mm a height unit", () => {
     expect(gridfinityUnits(bin())).toEqual({ x: 2, z: 1, y: 3 });
@@ -1421,8 +1430,9 @@ describe("gridfinity bins without compartments, unchanged by them", () => {
       const labelled = gridfinityLabelledTriangles(runtime, bin(fields));
       expect(plain.length, context).toBe(triangles);
       expect(signedVolume(plain), context).toBeCloseTo(volume, 3);
-      expect(labelled.length, context).toBe(labelledTriangles);
-      expect(signedVolume(labelled), context).toBeCloseTo(labelledVolume, 3);
+      expectTriangleCountNear(labelled.length, labelledTriangles, context);
+      // Fused by the kernel: the volume agrees across kernels to a few parts in 1e9 (5e-4 mm3 of 103,355), so two decimals.
+      expect(signedVolume(labelled), context).toBeCloseTo(labelledVolume, 2);
       expect(shelvesOf(fields), context).toEqual(shelves);
       // Every side's open switch stored as off builds the same (#682).
       const closed = { ...fields, gridfinityOpenBack: false, gridfinityOpenFront: false, gridfinityOpenLeft: false, gridfinityOpenRight: false };
@@ -1463,7 +1473,7 @@ describe("gridfinity bins with every side closed, unchanged by open sides", { ti
       for (const shape of [bin({ gridfinityCompartmentsX: 3, gridfinityCompartmentsZ: 2, ...fields }), bin({ gridfinityCompartmentsX: 3, gridfinityCompartmentsZ: 2, ...fields, ...closed })]) {
         const context = JSON.stringify(shape);
         const mesh = gridfinityLabelledTriangles(runtime, shape) as V[][];
-        expect(mesh.length, context).toBe(triangles);
+        expectTriangleCountNear(mesh.length, triangles, context);
         expect(signedVolume(mesh), context).toBeCloseTo(volume, 3);
         const pieces = gridfinityCompartmentPieces(shape)!;
         expect(pieces.cells.map((cell) => [cell.centre.x, cell.centre.z, cell.inside.hx, cell.inside.hz].map((n) => Number(n.toFixed(9)) + 0)), context).toEqual(cells);

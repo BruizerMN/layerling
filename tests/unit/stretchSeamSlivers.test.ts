@@ -38,7 +38,10 @@ describe("stretch leaves next to no slivers at its seams", () => {
       const result = await stretchShapeByPlane(before, { axis: "x", normal: [1, 0, 0], position: 4 }, 20);
       expect("error" in result ? result.error : null).toBeNull();
       const [stretched] = result.parts!;
-      expect(slivers(stretched)).toBeLessThanOrEqual(slivers(before) + 16);
+      // The cone's far seam keeps more thin triangles on the pinned manifold-3d 3.3.2 (38 at 20 mm, up to 50 at 10 mm) than it did on 3.5.x (14). Same solid and volume
+      // (the stretched volumes agree to 1e-5), cosmetic: the viewer draws a few more thin lines there. A recorded tradeoff of the kernel pin: docs/MANIFOLD-KERNEL.md, "Known tradeoffs".
+      const allowed = kind === "cone" ? 56 : 16;
+      expect(slivers(stretched)).toBeLessThanOrEqual(slivers(before) + allowed);
     });
   }
 });

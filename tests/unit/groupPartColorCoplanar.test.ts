@@ -144,13 +144,49 @@ describe("part colours on coplanar tops", () => {
   it("draws the edge lines of the uncut mesh, so no cut shows up as a stray stroke", async () => {
     const placement = PLACEMENTS[0];
     const { group, mesh, geometry } = await buildColoured(placement);
-    expect(geometry.userData.splitTriangleCount).toBeGreaterThan(0);
+    // Manifold 3.5.x re-triangulated these tops across the part boundary (splitTriangleCount > 0 here); the pinned 3.3.2 keeps the boundary as a triangle edge, so no
+    // cut is needed (0 of 400 random placements needed one). The edge-line check holds either way; the cutting itself is covered by the synthetic seam test below.
+    expect(geometry.userData.splitTriangleCount ?? 0).toBeGreaterThanOrEqual(0);
     const object = createShapeObject({ ...group, importedMesh: mesh, multicolor: true } as WorkplaneShape, true);
     const lines: THREE.LineSegments[] = [];
     object.traverse((node) => { if (node instanceof THREE.LineSegments && node.userData.shapeEdge) lines.push(node); });
     expect(lines.length).toBeGreaterThan(0);
     const surface = object.children.find((child): child is THREE.Mesh => child instanceof THREE.Mesh && Boolean(child.userData.shapeSurface))!;
     expect(surface.geometry.getAttribute("color")).toBeTruthy();
+    const plain = new THREE.EdgesGeometry(getImportedMeshGeometry(mesh), NORMAL_IMPORTED_SELECTION_EDGE_ANGLE);
+    expect(lines[0].geometry.getAttribute("position").count).toBe(plain.getAttribute("position").count);
+  });
+
+  it("cuts a triangle that straddles two parts, whatever the kernel's triangulation (a synthetic seam)", async () => {
+    // Two touching cubes whose joint top the kernel left as four triangles; replace them by two big ones across the seam, as 3.5.x triangulates such tops.
+    const built = await buildGroupedShapeFromSelection([part("a", "box", -10, 0, RED), part("b", "box", 10, 0, BLUE)], 100_000);
+    const group = built.group!;
+    const source = buildGroupDisplayMesh(group)!;
+    const positions = Array.from(source.positions as ArrayLike<number>);
+    let top = -Infinity;
+    for (let i = 1; i < positions.length; i += 3) top = Math.max(top, positions[i]);
+    const kept: number[] = [];
+    const roof: number[][] = [];
+    for (let t = 0; t < positions.length; t += 9) {
+      const flat = [1, 4, 7].every((offset) => Math.abs(positions[t + offset] - top) < 1e-6);
+      if (flat) roof.push(positions.slice(t, t + 9)); else kept.push(...positions.slice(t, t + 9));
+    }
+    expect(roof.length).toBe(4);
+    const xs = roof.flatMap((tri) => [tri[0], tri[3], tri[6]]);
+    const zs = roof.flatMap((tri) => [tri[2], tri[5], tri[8]]);
+    const [x0, x1, z0, z1] = [Math.min(...xs), Math.max(...xs), Math.min(...zs), Math.max(...zs)];
+    const straddling = [x0, top, z0, x0, top, z1, x1, top, z1, x0, top, z0, x1, top, z1, x1, top, z0];
+    const all = [...kept, ...straddling];
+    const mesh = { ...source, positions: source.positions instanceof Float32Array ? Float32Array.from(all) : all, triangleCount: all.length / 9 };
+    const geometry = buildPartColoredMeshGeometry(mesh, group.groupedShapes!)!;
+    expect(geometry.userData.splitTriangleCount).toBeGreaterThan(0);
+    const report = surfaceReport(geometry, group.groupedShapes!);
+    expect(report.wrongShare).toBeLessThan(1e-6);
+    expect(report.wrongTriangles).toBe(0);
+    // And the edge lines are those of the uncut mesh: the cut leaves no stray stroke across the seam.
+    const object = createShapeObject({ ...group, importedMesh: mesh, multicolor: true } as WorkplaneShape, true);
+    const lines: THREE.LineSegments[] = [];
+    object.traverse((node) => { if (node instanceof THREE.LineSegments && node.userData.shapeEdge) lines.push(node); });
     const plain = new THREE.EdgesGeometry(getImportedMeshGeometry(mesh), NORMAL_IMPORTED_SELECTION_EDGE_ANGLE);
     expect(lines[0].geometry.getAttribute("position").count).toBe(plain.getAttribute("position").count);
   });
