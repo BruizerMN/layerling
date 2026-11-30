@@ -21,7 +21,7 @@ export function meshTopSilhouette(runtime: ManifoldToplevel, positions: ArrayLik
   for (let index = 0; index < triVerts.length; index += 1) triVerts[index] = index;
   const owned: Array<{ delete(): void }> = [];
   try {
-    const mesh = new runtime.Mesh({ numProp: 3, vertProperties, triVerts, tolerance: 0.0001 });
+    const mesh = new runtime.Mesh({ numProp: 3, vertProperties, triVerts });
     owned.push(mesh as unknown as { delete(): void });
     mesh.merge();
     const solid = runtime.Manifold.ofMesh(mesh);

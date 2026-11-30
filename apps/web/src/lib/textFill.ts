@@ -322,7 +322,7 @@ function geometryIsSolid(runtime: ManifoldToplevel, geometry: THREE.BufferGeomet
   }
   const triVerts = new Uint32Array(count);
   for (let corner = 0; corner < count; corner += 1) triVerts[corner] = index ? index.getX(corner) : corner;
-  const mesh = new runtime.Mesh({ numProp: 3, vertProperties, triVerts, tolerance: 0.0001 });
+  const mesh = new runtime.Mesh({ numProp: 3, vertProperties, triVerts });
   try {
     mesh.merge();
     const solid = runtime.Manifold.ofMesh(mesh);

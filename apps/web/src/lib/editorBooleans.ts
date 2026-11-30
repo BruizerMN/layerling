@@ -640,11 +640,13 @@ export function meshDataToManifoldMesh(runtime: ManifoldToplevel, mesh: MeshData
     triVerts[index * 3 + 2] = c;
   });
 
+  // No `tolerance` here (Build 0137). It was passed as 0.0001 (a floor for the kernel's epsilon and for `merge()`) while manifold-3d was 3.5.x. The pinned
+  // 3.3.2 has no such option (its types reject it and the runtime ignores it, measured: the kernel's tolerance() is the same with and without), so the option
+  // could only mislead. The kernel's own default applies. Re-evaluate it, with the rest of docs/MANIFOLD-KERNEL.md, before any kernel upgrade.
   const manifoldMesh = new runtime.Mesh({
     numProp: 3,
     vertProperties,
     triVerts,
-    tolerance: 0.0001,
   });
   manifoldMesh.merge();
   return manifoldMesh;
