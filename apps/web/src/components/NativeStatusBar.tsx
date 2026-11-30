@@ -1,6 +1,6 @@
 "use client";
 
-import { EyeOff, Minus, PanelRight, Plus } from "lucide-react";
+import { EyeOff, Minus, Plus, Presentation } from "lucide-react";
 import { GridEyeIcon } from "@/components/GridEyeIcon";
 import { WorkplaneGridIcon } from "@/components/WorkplaneGridIcon";
 import { getWorkplaneVisible, subscribeWorkplaneVisible } from "@/lib/workplaneDisplay";
@@ -10,7 +10,6 @@ import type { CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { ZOOM_PRESET_PERCENTS, distanceFromPercent, distanceFromSlider, formatZoomPercent, getCameraController, getCameraStatus, parseZoomPercent, percentRange, sliderFromDistance, subscribeCameraStatus, zoomPercent, type CameraStatus } from "@/lib/cameraStatus";
 import { setFooterSnapSlot } from "@/lib/footerSnap";
-import { toggleInspectorVisible, useInspectorVisible } from "@/lib/inspectorDock";
 import { formatPlateValue, parsePlateInput, plateRange, plateSizePatch, plateSummary, plateUnitLabel } from "@/lib/plateSize";
 import type { WorkplaneWorkspaceSettings } from "@/types/layerling";
 import { getUiState, requestHostAction, subscribeUiState } from "@/lib/host/nativeUi";
@@ -239,14 +238,13 @@ export function NativeStatusBar({
   // Whether this window shows the workplane (lib/workplaneDisplay.ts): the viewport's own switch, a view setting only (nothing of the document). The Presentation Mode grid
   // button below and the workplane button in the controls drive and show the same state; entering a presentation remembers it and leaving restores it (LayerlingEditor).
   const gridVisible = useSyncExternalStore(subscribeWorkplaneVisible, getWorkplaneVisible, () => true);
-  const inspectorShown = useInspectorVisible();
   const ui = useSyncExternalStore(subscribeUiState, getUiState, () => null);
   const controller = getCameraController();
   const position = camera ? sliderFromDistance(camera.distance, camera.minDistance, camera.maxDistance) : 0;
   const mode = ui?.mode ?? "geometry";
 
   return (
-    <footer className="dashboard-legal editor-legal native-status-bar" aria-label="Status bar" data-presentation={presentation ? "on" : undefined} data-standby={presentation && standby ? "on" : undefined} data-enter-button={!presentation && mode === "geometry" ? "on" : undefined}>
+    <footer className="dashboard-legal editor-legal native-status-bar" aria-label="Status bar" data-presentation={presentation ? "on" : undefined} data-standby={presentation && standby ? "on" : undefined}>
       {presentation ? (
         <>
           <button type="button" className="native-presentation-button native-presentation-exit" data-presentation-exit onClick={onExitPresentation} title="Exit Presentation Mode (Esc)">
@@ -256,10 +254,6 @@ export function NativeStatusBar({
             {standby ? "Resume" : "Standby"}
           </button>
         </>
-      ) : mode === "geometry" ? (
-        <button type="button" className="native-presentation-button native-presentation-enter" data-presentation-enter onClick={() => requestHostAction("enterPresentation")} title="Enter Presentation Mode (⌃⌘P)">
-          Enter Presentation Mode
-        </button>
       ) : null}
       <div className="native-status-group native-status-info">
         <span className="native-status-item" data-status="selection" title="Selection">{selectionLabel}</span>
@@ -329,9 +323,12 @@ export function NativeStatusBar({
             <WorkplaneGridIcon size={15} strokeWidth={1.9} slashed={!gridVisible} aria-hidden="true" />
           </button>
         ) : null}
-        <button type="button" className="native-status-button" aria-label="Inspector" title={inspectorShown ? "Hide Inspector (⌥⌘I)" : "Show Inspector (⌥⌘I)"} aria-pressed={inspectorShown} onClick={toggleInspectorVisible}>
-          <PanelRight size={13} aria-hidden="true" />
-        </button>
+        {/* Build 0136: the Inspector toggle left the footer (View menu, shortcut and toolbar still show and hide it); the icon button that enters Presentation Mode took its place and the old text button is gone. */}
+        {!presentation && mode === "geometry" ? (
+          <button type="button" className="native-status-button" data-presentation-enter aria-label="Enter Presentation Mode" title="Enter Presentation Mode (⌃⌘P)" onClick={() => requestHostAction("enterPresentation")}>
+            <Presentation size={14} aria-hidden="true" />
+          </button>
+        ) : null}
         <span className="native-status-sep" aria-hidden="true" />
         {/* The Snap Grid selector and the mm/in chooser: the editor's own control, shown here (footerSnap.ts). */}
         <div className="native-status-snap" ref={setFooterSnapSlot} />

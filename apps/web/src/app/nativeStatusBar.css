@@ -222,7 +222,6 @@ html[data-presentation="on"][data-native-chrome="on"][data-inspector="on"] .work
 /* With the info group gone the controls would slide to the left edge: keep them where they always are. */
 .native-status-bar[data-presentation="on"] .native-status-controls { margin-left: auto; }
 .native-presentation-exit,
-.native-presentation-enter,
 .native-presentation-standby {
   position: absolute;
   left: 50%;
@@ -240,21 +239,16 @@ html[data-presentation="on"][data-native-chrome="on"][data-inspector="on"] .work
   text-align: center;
 }
 /* The Enter and the Exit button are the same size in the same place (the footer's centre, measured from the whole window), so one spot always toggles the mode. */
-.native-presentation-exit,
-.native-presentation-enter { width: 176px; }
+.native-presentation-exit { width: 176px; }
 /* Standby / Resume: the far left of the footer, on the footer's own left margin (12px); it does not move between the two states. */
 .native-presentation-standby { left: 12px; transform: translateY(-50%); min-width: 78px; }
 .native-presentation-exit:hover,
-.native-presentation-enter:hover,
 .native-presentation-standby:hover { background: rgba(127, 127, 127, 0.28); }
 .native-presentation-exit:focus-visible,
-.native-presentation-enter:focus-visible,
 .native-presentation-standby:focus-visible { outline: 2px solid var(--accent-live, #0a84ff); outline-offset: 1px; }
 /* Standby: the model is hidden, so the zoom and grid controls rest. */
 .native-status-bar[data-standby="on"] .native-zoom,
 .native-status-bar[data-standby="on"] [data-presentation-grid] { pointer-events: none; opacity: 0.4; }
-/* The Enter button covers the footer's middle: the info on the left gives way before it. */
-.native-status-bar[data-enter-button="on"] .native-status-info { max-width: calc(50% - 104px); }
 
 /* ---- Build 0075: one look for the footer's bordered controls ----
    The Enter / Exit Presentation Mode and Standby buttons and the editor's Snap Grid control (the mm / in chooser and the step menu, shown here by footerSnap.ts) used to be
@@ -270,7 +264,6 @@ html[data-presentation="on"][data-native-chrome="on"][data-inspector="on"] .work
   --footer-control-bg-active: rgba(127, 127, 127, 0.38);
 }
 .native-status-bar .native-presentation-exit,
-.native-status-bar .native-presentation-enter,
 .native-status-bar .native-presentation-standby {
   box-sizing: border-box;
   height: var(--footer-control-height);
@@ -284,10 +277,8 @@ html[data-presentation="on"][data-native-chrome="on"][data-inspector="on"] .work
   background: var(--footer-control-bg);
 }
 .native-status-bar .native-presentation-exit:hover,
-.native-status-bar .native-presentation-enter:hover,
 .native-status-bar .native-presentation-standby:hover { background: var(--footer-control-bg-hover); }
 .native-status-bar .native-presentation-exit:active,
-.native-status-bar .native-presentation-enter:active,
 .native-status-bar .native-presentation-standby:active { background: var(--footer-control-bg-active); }
 
 .native-status-bar .native-status-snap .snap-units {

@@ -362,3 +362,14 @@ describe("the colour the library shows", () => {
     expect(makeShapeFromAsset({ ...asset, id: "box", kind: "box" }, undefined, { bottomFillet: 3 }).bottomFillet).toBeUndefined();
   });
 });
+
+// Build 0136: a new Box (the cube) starts in the Hundchen deep blue of the Welcome and About windows (rgb 0, 9, 38); no other shape default changed.
+describe("default cube colour (Build 0136)", () => {
+  it("the Box library entry is the Hundchen deep blue", () => {
+    expect(toolbarShapeAssets.find((a) => a.id === "box")?.color).toBe("#000926");
+  });
+  it("other shape defaults are unchanged", () => {
+    expect(toolbarShapeAssets.find((a) => a.id === "roundedBox")?.color).toBe("#e74c3c");
+    expect(toolbarShapeAssets.filter((a) => a.id !== "box").some((a) => a.color === "#000926")).toBe(false);
+  });
+});

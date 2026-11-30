@@ -104,7 +104,7 @@ describe("one look for the footer's bordered controls", () => {
     }
   });
   it("the presentation buttons, the mm/in chooser and the snap menu all read them (height, radius, border, hover, pressed)", () => {
-    const presentation = rule(".native-status-bar .native-presentation-exit,\n.native-status-bar .native-presentation-enter,\n.native-status-bar .native-presentation-standby");
+    const presentation = rule(".native-status-bar .native-presentation-exit,\n.native-status-bar .native-presentation-standby");
     const units = rule(".native-status-bar .native-status-snap .snap-units");
     const select = rule(".native-status-bar .native-status-snap .snap-select");
     for (const body of [presentation, units, select]) {
@@ -113,7 +113,7 @@ describe("one look for the footer's bordered controls", () => {
       expect(body).toContain("border: var(--footer-control-border)");
       expect(body).toContain("background: var(--footer-control-bg)");
     }
-    expect(block).toContain(".native-presentation-enter:hover,\n.native-status-bar .native-presentation-standby:hover { background: var(--footer-control-bg-hover); }");
+    expect(block).toContain(".native-presentation-standby:hover { background: var(--footer-control-bg-hover); }");
     expect(block).toContain(".snap-units button:hover { background: var(--footer-control-bg-hover); }");
     expect(block).toContain(".snap-units button:active { background: var(--footer-control-bg-active); }");
   });
