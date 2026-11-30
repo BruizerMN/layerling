@@ -12,13 +12,13 @@ const noop = () => undefined;
 
 describe("Build 0138: the Workspace View Isolation Context Bar (markup)", () => {
   const html = renderToString(createElement(ViewIsolationContextBar, { state: { opacity: 0.25, references: true }, status: null, onOpacity: noop, onReferences: noop, onExit: noop }));
-  it("LEFT Surroundings slider, percentage, Use as references; CENTRE View Isolation; RIGHT Exit", () => {
+  it("LEFT Surroundings slider, percentage, Use as references; CENTRE Isolation View; RIGHT Exit", () => {
     const at = (needle: string) => html.indexOf(needle);
     expect(at("Surroundings")).toBeGreaterThan(-1);
     expect(at("Surroundings")).toBeLessThan(at("25"));
     expect(at("25")).toBeLessThan(at("Use as references"));
-    expect(at("Use as references")).toBeLessThan(at("View Isolation"));
-    expect(at("View Isolation")).toBeLessThan(at(">Exit<"));
+    expect(at("Use as references")).toBeLessThan(at("Isolation View"));
+    expect(at("Isolation View")).toBeLessThan(at(">Exit<"));
     expect(html).not.toMatch(/Cancel|Done|Editing Group/);
   });
   it("the Surroundings controls are the SAME markup as in the Group Editing bar (one shared implementation)", () => {
@@ -35,11 +35,11 @@ describe("Build 0138: the Workspace View Isolation Context Bar (markup)", () => 
   });
   it("a status (hidden target, unavailable nested target) is shown beside the title and in its tooltip", () => {
     const withStatus = renderToString(createElement(ViewIsolationContextBar, { state: { opacity: 0, references: true }, status: "nothing to show: the isolated objects are hidden", onOpacity: noop, onReferences: noop, onExit: noop }));
-    expect(withStatus).toContain("nothing to show"); expect(withStatus).toContain('title="View Isolation: nothing to show');
+    expect(withStatus).toContain("nothing to show"); expect(withStatus).toContain('title="Isolation View: nothing to show');
   });
   it("Exit is the only action button; the bar is a region of its own", () => {
     expect(html.match(/<button/g)?.length).toBe(1);
-    expect(html).toContain('aria-label="Workspace view isolation"'); expect(html).toContain("view-isolation-context-bar");
+    expect(html).toContain('aria-label="Isolation view"'); expect(html).toContain("view-isolation-context-bar");
   });
 });
 
