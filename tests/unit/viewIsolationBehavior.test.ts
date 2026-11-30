@@ -189,3 +189,16 @@ describe("independent document windows, and nothing persisted", () => {
     expect(editor).not.toMatch(/historyRef\.current[^\n]*viewIsolation/);
   });
 });
+
+describe("a change elsewhere does not redo or redraw an isolated constituent", () => {
+  it("the placed shape and its extras keep their identity while its root group is the same object", () => {
+    const root = { ...groupedShape([shape("a"), shape("b", { x: 30 })])!, id: "root" };
+    const state = applySidebarFocus(setEnabled(createViewIsolation(), true), { rootId: "root", indices: [1] });
+    const one = resolveIsolationView({ state, shapes: [root, shape("other")], displayStatus: () => "ready", previous: null }).view!;
+    const two = resolveIsolationView({ state, shapes: [root, shape("other", { x: 5 }), shape("added")], displayStatus: () => "ready", previous: one }).view!;
+    expect(two.extras).toBe(one.extras);
+    const edited = resolveIsolationView({ state, shapes: [{ ...root, x: 9 }], displayStatus: () => "ready", previous: two }).view!;
+    expect(edited.extras).not.toBe(one.extras);        // the root changed: placed again
+    expect(one.extras![0].id).toBe("isolated:root:1");  // a stable id, so the display-mesh cache can find its merge
+  });
+});

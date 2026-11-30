@@ -19,6 +19,16 @@ export type IsolationView = {
   /** Why nothing, or less than expected, is shown (the bar's status); null when all is as expected. */
   status: string | null;
 };
+/** The same placed object gives the same one-element array, so the viewport sees no change when only something else in the document changed. */
+const extrasCache = new WeakMap<WorkplaneShape, WorkplaneShape[]>();
+const extrasOf = (placed: WorkplaneShape): WorkplaneShape[] => {
+  let known = extrasCache.get(placed);
+  if (!known) {
+    known = [placed];
+    extrasCache.set(placed, known);
+  }
+  return known;
+};
 export type IsolationResolution = { view: IsolationView | null; pending: boolean };
 export type DisplayStatus = "ready" | "pending" | "unavailable";
 
@@ -42,7 +52,7 @@ export function resolveIsolationView(input: {
       const display = displayStatus(support.placed);
       if (display === "pending") return { view: previous, pending: true };
       if (display === "unavailable") status = "unavailable: the display of this group could not be prepared faithfully";
-      else extras = [support.placed];
+      else extras = extrasOf(support.placed);
     }
   } else if (shown.size === 0) {
     status = "nothing to show: the isolated objects are hidden";

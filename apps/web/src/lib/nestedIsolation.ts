@@ -29,9 +29,31 @@ const groupsOwnGeometryIsNotItsParts = (group: WorkplaneShape) => Boolean(
   shapeHasShapeDeform(group) || group.edgeTreatments?.length || group.surfaceTexture || group.cylinderWrap || group.vase,
 );
 
+/**
+ * The answer is a pure function of the root group (as an immutable object: the editor replaces a shape only when it changes) and the path, so it is remembered per root OBJECT: a document change elsewhere re-asks
+ * nothing (the placement chain costs up to a few hundred milliseconds in the deepest groups of Foshay), and the placed shape keeps its identity (so the viewport does not rebuild it).
+ */
+const supportCache = new WeakMap<WorkplaneShape, Map<string, NestedIsolationSupport>>();
+
 export function nestedIsolationSupport(shapes: readonly WorkplaneShape[], path: NestedFocusPath): NestedIsolationSupport {
   const root = shapes.find((shape) => shape.id === path.rootId);
-  if (!root?.groupedShapes?.length || path.indices.length === 0) return refused("The object is no longer inside that group.");
+  if (!root) return refused("The object is no longer inside that group.");
+  const key = path.indices.join(".");
+  let byPath = supportCache.get(root);
+  if (!byPath) {
+    byPath = new Map();
+    supportCache.set(root, byPath);
+  }
+  let known = byPath.get(key);
+  if (!known) {
+    known = computeSupport(root, path);
+    byPath.set(key, known);
+  }
+  return known;
+}
+
+function computeSupport(root: WorkplaneShape, path: NestedFocusPath): NestedIsolationSupport {
+  if (!root.groupedShapes?.length || path.indices.length === 0) return refused("The object is no longer inside that group.");
   let stored: WorkplaneShape = root;
   let placed: WorkplaneShape = root;
   const uneven: boolean[] = [];
