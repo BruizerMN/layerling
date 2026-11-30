@@ -1,5 +1,7 @@
 # The geometry kernel: manifold-3d is pinned to 3.3.2 (Build 0137)
 
+**The application serves its own copies of the kernel.** The editor does not load `node_modules/manifold-3d`: it loads `apps/web/public/manifold.js` and `manifold.wasm` (`getManifoldRuntime`, `lib/editorMeshCore.ts`), vendored files that were **manifold-3d 3.5.0** from layerling 1.0.0 (2026-09-16) until Build 0137, although `package.json` moved to 3.5.5 on 2026-11-13 (the unit and e2e tests ran the package, the app ran 3.5.0). Build 0137 replaces both files with the 3.3.2 package's own, and `tests/e2e/kernelPin.e2e.ts` loads the kernel from these served files and holds them byte-identical to the pinned package. Whenever the pin changes, the package and both files change together.
+
 **This is a deliberate dependency selection, not a temporary workaround to be removed during routine dependency maintenance.** `manifold-3d` is pinned to exactly `3.3.2` (no caret) in `package.json` and `package-lock.json`. A different version may be adopted only by passing the verification in "Requirements for any kernel upgrade" below and with Bill's decision. Governing principle (Bill): geometric fidelity takes precedence over successful completion of a modeling operation.
 
 ## What went wrong with 3.5.5
@@ -13,7 +15,7 @@ Same mesh, same code, only the kernel varied:
 | 3.2.1, 3.3.2, 3.4.0 | exact (volume difference 0.00, area unchanged) |
 | 3.4.1, 3.5.0, 3.5.1, 3.5.3, 3.5.4, 3.5.5 (latest) | volume -252 mm3 at tolerance 0, -240 mm3 at 1e-4; area +2,153 mm2 |
 
-3.4.1's source differences from 3.4.0 touch ingestion only in log messages; its substantial change is **the revert of the "lazy collider"** introduced in 3.4.0 (together with "Fix normals", #1600). The attribution of the regression to that change is a hypothesis; the version bisection itself is measured. The repository has used manifold-3d ^3.5.0 since layerling 1.0.0 (2026-09-16), so the defect predates all Hundchen builds. Excerpts that reproduce it are in `tests/fixtures/kernel/`.
+3.4.1's source differences from 3.4.0 touch ingestion only in log messages; its substantial change is **the revert of the "lazy collider"** introduced in 3.4.0 (together with "Fix normals", #1600). The attribution of the regression to that change is a hypothesis; the version bisection itself is measured. The app has served manifold-3d 3.5.0 since layerling 1.0.0 (2026-09-16) (see above), so the defect predates all Hundchen builds; 3.5.0 shows the same -252 mm3. Excerpts that reproduce it are in `tests/fixtures/kernel/`.
 
 ## Why 3.4.0 is also unsuitable
 It ingests the wall exactly, but our production trim of that wall (the wall grouped with two Boolean holes that cut across it) fails with "Could not cut this imported mesh cleanly". Upstream itself reverted the lazy collider in 3.4.1 for "numerical issues in some cases". So the only releases that are faithful on ingestion and also complete the trim are 3.3.2 and earlier.
@@ -49,6 +51,7 @@ See `docs/BUILD-0137.md` in the native repository for the identification (name, 
 
 ## Requirements for any kernel upgrade
 An upgrade replaces this file's decision and needs Bill's approval. It must pass, on the candidate version, all of:
+0. The served files `apps/web/public/manifold.js` and `manifold.wasm` replaced by the candidate package's own (they are what the app runs).
 1. `tests/e2e/kernelPin.e2e.ts` (ingestion fidelity of the ledge strip, group with a disjoint solid, trim with intersecting holes, STL through the production export path, the Foshay body limits) and its pin test updated deliberately.
 2. The complete unit and e2e suites, with the nine differences above re-examined individually (do not mark or relax a geometry assertion to pass).
 3. The harnesses in `docs/EAST-EXTERIOR-INVESTIGATION-HARNESS/` of the native repository: whole-document ingestion census (SAUD, Foshay), the Group Editing no-op Done sweep, Repair Open Meshes scans, Round Roof / Tinkercad harnesses, trim and STL comparison; and the real fixtures (the East Exterior wall ingestion, the Foshay body).

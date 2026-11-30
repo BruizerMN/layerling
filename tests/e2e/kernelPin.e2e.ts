@@ -1,7 +1,10 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import manifoldModule, { type ManifoldToplevel } from "manifold-3d";
+import type { ManifoldToplevel } from "manifold-3d";
 import type { WorkplaneShape } from "@/types/layerling";
 import { buildGroupedShapeFromSelection, exportBodiesWithLooseHoles, manifoldFromMeshData, unionOverlappingExportMeshes, visibleExportShapes } from "@/lib/editorBooleans";
 import { meshForShape, type MeshData } from "@/lib/editorMeshCore";
@@ -13,6 +16,10 @@ import { exportMeshesToStl } from "@/lib/stlExport";
  * carry long colinear sliver triangles (a wall's ledge lost 240 mm3 and gained 2,150 mm2 when its computed body was grouped with a cube), and 3.4.0 refuses
  * the trim of the same wall. These tests pin the version AND the behaviour that matters, so that a kernel upgrade has to be a deliberate, verified step.
  * The fixtures are small excerpts, not projects: tests/fixtures/kernel/README.md.
+ *
+ * IMPORTANT: the application does not load the kernel from node_modules. It serves apps/web/public/manifold.js and manifold.wasm, vendored copies (from 1.0.0 these were
+ * manifold-3d 3.5.0 although package.json said 3.5.x). So these tests run on the SERVED files, loaded the way the app loads them, and one test holds the served files
+ * identical to the pinned package.
  */
 const kernel = vi.hoisted(() => ({ runtime: null as Promise<unknown> | null }));
 vi.mock("@/lib/editorMeshCore", async (importOriginal) => ({
@@ -22,9 +29,10 @@ vi.mock("@/lib/editorMeshCore", async (importOriginal) => ({
 
 let runtime: ManifoldToplevel;
 beforeAll(async () => {
-  kernel.runtime = manifoldModule().then((loaded) => {
-    loaded.setup();
-    rememberManifoldRuntime(loaded);
+  const core = await vi.importActual<typeof import("@/lib/editorMeshCore")>("@/lib/editorMeshCore");
+  core.setManifoldAssetBase(pathToFileURL(path.resolve("apps/web/public") + path.sep).href);
+  kernel.runtime = core.getManifoldRuntime().then((loaded) => {
+    rememberManifoldRuntime(loaded as ManifoldToplevel);
     return loaded;
   });
   runtime = (await kernel.runtime) as ManifoldToplevel;
@@ -124,6 +132,13 @@ describe("the geometry kernel is pinned (docs/MANIFOLD-KERNEL.md)", () => {
     expect(lock.packages["node_modules/manifold-3d"].version).toBe("3.3.2");
     const installed = JSON.parse(readFileSync("node_modules/manifold-3d/package.json", "utf8")) as { version: string };
     expect(installed.version).toBe("3.3.2");
+  });
+
+  it("the files the app serves (apps/web/public/manifold.js and .wasm) are the pinned package's own, byte for byte", () => {
+    const digest = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
+    for (const file of ["manifold.js", "manifold.wasm"]) {
+      expect(digest(`apps/web/public/${file}`), file).toBe(digest(`node_modules/manifold-3d/${file}`));
+    }
   });
 });
 
