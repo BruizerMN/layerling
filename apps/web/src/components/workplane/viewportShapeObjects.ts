@@ -190,6 +190,44 @@ function displayMeshForGroup(shape: WorkplaneShape): GroupDisplayMesh | null {
   return known.mesh;
 }
 /**
+ * Build 0138 (Workspace View Isolation): whether a group can be DRAWN as it is meant to be drawn, so isolation never shows something else while a display mesh is prepared.
+ *  - "ready": it has stored geometry (drawn as is, no kernel), or the standard renderer draws it from its parts (a bundle, a hole group, a group of groups: the application's own drawing of that group), or its display merge is cached for
+ *    exactly this content;
+ *  - "pending": a display merge is needed and has been requested (the existing cached, debounced scheduler; `onGroupDisplayReady` tells when it is done);
+ *  - "unavailable": the merge was tried and could not be made (the caller says isolation is unavailable for that object; nothing is substituted).
+ * Groups made of groups answer for their parts. The merge result lives in the viewport-private cache only: never in a WorkplaneShape, never an input of a modeling operation or an export.
+ */
+export type GroupDisplayStatus = "ready" | "pending" | "unavailable";
+export function groupDisplayStatus(shape: WorkplaneShape): GroupDisplayStatus {
+  const parts = shape.groupedShapes;
+  if (!parts?.length || shape.importedMesh) return "ready";
+  if (!groupDisplayMergeable(shape)) {
+    let worst: GroupDisplayStatus = "ready";
+    for (const part of parts) {
+      const status = groupDisplayStatus(part);
+      if (status === "unavailable") return status;
+      if (status === "pending") worst = status;
+    }
+    return worst;
+  }
+  if (!loadedManifoldRuntime()) {
+    try { requestManifoldRuntime(); } catch { return "unavailable"; }
+    return "pending";
+  }
+  const key = groupDisplayKey(shape);
+  const known = displayGroupMeshes.get(shape.id);
+  if (known?.key !== key) {
+    scheduleGroupMerge(shape, key);
+    return "pending";
+  }
+  if (!known.mesh) return "unavailable";
+  if (groupShowsPartColors(shape) && !partColorsReady(known.mesh, parts)) {
+    scheduleGroupMerge(shape, key);
+    return "pending";
+  }
+  return "ready";
+}
+/**
  * Shared by every solid's material: switching overhangs on or changing the
  * angle only changes these values, no material is rebuilt.
  */
@@ -1333,6 +1371,8 @@ export function rebuildShapes(
     return;
   }
 
+  // Build 0138: the objects of an isolated nested constituent are drawn like any other shape (materials, display merge, holes, Multicolor, section view) but belong to the scene only.
+  if (state.presentationShapes?.length) shapes = [...shapes, ...state.presentationShapes];
   const selected = new Set(selectedIds);
   const visibleShapes = shapes.filter((shape) => !shape.hidden);
 

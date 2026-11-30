@@ -262,6 +262,18 @@ export interface ObjectsFocusRequest {
   protocol: number;
   payload: { documentId: string; rev: number; id: string | null };
 }
+/**
+ * `objects.v1` (Build 0138): the state of Workspace View Isolation for this document window, for the Objects Sidebar's toggle, the View menu's check mark and their tooltips. `enabled`: the mode is on; `paused`: a Group Editing
+ * session is open (the mode yields to it and resumes after); `shown`: how many objects are shown (null: everything is, or nothing is isolated). The page is the single source of truth; sent on change only, whether or not the
+ * Objects tab is visible.
+ */
+export interface ObjectsIsolationRequest {
+  id: string;
+  session: string;
+  type: "objects.isolation";
+  protocol: number;
+  payload: { documentId: string; enabled: boolean; paused: boolean; shown: number | null };
+}
 /** `visualGroups.v1`: what the palette shows (groups with their aggregate eye, members with name and own hidden flag, the selected members). Sent on change only. */
 export interface VisualGroupsStateRequest {
   id: string;
@@ -364,6 +376,7 @@ export type HostRequest =
   | ObjectsPatchRequest
   | ObjectsSelectionRequest
   | ObjectsFocusRequest
+  | ObjectsIsolationRequest
   | VisualGroupsStateRequest
   | VisualGroupsChooseRequest
   | VisualGroupsPickRequest

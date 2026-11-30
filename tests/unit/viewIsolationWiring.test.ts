@@ -33,7 +33,7 @@ describe("the viewing-only filter is separate from the Group Editing membership 
   });
   it("sidebar selection is NOT restricted by it: the sidebar invoke handlers retarget instead", () => {
     expect(block(editor, 'if (command.op === "select") {', 700)).toMatch(/applySidebarSelection|viewIsolation/);
-    expect(block(editor, 'case "select": selectShape(command.ids.filter((id) => live.has(id)), command.mode); break;', 400)).toMatch(/applySidebarSelection|viewIsolation|isolat/i);
+    expect(block(editor, 'case "select": {\n        const chosen', 500)).toMatch(/applySidebarSelection/);       // the Visual Groups tab
   });
 });
 
@@ -59,7 +59,29 @@ describe("one Context Bar at a time, one shared layout", () => {
   });
   it("a Group Editing session entered from isolation is seeded from its settings; the normal entry is unchanged", () => {
     expect(block(editor, "beginSurroundingsSession()", 300)).toBeTruthy();
-    expect(editor).toMatch(/beginGroupEditing\(/);
+    expect(editor).toMatch(/beginIsolationGroupEditing\(/);
     expect(read("apps/web/src/lib/surroundings.ts")).toMatch(/export const beginSurroundingsSession = \(\): SurroundingsState => \(\{ opacity: 0, references: true \}\)/);
+  });
+});
+
+describe("nested constituents are drawn in the scene only (presentation)", () => {
+  const objects = read("apps/web/src/components/workplane/viewportShapeObjects.ts");
+  it("rebuildShapes appends the scene's presentation shapes; the viewport keeps them on the scene state, never in shapesRef", () => {
+    expect(block(objects, "export function rebuildShapes", 900)).toMatch(/state\.presentationShapes/);
+    expect(block(viewport, "const isolationShapesRef", 900)).toMatch(/state\.presentationShapes = next/);
+    expect(viewport).not.toMatch(/shapesRef\.current = \[[^\]]*isolationShapes/);
+  });
+  it("the editor hands them over as a prop only: never into shapes, history, selection or export", () => {
+    expect(editor).toMatch(/isolationShapes=\{isolationView\?\.extras \?\? null\}/);
+    expect(editor).not.toMatch(/setShapes\([^)]*extras|commitShapes\([^)]*extras/);
+  });
+  it("the display result is derived from the CURRENT target on every render (a stale merge cannot override it) and polled while pending", () => {
+    expect(editor).toMatch(/resolveIsolationView\(\{ state: \{ \.\.\.viewIsolation, paused: false \}, shapes, displayStatus: groupDisplayStatus, previous: isolationHoldRef\.current \}\)/);
+    expect(editor).toMatch(/isolationPendingRef\.current[\s\S]{0,200}setIsolationTick/);
+  });
+  it("Undo and Redo only record and restore the target (effects keyed on the history fingerprint); neither writes history", () => {
+    const fn = block(editor, "const isolationFingerprint", 1500);
+    expect(fn).toMatch(/recordHistoryTarget\(restoreFromHistory\(/);
+    expect(fn).not.toMatch(/setHistory|commitShapes|historyRef\.current =/);
   });
 });

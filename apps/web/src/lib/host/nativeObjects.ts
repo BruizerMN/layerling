@@ -23,6 +23,8 @@ export type ObjectsInvoke =
   /** Build 0132: a click on an ancestor in the breadcrumbs: that group becomes the current context; the levels deeper than it complete, transactionally. */
   | { op: "finishToLevel"; groupId: string }
   | { op: "cancelGroup" }
+  /** Build 0138: turn Workspace View Isolation on or off (the Objects Sidebar's toggle and the View menu item). The page validates and answers with `objects.isolation`. */
+  | { op: "isolation"; enabled: boolean }
   /** Build 0122: the host asked the person and they confirmed discarding the changes of the group being edited. */
   | { op: "cancelGroupConfirmed" };
 
@@ -100,6 +102,8 @@ export function parseObjectsInvoke(op: string, args: Record<string, unknown>): O
     case "cancelGroup":
     case "cancelGroupConfirmed":
       return { op };
+    case "isolation":
+      return typeof args.enabled === "boolean" ? { op, enabled: args.enabled } : null;
     default:
       return null;
   }
@@ -210,4 +214,20 @@ export function publishObjectFocus(id: string | null) {
 export function publishObjectSelection(ids: readonly string[]) {
   lastSelection = [...ids];
   sendSelection(false);
+}
+
+let lastIsolationKey: string | null = null;
+/** Build 0138: publishes the state of Workspace View Isolation when it changed (independent of which sidebar tab is visible: the toggle and the menu need it always). */
+export function publishViewIsolationState(state: { enabled: boolean; paused: boolean; shown: number | null }) {
+  const bridge = getHostBridge();
+  const documentId = nativeDocumentId();
+  if (!documentId || !bridge?.supportsObjects()) return;
+  const key = `${state.enabled}|${state.paused}|${state.shown}`;
+  if (key === lastIsolationKey) return;
+  lastIsolationKey = key;
+  void bridge.sendUi("objects.isolation", { documentId, enabled: state.enabled, paused: state.paused, shown: state.shown });
+}
+/** The host may have lost its copy (a window re-attached): the next state is sent again. */
+export function resetViewIsolationPublication() {
+  lastIsolationKey = null;
 }

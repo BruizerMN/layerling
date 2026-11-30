@@ -49,6 +49,7 @@ const variants: [string, (g: WorkplaneShape) => WorkplaneShape][] = [
 ];
 const cases = (turn: boolean) => variants.map(([name, f]) => ({ name: `${name}${turn ? ", parts turned" : ""}`, root: f(groupedShape(leaves(turn))!), turn }));
 
+// The rotation of the stretched group itself (top) is exact; a rotation of a part BELOW the stretch would shear it (refused, covered by the next test).
 describe("the gate agrees with the geometry, in both directions", () => {
   for (const turn of [false, true]) for (const c of cases(turn)) {
     it(`depth 1: ${c.name}`, () => {
@@ -62,7 +63,7 @@ describe("the gate agrees with the geometry, in both directions", () => {
   }
   it("deep: a rotated, mirrored, unevenly stretched chain of three groups is exact while no part is turned under the stretch", () => {
     const inner = groupedShape(leaves(false))!;
-    const mid = { ...groupedShape([inner, box({ kind: "cylinder" as never, x: 60, width: 18, depth: 18, height: 30 })])!, mirrorX: true, rotation: 25 };
+    const mid = { ...groupedShape([inner, box({ kind: "cylinder" as never, x: 60, width: 18, depth: 18, height: 30 })])!, mirrorX: true };
     const topBase = groupedShape([mid, box({ x: -50, z: 10 })])!;
     const top = { ...topBase, width: topBase.width * 1.3, height: topBase.height * 0.9, rotation: 20 };
     for (const path of [[0], [0, 0], [0, 1], [0, 0, 0], [0, 0, 3]]) {
@@ -79,8 +80,8 @@ describe("the gate agrees with the geometry, in both directions", () => {
   it("the placed constituent is handed back at its world position and size, never an ancestor body", () => {
     const g = groupedShape(leaves(false))!;
     const placedShape = placeNestedForIsolation([g], { rootId: g.id, indices: [1] });
-    expect(placedShape && placedShape.id).not.toBe(g.id);
-    expect(placedShape && placedShape.groupedShapes?.length ?? 0).toBe(0);
+    expect(placedShape?.id).not.toBe(g.id);
+    expect(placedShape?.groupedShapes?.length ?? 0).toBe(0);
   });
   it("a missing, hidden or unresolved path is refused with a reason, not drawn as something else", () => {
     const g = groupedShape(leaves(false))!;

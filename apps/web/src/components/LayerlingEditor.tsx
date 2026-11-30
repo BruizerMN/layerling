@@ -171,7 +171,7 @@ import { historyStepText } from "@/lib/historyStepText";
 import { historyViewMcpCommand } from "./workplane/historyViewMcp";
 import { attachmentsFingerprint } from "@/lib/projectAttachments";
 import { nativeVisualGroupsAvailable, nativeVisualGroupsWatching, onNativeVisualGroupsInvoke, onNativeVisualGroupsWatch, publishVisualGroupsState, requestVisualGroupChooser, requestVisualGroupPick, type VisualGroupsInvoke } from "@/lib/host/nativeVisualGroups";
-import { nativeObjectsWatching, onNativeObjectsInvoke, onNativeObjectsWatch, publishObjectFocus, publishObjectRows, publishObjectSelection } from "@/lib/host/nativeObjects";
+import { nativeObjectsWatching, onNativeObjectsInvoke, onNativeObjectsWatch, publishObjectFocus, publishObjectRows, publishObjectSelection, publishViewIsolationState, resetViewIsolationPublication } from "@/lib/host/nativeObjects";
 import { nestedFocusCard, replaceNestedShape, resolveNestedFocus, type NestedFocusPath } from "@/lib/objectsFocus";
 import { buildObjectRows, objectRowName } from "@/lib/objectsSnapshot";
 import { replaceAtFirst } from "@/lib/openGroupParts";
@@ -185,6 +185,10 @@ import { composedShapeRotation, geometryRotationDegreesForShortcut, geometryRota
 import { carryShapePivot, heightPatchKeepingBase, pivotAfterJoin, shapePivotFromWorld, shapePivotWorld, type PivotPoint } from "@/lib/rotationPivot";
 import { createLocalId } from "@/lib/localIds";
 import { GroupEditingContextBar } from "@/components/workplane/GroupEditingContextBar";
+import { ViewIsolationContextBar } from "@/components/workplane/ViewIsolationContextBar";
+import { afterCommit as isolationAfterCommit, applySidebarFocus, applySidebarSelection, beginGroupEditing as beginIsolationGroupEditing, createViewIsolation, recordHistoryTarget, restoreFromHistory, setEnabled as setIsolationEnabled, setIsolationOpacity, setIsolationReferences, type ViewIsolationState } from "@/lib/viewIsolation";
+import { resolveIsolationView, type IsolationView } from "@/lib/isolationView";
+import { groupDisplayStatus } from "@/components/workplane/viewportShapeObjects";
 import { beginSurroundingsSession, dimmingOf, referenceShapesOf, setSurroundingsOpacity, setUseAsReferences, type SurroundingsState } from "@/lib/surroundings";
 import { finishChain, notesAfterChain } from "@/lib/groupFinishChain";
 import { activationChanged, contextChain, editableIds, groupActionAllowed, notesViolation, onlyEditable, prepareContextCommit } from "@/lib/editingContext";
@@ -3255,6 +3259,12 @@ export function LayerlingEditor({
   const [selectedIds, setSelectedIdsState] = useState<string[]>([]);
   // Build 0131 (native): the Surroundings overlay's state, per Group Editing SESSION. Starts at 0% with "Use as references" checked for every new session; kept through nested transitions; never saved, never in history, never dirty.
   const [surroundings, setSurroundings] = useState<SurroundingsState>(beginSurroundingsSession);
+  // Build 0138 (native): Workspace View Isolation. A VIEWING mode (docs/WORKSPACE-VIEW-ISOLATION.md): per editor instance, never saved, never in history, never dirty; its own state, independent of the session state above.
+  const [viewIsolation, setViewIsolation] = useState<ViewIsolationState>(createViewIsolation);
+  const viewIsolationRef = useRef(viewIsolation);
+  viewIsolationRef.current = viewIsolation;
+  /** The objects the Workspace may not select because they are isolated away (null: none). The Objects Sidebar is never restricted by it. */
+  const viewIsolatedAwayRef = useRef<ReadonlySet<string> | null>(null);
   const [clipboard, setClipboard] = useState<WorkplaneShape[]>([]);
   const clipboardCopiedAtRef = useRef(0);
   // Ctrl+V waits for the browser's paste event (#1548): the press it belongs to, and the one still waiting for it.
@@ -3378,6 +3388,11 @@ export function LayerlingEditor({
   const [openGroupBusy, setOpenGroupBusy] = useState(false);
   const openGroupsRef = useRef(openGroups);
   openGroupsRef.current = openGroups;
+  /** Isolation yields completely to a Group Editing session (and to a history view): derived, never stored separately, so the producer and the bar switch in the same commit as the shapes. */
+  const withIsolationPause = useCallback((state: ViewIsolationState): ViewIsolationState => {
+    const paused = openGroupsRef.current.length > 0 || historyViewStateRef.current !== null;
+    return state.paused === paused ? state : { ...state, paused };
+  }, []);
   const openGroupBusyRef = useRef(openGroupBusy);
   openGroupBusyRef.current = openGroupBusy;
   /** Set while opening or closing a level, whose own step is not an edit to track. */
@@ -4574,7 +4589,8 @@ export function LayerlingEditor({
   const exportSelectedVisibleCount = useMemo(() => selectedShapes.filter((shape) => !shape.hidden && !shape.imagePlate).length, [selectedShapes]);
   const selectAllVisible = useCallback(() => {
     // Like the selection frame, Select all leaves reference images (#680) out: they are picked on their own.
-    setSelectedIds(shapes.filter((shape) => !shape.hidden && !shape.imagePlate).map((shape) => shape.id));
+    // Build 0138: the Workspace selects only what is shown while Workspace View Isolation is on (the Objects Sidebar is not restricted).
+    setSelectedIds(shapes.filter((shape) => !shape.hidden && !shape.imagePlate && !viewIsolatedAwayRef.current?.has(shape.id)).map((shape) => shape.id));
     setNotice(t("status.selectedAllVisible"));
   }, [shapes]);
   // Clear the selection (Build 0093): the one operation behind Escape and the native Edit > Deselect All. The selection is view state: no history entry, no change to the model.
@@ -4586,7 +4602,7 @@ export function LayerlingEditor({
   // selection it is Select all. MCP's select_objects with invert goes through here too.
   const invertSelection = useCallback((fromIds?: string[]): string[] => {
     const selected = new Set(fromIds ?? selectedIdsRef.current);
-    const next = gateSelectionIds(shapesRef.current.filter((shape) => !shape.hidden && !shape.imagePlate && !selected.has(shape.id)).map((shape) => shape.id));
+    const next = gateSelectionIds(shapesRef.current.filter((shape) => !shape.hidden && !shape.imagePlate && !selected.has(shape.id) && !viewIsolatedAwayRef.current?.has(shape.id)).map((shape) => shape.id));
     setSelectedIds(next);
     selectedIdsRef.current = next;
     setNotice(next.length === 0 ? t("status.invertedNone") : next.length === 1 ? t("status.invertedOne") : t("status.invertedMany", { count: next.length }));
@@ -5762,6 +5778,14 @@ export function LayerlingEditor({
         }
         // Build 0130 (native): the modeling selection can only hold members of the context.
         if (nativeDocument) validSelection = onlyEditable(editableIds(tracked, new Set(canonicalNext.map((shape) => shape.id))), validSelection);
+      }
+      // Build 0138: Workspace View Isolation follows what this commit did to the target: new objects join it; a classic replacement (Group, Ungroup, Boolean) is followed; a delete or anything ambiguous only drops what vanished.
+      if (nativeDocument && viewIsolationRef.current.enabled && openGroupsRef.current.length === 0) {
+        const idsBefore = new Set(shapesRef.current.map((shape) => shape.id));
+        const idsAfter = new Set(canonicalNext.map((shape) => shape.id));
+        const selectionBefore = selectedIdsRef.current;
+        const selectionAfter = validSelection;
+        setViewIsolation((current) => isolationAfterCommit(withIsolationPause(current), { before: idsBefore, after: idsAfter, selectionBefore, selectionAfter }));
       }
       shapesRef.current = canonicalNext;
       selectedIdsRef.current = validSelection;
@@ -12938,6 +12962,9 @@ export function LayerlingEditor({
     if (!current) return;
     groupSessionRef.current = { stash: { entries, index }, stashLevels: openGroupHistoryRef.current };
     setSurroundings(beginSurroundingsSession());     // Build 0131: a NEW session starts at 0% with references checked
+    // Build 0138: entered while Workspace View Isolation is on, the session starts from ITS Surroundings (opacity and references), so the view does not change; a normal entry is exactly as above.
+    const isolationSeed = beginIsolationGroupEditing(viewIsolationRef.current).seed;
+    if (isolationSeed) setSurroundings({ opacity: isolationSeed.opacity, references: isolationSeed.references });
     sessionEditedRef.current = false;
     openGroupHistoryRef.current = new Map([[current.fingerprint, openGroupsRef.current]]);
     const frame = sessionFrame(current);
@@ -13634,7 +13661,7 @@ export function LayerlingEditor({
   // Build 0130 (native): what the viewport may pick or enclose (null: everything).
   const contextSelectableIds = useMemo(() => contextMembers(), [contextMembers, openGroups, shapes]);
   // Build 0131: the surroundings are the live objects that are not members of the context. They are DRAWN dimmed (appearance) and may be used as references (participation); neither has any bearing on selection or editing.
-  const dimmedIds = useMemo(() => {
+  const sessionDimmedIds = useMemo(() => {
     if (!contextSelectableIds) return null;
     const ids = new Set<string>();
     for (const shape of shapes) if (!contextSelectableIds.has(shape.id)) ids.add(shape.id);
@@ -13642,22 +13669,55 @@ export function LayerlingEditor({
   }, [contextSelectableIds, shapes]);
   // Build 0132 (native): the Workspace Context Bar is shown for the whole session; hidden in Presentation Mode, visible in Focus Mode. The flag on <html> gives the stage its room (CSS only).
   const contextBarShown = Boolean(nativeDocument) && openGroups.length > 0 && !presentationMode;
+  // Build 0138: the Workspace View Isolation bar (the same place and layout, a muted yellow); only ONE bar at a time: never while a Group Editing session is open.
+  const viewIsolationBarShown = Boolean(nativeDocument) && viewIsolation.enabled && !contextBarShown && openGroups.length === 0 && !presentationMode && historyViewState === null;
   useEffect(() => {
     const root = document.documentElement;
-    if (contextBarShown) root.dataset.contextBar = "on";
+    if (contextBarShown || viewIsolationBarShown) root.dataset.contextBar = "on";
     else delete root.dataset.contextBar;
     return () => { delete root.dataset.contextBar; };
-  }, [contextBarShown]);
+  }, [contextBarShown, viewIsolationBarShown]);
   const editingChainKey = openGroups.map((level) => `${level.original.id}\u0001${displayShapeName(level.original)}`).join("\u0002");
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const editingChain = useMemo(() => openGroups.map((level) => ({ id: level.original.id, name: displayShapeName(level.original) })), [editingChainKey]);
-  const dimmingPresentation = useMemo(() => (dimmedIds ? dimmingOf(surroundings) : null), [dimmedIds, surroundings]);
+  // Build 0138: ONE producer for the viewport's dimming input. A Group Editing session wins completely (Workspace View Isolation is paused for the whole session, derived from the open levels); otherwise isolation provides the
+  // dimmed ids (everything not shown) with ITS Surroundings settings. The two modes' states are separate values; neither writes the other.
+  const isolationPaused = openGroups.length > 0 || historyViewState !== null;
+  const isolationHoldRef = useRef<IsolationView | null>(null);
+  const isolationPendingRef = useRef(false);
+  const [isolationTick, setIsolationTick] = useState(0);
+  const isolationView = useMemo((): IsolationView | null => {
+    if (!nativeDocument || !viewIsolation.enabled || isolationPaused) {
+      isolationHoldRef.current = null;
+      isolationPendingRef.current = false;
+      return null;
+    }
+    const resolution = resolveIsolationView({ state: { ...viewIsolation, paused: false }, shapes, displayStatus: groupDisplayStatus, previous: isolationHoldRef.current });
+    isolationPendingRef.current = resolution.pending;
+    if (!resolution.pending) isolationHoldRef.current = resolution.view;
+    return resolution.view;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nativeDocument, viewIsolation, isolationPaused, shapes, isolationTick]);
+  // A display mesh that is being prepared (a nested group that needs one): look again shortly; the answer for an earlier target is never used (the view is always derived from the current one).
+  useEffect(() => {
+    if (!isolationPendingRef.current) return;
+    const timer = window.setTimeout(() => setIsolationTick((tick) => tick + 1), 200);
+    return () => window.clearTimeout(timer);
+  }, [isolationView, isolationTick]);
+  viewIsolatedAwayRef.current = isolationView?.away ?? null;
+  const dimmedIds = sessionDimmedIds ?? isolationView?.away ?? null;
+  const dimmingPresentation = useMemo(
+    () => (sessionDimmedIds ? dimmingOf(surroundings) : isolationView ? dimmingOf(viewIsolation.settings) : null),
+    [sessionDimmedIds, surroundings, isolationView, viewIsolation.settings],
+  );
   const dimmedIdsRef = useRef(dimmedIds);
   dimmedIdsRef.current = dimmedIds;
+  const dimmingPresentationRef = useRef(dimmingPresentation);
+  dimmingPresentationRef.current = dimmingPresentation;
   const surroundingsRef = useRef(surroundings);
   surroundingsRef.current = surroundings;
   /** The objects an automatic placement (the fit test's free spot) may take into account: everything, or without the surroundings that do not take part as references. */
-  const referenceShapesNow = useCallback(() => referenceShapesOf(shapesRef.current, dimmedIdsRef.current, dimmedIdsRef.current ? dimmingOf(surroundingsRef.current) : null), []);
+  const referenceShapesNow = useCallback(() => referenceShapesOf(shapesRef.current, dimmedIdsRef.current, dimmedIdsRef.current ? dimmingPresentationRef.current : null), []);
 
   // Undo past an opening brings that group back, and deleting every part leaves
   // nothing to close: in both cases that level is over, with every level inside it.
@@ -19837,6 +19897,8 @@ export function LayerlingEditor({
   // Objects Sidebar navigational focus (Build 0116): an object inside a closed group that the sidebar points at. A page-only, unsaved state (a path): not a selection, no document change,
   // no Undo step. Any selection command (a click in the Workspace, the sidebar, a command) ends it; establishing it is the one selection change that does not.
   const [nestedFocusPath, setNestedFocusPath] = useState<NestedFocusPath | null>(null);
+  const nestedFocusPathRef = useRef(nestedFocusPath);
+  nestedFocusPathRef.current = nestedFocusPath;
   const nestedFocusEstablishingRef = useRef(false);
   const selectShape = useCallback((id: string | string[] | null, mode: "replace" | "toggle" = "replace") => {
     if (!nestedFocusEstablishingRef.current) setNestedFocusPath(null);
@@ -19886,7 +19948,12 @@ export function LayerlingEditor({
       case "lockGroup": ops.lockGroup(command.groupId, command.locked); break;
       case "toggleObjectLock": if (live.has(command.id)) ops.toggleObjectLock(command.id); break;
       case "renameObject": if (live.has(command.id)) renameShapeById(command.id, command.name.trim()); break;
-      case "select": selectShape(command.ids.filter((id) => live.has(id)), command.mode); break;
+      case "select": {
+        const chosen = command.ids.filter((id) => live.has(id));
+        selectShape(chosen, command.mode);
+        if (command.mode === "replace") setViewIsolation((current) => applySidebarSelection(withIsolationPause(current), chosen));   // Build 0138: a Visual Group isolates its members (the tab sends their ids)
+        break;
+      }
       case "assign": {
         const ids = command.objectIds.filter((id) => live.has(id));
         if (ids.length === 0) break;
@@ -19906,6 +19973,19 @@ export function LayerlingEditor({
     return onNativeVisualGroupsInvoke((command) => visualGroupsInvokeRef.current(command));
   }, [nativeDocument]);
 
+  // Build 0138: Undo and Redo. The target in force at each history state is remembered (by the entry's fingerprint; not part of history), so reaching a state restores the target recorded for it when its objects exist there;
+  // nothing is recorded or restored in a session, in a history view or while the mode is off. Neither effect creates a history entry or touches the document.
+  const isolationFingerprint = history[historyIndex]?.fingerprint ?? "";
+  useEffect(() => {
+    if (!nativeDocument || !viewIsolationRef.current.enabled || openGroupsRef.current.length > 0 || historyViewStateRef.current) return;
+    setViewIsolation((current) => recordHistoryTarget(restoreFromHistory(withIsolationPause(current), isolationFingerprint, liveObjectIds(shapesRef.current)), isolationFingerprint));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isolationFingerprint]);
+  useEffect(() => {
+    if (!nativeDocument || !viewIsolation.enabled || openGroupsRef.current.length > 0 || historyViewStateRef.current) return;
+    setViewIsolation((current) => recordHistoryTarget(current, isolationFingerprint));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewIsolation.target, viewIsolation.nested, viewIsolation.enabled]);
   // ---- Objects Sidebar (native app only, capability objects.v1): the hierarchy and the selection are published while the host's Objects tab is visible ----
   // Three costs kept apart (lib/objectsSnapshot.ts, lib/host/nativeObjects.ts): a new STRUCTURE sends the tree, changed row PROPERTIES send only those rows, and a SELECTION
   // change sends the ids only. The hierarchy is debounced and read from the refs (a drag changes the shapes every frame); the selection is not touched by any of that.
@@ -19957,6 +20037,15 @@ export function LayerlingEditor({
     return true;
   }, [commitShapes, contextMembers, setNotice]);
   const [objectsWatching, setObjectsWatching] = useState(() => nativeObjectsWatching());
+  // The state for the host (the Objects Sidebar's toggle, the View menu's check mark): on change, whichever sidebar tab is visible.
+  useEffect(() => {
+    if (nativeDocument) resetViewIsolationPublication();
+  }, [nativeDocument, objectsWatching]);
+  useEffect(() => {
+    if (!nativeDocument) return;
+    publishViewIsolationState({ enabled: viewIsolation.enabled, paused: isolationPaused, shown: isolationView ? isolationView.shown.size : null });
+  }, [nativeDocument, viewIsolation.enabled, isolationPaused, isolationView, objectsWatching]);
+
   const [objectsTick, setObjectsTick] = useState(0);
   useEffect(() => {
     if (!nativeDocument) return;
@@ -19982,7 +20071,20 @@ export function LayerlingEditor({
       if (historyViewStateRef.current) return;
       if (command.op === "select") {
         const live = liveObjectIds(shapesRef.current);
-        selectShape(command.ids.filter((id) => live.has(id)), command.mode);
+        const chosen = command.ids.filter((id) => live.has(id));
+        selectShape(chosen, command.mode);
+        // Build 0138: the isolation target follows the SIDEBAR (this handler and the Visual Groups one), never the engine's selection; an empty selection retains it.
+        if (command.mode === "replace") setViewIsolation((current) => applySidebarSelection(withIsolationPause(current), chosen));
+      } else if (command.op === "isolation") {
+        // Turning the mode on takes the current sidebar selection (or nested focus) as the target; with none the Workspace stays normally visible until the first eligible selection. Off keeps the target (independent).
+        setViewIsolation((current) => {
+          let next = setIsolationEnabled(withIsolationPause(current), command.enabled);
+          if (command.enabled && !current.enabled) {
+            if (selectedIdsRef.current.length) next = applySidebarSelection(next, selectedIdsRef.current);
+            else if (nestedFocusPathRef.current) next = applySidebarFocus(next, nestedFocusPathRef.current);
+          }
+          return next;
+        });
       } else if (command.op === "focus") {
         // A click on an object inside a closed group: focus on that exact object, and no ordinary selection left that a modeling command could act on.
         const target = resolveNestedFocus(shapesRef.current, { rootId: command.rootId, indices: command.indices }, (shape) => displayShapeName(shape), restoreGroupedChildren);
@@ -19991,6 +20093,7 @@ export function LayerlingEditor({
         try {
           selectShape([], "replace");
           setNestedFocusPath({ rootId: command.rootId, indices: command.indices });
+          setViewIsolation((current) => applySidebarFocus(withIsolationPause(current), { rootId: command.rootId, indices: command.indices }));   // Build 0138
         } finally {
           nestedFocusEstablishingRef.current = false;
         }
@@ -20542,7 +20645,7 @@ export function LayerlingEditor({
 
       if (shortcut && key === "a") {
         event.preventDefault();
-        setSelectedIds(shapes.filter((shape) => !shape.hidden && !shape.imagePlate).map((shape) => shape.id));
+        setSelectedIds(shapes.filter((shape) => !shape.hidden && !shape.imagePlate && !viewIsolatedAwayRef.current?.has(shape.id)).map((shape) => shape.id));   // Build 0138: only what is shown while isolating
         setNotice(t("status.selectedAllVisible"));
         return;
       }
@@ -21510,6 +21613,8 @@ export function LayerlingEditor({
           selectableIds={contextSelectableIds}
           dimmedIds={dimmedIds}
           dimming={dimmingPresentation}
+          viewIsolatedAwayIds={isolationView?.away ?? null}
+          isolationShapes={isolationView?.extras ?? null}
           nestedFocus={nestedFocusView}
           clearanceMark={clearanceMark}
           printCheckView={printCheckView}
@@ -21657,6 +21762,16 @@ export function LayerlingEditor({
           onReferences={(value) => setSurroundings((current) => setUseAsReferences(current, value))}
           onDone={() => void finishAllOpenGroups()}
           onCancel={requestCancelWholeSession}
+        />
+      ) : null}
+      {viewIsolationBarShown ? (
+        <ViewIsolationContextBar
+          state={viewIsolation.settings}
+          status={isolationView?.status ?? null}
+          dark={(presentationMode ? "dark" : resolvedTheme) === "dark"}
+          onOpacity={(value) => setViewIsolation((current) => setIsolationOpacity(current, value))}
+          onReferences={(value) => setViewIsolation((current) => setIsolationReferences(current, value))}
+          onExit={() => setViewIsolation((current) => setIsolationEnabled(current, false))}
         />
       ) : null}
       {shapeContextMenu && toolbarMode === "geometry" ? (

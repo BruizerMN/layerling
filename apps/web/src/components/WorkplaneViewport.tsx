@@ -246,6 +246,10 @@ type WorkplaneViewportProps = {
   /** Build 0131: the objects drawn dimmed (Group Editing's surroundings), and how: a neutral presentation (opacity 0..1; whether they take part as geometric references). Appearance and reference participation ONLY: neither grants editing or selection (`selectableIds` does that, independent of this). null: nothing dimmed. */
   dimmedIds?: ReadonlySet<string> | null;
   dimming?: DimmingPresentation | null;
+  /** Build 0138 (Workspace View Isolation, VIEWING only): the objects the Workspace may not select, pick, enclose or attach a note to because they are isolated away. SEPARATE from `selectableIds` (0130, the Group Editing membership guard: an integrity guarantee) and never read by it; the Objects Sidebar is not restricted by it (it never reaches the viewport). */
+  viewIsolatedAwayIds?: ReadonlySet<string> | null;
+  /** Build 0138: objects drawn for the isolation of a constituent that lies INSIDE a closed group, placed in the world (presentation only: never the editor's shapes, history, dirty state or exports; not pickable, not selectable). */
+  isolationShapes?: WorkplaneShape[] | null;
   /**
    * Objects Sidebar navigational focus (Build 0116): an object inside a closed group that the sidebar points at. Not a selection: the viewport only MARKS it (the pick highlight, in a layer of
    * its own: the object's own geometry where it can be built, else its nominal bounding box; nothing when `placement` is "none") and the Object tab shows the read-only card. `key` changes when
@@ -1679,6 +1683,8 @@ export function WorkplaneViewport({
   selectableIds = null,
   dimmedIds = null,
   dimming = null,
+  viewIsolatedAwayIds = null,
+  isolationShapes = null,
   nestedFocus,
   clearanceMark = null,
   printCheckView = null,
@@ -2844,6 +2850,19 @@ export function WorkplaneViewport({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inchScale]);
 
+  // Build 0138: the objects of an isolated constituent inside a closed group join the SCENE only (they are kept on the scene state, which `rebuildShapes` appends to what it is given); the editor's shapes, picking and selection never see them.
+  const isolationShapesRef = useRef(isolationShapes);
+  isolationShapesRef.current = isolationShapes;
+  useEffect(() => {
+    const state = threeRef.current;
+    if (!state) return;
+    const next = isolationShapes && isolationShapes.length ? isolationShapes : undefined;
+    if (state.presentationShapes === next) return;
+    state.presentationShapes = next;
+    rebuildShapes(state, shapesRef.current, shapeOutlineIds(), modifierActiveRef.current, placementWorkplaneRef.current);
+    state.needsRender = true;
+  }, [isolationShapes]);
+
   // Build 0131: the dimming follows the page's request without rebuilding anything. A slider move inside the dimmed range changes only the variants' opacity; every other change (an end of the range, the references
   // choice, another set of objects) is one idempotent sync. The scene sync (`rebuildShapes`) applies it again after it creates or replaces objects.
   useEffect(() => {
@@ -3373,6 +3392,7 @@ export function WorkplaneViewport({
     const state = createThreeScene(host);
     state.palette = themePaletteRef.current;
     threeRef.current = state;
+    state.presentationShapes = isolationShapesRef.current && isolationShapesRef.current.length ? isolationShapesRef.current : undefined;
     rebuildWorkplane(state, workspaceRef.current, resolvedThemeRef.current, drawnWorkplane(), projectNameRef.current, (index) => plateLabel(workspaceRef.current, index));
     showWorkplanePlates(state.workplaneLayer, !workplaneLayerHiddenRef.current);
     window.layerlingCameraSnapshot = () => ({ position: state.camera.position.toArray(), target: state.controls.target.toArray(), zoom: state.camera.zoom, orthographic: state.camera instanceof THREE.OrthographicCamera });
@@ -4635,6 +4655,7 @@ export function WorkplaneViewport({
       .filter((shape) => !shape.hidden)
       .filter((shape) => !shape.imagePlate)
       .filter((shape) => !allowed || allowed.has(shape.id))
+      .filter((shape) => !viewIsolatedAwayIdsRef.current?.has(shape.id))
       .filter((shape) => {
         const bounds = shapeScreenBounds(state, shape);
         if (!bounds || !boundsIntersectRect(bounds, rect)) return false;
@@ -6058,10 +6079,14 @@ export function WorkplaneViewport({
 
   const selectableIdsRef = useRef(selectableIds);
   selectableIdsRef.current = selectableIds;
+  const viewIsolatedAwayIdsRef = useRef(viewIsolatedAwayIds);
+  viewIsolatedAwayIdsRef.current = viewIsolatedAwayIds;
   /** The shapes a click or marquee may pick: all, or the members of the editing context (the pick passes through the rest). */
   const pickableShapes = useCallback(() => {
     const allowed = selectableIdsRef.current;
-    return allowed ? shapesRef.current.filter((shape) => allowed.has(shape.id)) : shapesRef.current;
+    const away = viewIsolatedAwayIdsRef.current;
+    const members = allowed ? shapesRef.current.filter((shape) => allowed.has(shape.id)) : shapesRef.current;
+    return away ? members.filter((shape) => !away.has(shape.id)) : members;
   }, []);
   const dimmedIdsRef = useRef(dimmedIds);
   dimmedIdsRef.current = dimmedIds;
@@ -6299,6 +6324,7 @@ export function WorkplaneViewport({
       const shape = shapesRef.current.find((candidate) => candidate.id === shapeId);
       // Build 0130 (native): a note is attached only to a member of the editing context; over a surrounding it is placed on the workplane (the boundary also holds for attaching).
       if (selectableIdsRef.current && !selectableIdsRef.current.has(shapeId)) return false;
+      if (viewIsolatedAwayIdsRef.current?.has(shapeId)) return false;     // Build 0138: not onto an object that is isolated away
       return shape ? !shape.hidden : false;
     });
     if (hit) {

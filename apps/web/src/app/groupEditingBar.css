@@ -56,3 +56,13 @@ html[data-presentation="on"] .group-editing-context-bar { display: none; }
 .group-editing-context-bar .context-bar-button.primary { background: var(--bar-fg); color: var(--bar-bg); border-color: var(--bar-fg); font-weight: 600; }
 .group-editing-context-bar .context-bar-button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--bar-fg) 88%, var(--bar-bg)); }
 .group-editing-context-bar .context-bar-button:disabled { opacity: 0.55; }
+
+/*
+ * Build 0138: the Workspace View Isolation bar shares this layout (WorkspaceContextBar.tsx) and changes only the colours: a muted yellow with a dark foreground (contrast against #17140a: #C5B66E 9.5:1, #A89A3E 6.4:1).
+ * Candidates for the final tone are evaluated in the app (Bill): #C5B66E (the original mockup, preferred), #C2B04F, #B8A646 in Light; #A89A3E, #8F8334 in Dark.
+ */
+.view-isolation-context-bar { --bar-bg: #C5B66E; --bar-fg: #17140a; }
+.view-isolation-context-bar.is-dark { --bar-bg: #A89A3E; }
+.view-isolation-context-bar .context-bar-centre { gap: 8px; align-items: center; }
+.view-isolation-context-bar .context-bar-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; opacity: 0.85; }
+.view-isolation-context-bar .context-bar-status::before { content: "·"; margin-right: 8px; }
