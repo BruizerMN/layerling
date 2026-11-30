@@ -5,7 +5,7 @@ import { useEffect, useSyncExternalStore } from "react";
  *
  * VISIBILITY belongs to the WINDOW (Build 0065), never to the selection and never to a document: every window (page) keeps its own, and showing or hiding it in
  * one window changes no other (nothing listens for another window's change any more; nativeAppSync.ts no longer syncs it). The last choice is also written to
- * localStorage / the portable preferences, but only as the starting value of windows opened afterwards (a first run shows it). It is not part of any document and
+ * localStorage / the portable preferences, but, since Build 0136, no longer as the starting value of windows opened afterwards (every window starts with it shown). It is not part of any document and
  * never marks one modified. Selecting or deselecting never changes it.
  *
  * The DOCK is the panel's place at the right of the 3D view. The editor registers the dock element when it exists; the viewport renders the Inspector
@@ -33,7 +33,8 @@ export function readInspectorVisible(store: Pick<Storage, "getItem"> | null = st
   }
 }
 
-let visible = readInspectorVisible();
+// Build 0136: every window STARTS with the Inspector shown (Bill's default for a new document window); the last choice is no longer a start value. A choice made in a window still holds for that window.
+let visible = true;
 let dockEnabled = false;
 let dockElement: HTMLElement | null = null;
 const listeners = new Set<() => void>();

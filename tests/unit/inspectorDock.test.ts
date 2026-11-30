@@ -39,4 +39,11 @@ describe("Inspector visibility is the user's preference, never the selection's",
     expect(getInspectorVisible()).toBe(false);          // this window keeps its own choice
     expect(readInspectorVisible(storage)).toBe(true);   // a window opened now starts with the last choice made anywhere
   });
+
+  it("every window starts with the Inspector shown, whatever was chosen last (Build 0136)", async () => {
+    const { readFileSync } = await import("node:fs");
+    const source = readFileSync("apps/web/src/lib/inspectorDock.ts", "utf8");
+    expect(source).toContain("let visible = true;");
+    expect(source).not.toContain("let visible = readInspectorVisible();");
+  });
 });
