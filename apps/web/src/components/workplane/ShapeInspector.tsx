@@ -8367,7 +8367,10 @@ function shapePropertyDefaults(kind: WorkplaneShape["kind"], workspace: Workplan
 /** Values a reset arrow does not belong to: they are not settings of the shape's look. */
 const NO_RESET_PROPERTY_IDS = new Set(["color", "name"]);
 
-function ShapePropertyRows({
+/** The object the Inspector is made for now (WorkplaneViewport): the rows of another object are other rows, with no draft of the last one. */
+export const InspectorOwnerContext = createContext<string | null>(null);
+
+export function ShapePropertyRows({
   properties,
   defaults,
   workspace,
@@ -8386,28 +8389,33 @@ function ShapePropertyRows({
   onFormula?: (id: string, text: string | null | undefined) => void;
   onInteractionActiveChange?: (active: boolean) => void;
 }) {
+  // Build 0141: a row is made for ONE object; a draft typed into it must not move on to the next one that is selected (an id the two kinds share, such as X or Height,
+  // kept its half-typed value and committed it to the newly selected object). Whatever was pending was committed to its own object when the press that changed the selection
+  // began (commitPendingInspectorEdit).
+  const owner = useContext(InspectorOwnerContext);
+  const rowKey = (id: string) => (owner ? `${owner}:${id}` : id);
   const rows = properties.map((property) => {
     if (property.type === "text") {
-      return <TextProperty {...property} key={property.id} disabled={disabled} onInteractionActiveChange={onInteractionActiveChange} />;
+      return <TextProperty {...property} key={rowKey(property.id)} disabled={disabled} onInteractionActiveChange={onInteractionActiveChange} />;
     }
     if (property.type === "color") {
-      return <ColorProperty {...property} key={property.id} disabled={disabled} onReset={disabled ? undefined : property.onReset} onInteractionActiveChange={onInteractionActiveChange} />;
+      return <ColorProperty {...property} key={rowKey(property.id)} disabled={disabled} onReset={disabled ? undefined : property.onReset} onInteractionActiveChange={onInteractionActiveChange} />;
     }
     const fallback = disabled || NO_RESET_PROPERTY_IDS.has(property.id) ? undefined : defaults?.get(property.id);
     if (property.type === "select") {
       const onReset = typeof fallback === "string" && fallback !== property.value ? () => property.onChange(fallback) : undefined;
-      return <SelectProperty {...property} key={property.id} disabled={disabled || property.disabled} onReset={property.disabled ? undefined : onReset} />;
+      return <SelectProperty {...property} key={rowKey(property.id)} disabled={disabled || property.disabled} onReset={property.disabled ? undefined : onReset} />;
     }
     if (property.type === "toggle") {
       // A switch greyed out on its own offers no reset either.
       const onReset = !property.disabled && typeof fallback === "boolean" && fallback !== property.value ? () => property.onChange(fallback) : undefined;
-      return <ToggleProperty {...property} key={property.id} disabled={disabled || property.disabled} onReset={onReset} />;
+      return <ToggleProperty {...property} key={rowKey(property.id)} disabled={disabled || property.disabled} onReset={onReset} />;
     }
     const differs = typeof fallback === "number" && Math.abs(fallback - property.value) > Math.max(1e-6, (property.step ?? 0.01) / 10);
     const onReset = differs ? () => property.onChange(fallback as number) : undefined;
     // A double click on the slider goes back to the default, also when the first click of it has just moved the value.
     const onDefault = typeof fallback === "number" ? () => property.onChange(fallback) : undefined;
-    return <RangeProperty {...property} key={property.id} workspace={workspace} disabled={disabled || property.disabled} onReset={onReset} onDefault={onDefault} formula={formulas?.[property.id]} onFormula={onFormula ? (text) => onFormula(property.id, text) : undefined} onInteractionActiveChange={onInteractionActiveChange} />;
+    return <RangeProperty {...property} key={rowKey(property.id)} workspace={workspace} disabled={disabled || property.disabled} onReset={onReset} onDefault={onDefault} formula={formulas?.[property.id]} onFormula={onFormula ? (text) => onFormula(property.id, text) : undefined} onInteractionActiveChange={onInteractionActiveChange} />;
   });
   // Toggles with a layout are pushed together, back to back, and drawn in one box of it.
   const layoutOf = (property: ShapePropertyConfig | undefined) => (property?.type === "toggle" ? property.layout : undefined);
@@ -8417,7 +8425,7 @@ function ShapePropertyRows({
     if (layoutOf(properties[index - 1]) === layout) return [];
     let end = index;
     while (layoutOf(properties[end + 1]) === layout) end += 1;
-    return [<div className={`property-layout-${layout}`} key={`layout-${properties[index].id}`}>{rows.slice(index, end + 1)}</div>];
+    return [<div className={`property-layout-${layout}`} key={`layout-${rowKey(properties[index].id)}`}>{rows.slice(index, end + 1)}</div>];
   });
 }
 

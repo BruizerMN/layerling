@@ -171,6 +171,7 @@ import { historyStepText } from "@/lib/historyStepText";
 import { historyViewMcpCommand } from "./workplane/historyViewMcp";
 import { attachmentsFingerprint } from "@/lib/projectAttachments";
 import { nativeVisualGroupsAvailable, nativeVisualGroupsWatching, onNativeVisualGroupsInvoke, onNativeVisualGroupsWatch, publishVisualGroupsState, requestVisualGroupChooser, requestVisualGroupPick, type VisualGroupsInvoke } from "@/lib/host/nativeVisualGroups";
+import { commitPendingInspectorEdit } from "@/lib/inspectorPendingEdit";
 import { nativeObjectsWatching, onNativeObjectsInvoke, onNativeObjectsWatch, publishObjectFocus, publishObjectRows, publishObjectSelection, publishViewIsolationState, resetViewIsolationPublication } from "@/lib/host/nativeObjects";
 import { nestedFocusCard, replaceNestedShape, resolveNestedFocus, type NestedFocusPath } from "@/lib/objectsFocus";
 import { buildObjectRows, objectRowName } from "@/lib/objectsSnapshot";
@@ -20069,6 +20070,8 @@ export function LayerlingEditor({
     if (!nativeDocument) return;
     return onNativeObjectsInvoke((command) => {
       if (historyViewStateRef.current) return;
+      // Build 0141: a draft pending in an Inspector field is committed (to its own object) BEFORE the sidebar changes what is selected.
+      commitPendingInspectorEdit();
       if (command.op === "select") {
         const live = liveObjectIds(shapesRef.current);
         const chosen = command.ids.filter((id) => live.has(id));

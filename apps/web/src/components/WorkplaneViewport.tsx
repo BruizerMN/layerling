@@ -30,6 +30,8 @@ import { ALIGN_PLATE_ID } from "@/lib/alignDistribute";
 import { MoveDimensionOverlay } from "@/components/workplane/MoveDimensionOverlay";
 import { OriginDimensionOverlay } from "@/components/workplane/OriginDimensionOverlay";
 import { SnapGridPointerMenu } from "@/components/workplane/SnapGridMenu";
+import { commitPendingInspectorEdit } from "@/lib/inspectorPendingEdit";
+import { InspectorOwnerContext } from "@/components/workplane/ShapeInspector";
 import { SelectionInspector, ShapeInspector, SnapGridControl, type IconTagControls, type QrCodeControls, type ReferenceImageControls, type SbcBoardControls, type ShapeInspectorUpdateOptions, type TextLayerPatch } from "@/components/workplane/ShapeInspector";
 import type { NameTagStack } from "@/lib/nameTag";
 import { WorkspaceSettingsModal } from "@/components/workplane/WorkspaceSettingsModal";
@@ -7132,6 +7134,8 @@ export function WorkplaneViewport({
       if (typing instanceof HTMLElement && (typing.classList.contains("note-text") || typing.closest(".tape-length-field"))) {
         typing.blur();
       }
+      // Build 0141: a value typed into a field of the docked Inspector is committed to ITS object before this press can change the selection.
+      commitPendingInspectorEdit();
       const state = threeRef.current;
       if (!state) {
         return;
@@ -9033,6 +9037,7 @@ export function WorkplaneViewport({
 
   const inspectorDock = useInspectorDock();
   const shapeInspectorNode = selectedShape && !splitActive && !modifierActive && !tapeMode && !tapeDeleteMode && !tapeMoveMode ? (
+        <InspectorOwnerContext.Provider value={inspectorDock.enabled ? selectedShape.id : null}>
         <ShapeInspector
           docked={inspectorDock.enabled}
           shape={shapeWithParametricSource(selectedShape)}
@@ -9093,6 +9098,7 @@ export function WorkplaneViewport({
           onInteractionActiveChange={onInteractionActiveChange}
           onSnapGridAwayChange={setInspectorSnapGridAway}
         />
+        </InspectorOwnerContext.Provider>
       ) : null;
   const selectionInspectorNode = selectedIds.length > 1 && !splitActive && !modifierActive && !tapeMode && !tapeDeleteMode && !tapeMoveMode && onSelectionHole && onSelectionColor && onSelectionLock ? (
         <SelectionInspector
