@@ -50,6 +50,10 @@ import { buildNativeShapesCatalog, nativeShapeIdFromTool } from "@/lib/host/nati
 import { RECENT_SHAPES_EVENT, readRecentShapes } from "@/lib/shapeLibrarySections";
 import { getShapeColors, subscribeToShapeColors } from "@/lib/shapeColors";
 import { nativeRibbonActive, onNativeRibbonInvoke, publishRibbonState, useNativeRibbonActiveSubscribe, type RibbonToolState } from "@/lib/host/nativeRibbon";
+import { commitPendingInspectorEdit } from "@/lib/inspectorPendingEdit";
+
+/** Menu commands that change the selection or act on it; a pending Inspector edit is committed before they run. */
+const SELECTION_COMMANDS: ReadonlySet<string> = new Set(["edit.deselectAll", "edit.duplicate", "edit.cut", "edit.delete", "view.hideSelected", "view.hideOthers"]);
 import { toggleInspectorVisible, useInspectorVisible } from "@/lib/inspectorDock";
 
 
@@ -1024,6 +1028,8 @@ export function SecondaryToolbar({
     if (command === "presentation.standby") { if (presentationActive) onPresentationStandby?.(); return; }
     if (command === "presentation.enter") { if (toolbarMode === "geometry") onPresentationEnter?.(); return; }
     if (command === "presentation.exit") { onPresentationExit?.(); return; }
+    // Build 0142: a menu command that changes or acts on the selection first lets a pending Inspector draft commit to ITS object (the same rule as a press in the Workspace and a selection from the sidebar).
+    if (SELECTION_COMMANDS.has(command)) commitPendingInspectorEdit();
     switch (command) {
       case "mode.geometry": selectToolbarMode("geometry"); break;
       case "mode.sketch": if (!historyViewActive) selectToolbarMode("sketch"); break;
