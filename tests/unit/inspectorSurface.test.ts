@@ -7,6 +7,7 @@ import type { HostEvent } from "@/lib/host/hostProtocol";
 import { multiModel, nestedModel, projectModel, selectionState, surfaceKindFor } from "@/lib/inspector/surface";
 import { getSurfaceHandles, setDockRect, setToolBlocked } from "@/lib/inspector/surfaceStore";
 import { loadTextFonts } from "@/lib/textFonts";
+import { getSessionSectionOpen, resetSessionSections } from "@/lib/inspectorCards";
 import type { NestedFocusCardData } from "@/lib/objectsFocus";
 import type { WorkplaneShape } from "@/types/layerling";
 import { FakeEditor, make } from "./helpers/inspectorFakeEditor";
@@ -252,5 +253,22 @@ describe("NativeInspector surfaces and acts (Stage 1b)", () => {
     await settle(editor);
     const order = transport.sent.filter((m) => m.type === "inspector.actAck" || m.type === "inspector.flushed").map((m) => (m.type === "inspector.flushed" ? "flushed" : String(m.payload.opId)));
     expect(order).toEqual(["f1", "f2", "flushed"]);
+  });
+});
+
+describe("section disclosure (Build 0144)", () => {
+  it("the page owns the open state: collapsed sections are published, toggled by acts, shared with the page's own panels", async () => {
+    resetSessionSections();
+    const { editor, transport } = rig([]);
+    transport.deliver("inspector.watch", { watching: true, handles: ["tabs", "empty", "multi"] });
+    expect(transport.of("inspector.surface")[0].payload.collapsed).toEqual([]);
+    transport.deliver("inspector.act", { opId: "s1", seq: 1, action: "section.toggle", args: { name: "object.general", open: false } });
+    transport.deliver("inspector.act", { opId: "s2", seq: 2, action: "section.toggle", args: { name: "object.general", open: false } });
+    transport.deliver("inspector.act", { opId: "s3", seq: 3, action: "section.toggle", args: { name: "nope", open: false } });
+    await settle(editor);
+    expect(transport.of("inspector.actAck").map((m) => m.payload.status)).toEqual(["applied", "unchanged", "refused"]);
+    expect(getSessionSectionOpen("object.general")).toBe(false);
+    expect(transport.of("inspector.surface").at(-1)?.payload.collapsed).toEqual(["object.general"]);
+    resetSessionSections();
   });
 });

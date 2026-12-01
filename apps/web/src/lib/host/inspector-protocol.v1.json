@@ -98,7 +98,8 @@
         "tab": "tab",
         "dock": "rect?",
         "kind": "surfaceKind",
-        "model": "object?"
+        "model": "object?",
+        "collapsed": "string[]"
       }
     },
     "inspector.actAck": {
@@ -233,6 +234,13 @@
     "multi.fitGears",
     "multi.keepGear",
     "multi.fitOutline",
-    "color.keep"
+    "color.keep",
+    "section.toggle"
+  ],
+  "sectionNames": [
+    "project.general",
+    "object.general",
+    "object.info",
+    "object.group"
   ]
 }

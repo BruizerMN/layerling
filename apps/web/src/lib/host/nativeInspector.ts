@@ -3,6 +3,9 @@ import type { HostEvent, InspectorActPayload, InspectorInvokePayload } from "@/l
 import { emptyModel, gearFitChanges, gearKeepChanges, multiModel, nestedModel, projectModel, selectionState, surfaceKindFor, type InspectorTab, type SurfaceKind } from "@/lib/inspector/surface";
 import { getDockRect, getToolBlocked, setSurfaceHandles, SURFACE_HANDLES, subscribeSurface, type DockRect, type SurfaceHandle } from "@/lib/inspector/surfaceStore";
 import { t } from "@/lib/i18n";
+import { getSessionSectionOpen, setSessionSectionOpen, subscribeSessionSections } from "@/lib/inspectorCards";
+
+const SECTION_NAMES = ["project.general", "object.general", "object.info", "object.group"];
 import type { WorkplaneShape } from "@/types/layerling";
 import type { NestedFocusCardData } from "@/lib/objectsFocus";
 
@@ -98,7 +101,12 @@ export class NativeInspector {
   start() {
     if (this.off) return;
     this.off = this.transport.onEvent((event) => this.handle(event));
-    this.offSurface = subscribeSurface(() => this.notify());
+    const offStore = subscribeSurface(() => this.notify());
+    const offSections = subscribeSessionSections(() => this.notify());
+    this.offSurface = () => {
+      offStore();
+      offSections();
+    };
   }
 
   stop() {
@@ -262,11 +270,12 @@ export class NativeInspector {
     const kind = this.currentKind();
     const dock: DockRect | null = getDockRect();
     const model = this.surfaceModel(kind);
-    const key = JSON.stringify([this.tab(), dock, kind, model ?? null]);
+    const collapsed = SECTION_NAMES.filter((name) => !getSessionSectionOpen(name));
+    const key = JSON.stringify([this.tab(), dock, kind, model ?? null, collapsed]);
     if (key === this.surfaceKey) return;
     this.surfaceKey = key;
     this.surfaceRev += 1;
-    this.send("inspector.surface", { rev: this.surfaceRev, tab: this.tab(), dock, kind, ...(model ? { model } : {}) });
+    this.send("inspector.surface", { rev: this.surfaceRev, tab: this.tab(), dock, kind, collapsed, ...(model ? { model } : {}) });
   }
 
   private act(payload: InspectorActPayload) {
@@ -294,6 +303,13 @@ export class NativeInspector {
         if (tab !== "project" && tab !== "object") return { status: "refused", message: "unknown tab" };
         if (tab === surface.getTab()) return { status: "unchanged" };
         surface.setTab(tab);
+        return { status: "applied" };
+      }
+      case "section.toggle": {
+        const name = typeof args.name === "string" && SECTION_NAMES.includes(args.name) ? args.name : null;
+        if (!name || typeof args.open !== "boolean") return { status: "refused", message: "unknown section" };
+        if (getSessionSectionOpen(name) === args.open) return { status: "unchanged" };
+        setSessionSectionOpen(name, args.open);
         return { status: "applied" };
       }
       case "project.unhideAll": {

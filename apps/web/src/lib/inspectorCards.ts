@@ -72,7 +72,7 @@ export function useInspectorCard(name: string, initial: boolean): [boolean, (nex
  */
 const sessionSections = new Map<string, boolean>();
 const sessionListeners = new Set<() => void>();
-const subscribeSessionSections = (listener: () => void) => {
+export const subscribeSessionSections = (listener: () => void) => {
   sessionListeners.add(listener);
   return () => {
     sessionListeners.delete(listener);
