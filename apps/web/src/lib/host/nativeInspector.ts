@@ -1,5 +1,10 @@
 import { InspectorEngine, type InspectorEnv, type InvokeAck, type InvokeRequest, type RowDescriptor } from "@/lib/inspector/engine";
-import type { HostEvent, InspectorInvokePayload } from "@/lib/host/hostProtocol";
+import type { HostEvent, InspectorActPayload, InspectorInvokePayload } from "@/lib/host/hostProtocol";
+import { emptyModel, gearFitChanges, gearKeepChanges, multiModel, nestedModel, projectModel, selectionState, surfaceKindFor, type InspectorTab, type SurfaceKind } from "@/lib/inspector/surface";
+import { getDockRect, getToolBlocked, setSurfaceHandles, SURFACE_HANDLES, subscribeSurface, type DockRect, type SurfaceHandle } from "@/lib/inspector/surfaceStore";
+import { t } from "@/lib/i18n";
+import type { WorkplaneShape } from "@/types/layerling";
+import type { NestedFocusCardData } from "@/lib/objectsFocus";
 
 /**
  * The page side of the native Inspector (capability `inspector.v1`, Build 0142; the registry is `inspector-protocol.v1.json`).
@@ -18,8 +23,30 @@ import type { HostEvent, InspectorInvokePayload } from "@/lib/host/hostProtocol"
 export interface InspectorTransport {
   supports(): boolean;
   documentId(): string | null;
-  send(type: "inspector.context" | "inspector.values" | "inspector.ack" | "inspector.flushed", payload: Record<string, unknown>): unknown;
+  send(type: "inspector.context" | "inspector.values" | "inspector.ack" | "inspector.flushed" | "inspector.surface" | "inspector.actAck", payload: Record<string, unknown>): unknown;
   onEvent(listener: (event: HostEvent) => void): () => void;
+}
+
+/**
+ * What the Inspector's whole-panel contexts need from the editor (Stage 1b). Every function reads CURRENT state (refs), never a render's snapshot: an act that arrives after
+ * the selection changed must not act on the new one (`multi.*` acts name the selection they were shown for).
+ */
+export interface SurfaceEnv {
+  getTab(): InspectorTab;
+  setTab(tab: InspectorTab): void;
+  getNested(): { card: NestedFocusCardData; canRename: boolean; canEditGroup: boolean; rename(name: string): void; editGroup(): void } | null;
+  getHidden(): { count: number; unavailable?: boolean; unhideAll(): void };
+  multi: {
+    canUpdateShapes: boolean;
+    canFitOutline: boolean;
+    setHole(hole: boolean): void;
+    setColor(color: string): void;
+    updateShapes(changes: readonly { id: string; patch: Partial<WorkplaneShape> }[], message?: string): void;
+    fitOutline(plateId: string, sourceId: string): unknown;
+    toggleLocked(): void;
+    toggleHidden(): void;
+  };
+  colors: { palette: readonly string[]; recent(): string[]; kept(): string[]; remember(color: string): void; toggleKept(color: string): void };
 }
 
 export interface NativeInspectorOptions {
@@ -52,8 +79,14 @@ export class NativeInspector {
   private volatile = new Map<string, string>();
   private pending: unknown = null;
   private publishedKind: "none" | "single" | "multi" = "none";
+  private readonly surfaceOf: (() => SurfaceEnv | null) | null;
+  private handles: ReadonlySet<SurfaceHandle> | null = null;
+  private surfaceRev = 0;
+  private surfaceKey = "";
+  private offSurface: (() => void) | null = null;
 
-  constructor(env: InspectorEnv & { getSelectedIds(): readonly string[] }, transport: InspectorTransport, options: NativeInspectorOptions = {}) {
+  constructor(env: InspectorEnv & { getSelectedIds(): readonly string[] }, transport: InspectorTransport, options: NativeInspectorOptions = {}, surfaceOf: (() => SurfaceEnv | null) | null = null) {
+    this.surfaceOf = surfaceOf;
     this.env = env;
     this.transport = transport;
     this.engine = new InspectorEngine(env);
@@ -63,11 +96,15 @@ export class NativeInspector {
   start() {
     if (this.off) return;
     this.off = this.transport.onEvent((event) => this.handle(event));
+    this.offSurface = subscribeSurface(() => this.notify());
   }
 
   stop() {
     this.off?.();
     this.off = null;
+    this.offSurface?.();
+    this.offSurface = null;
+    setSurfaceHandles([]);
     this.engine.dispose();
     if (this.pending !== null) this.env.clearTimeout(this.pending);
     this.pending = null;
@@ -99,8 +136,16 @@ export class NativeInspector {
   private handle(event: HostEvent) {
     if (event.type === "inspector.watch" && this.documentId(event)) {
       this.watching = event.payload.watching;
+      // The contexts the host presents: the page renders nothing for them while it watches (one owner per context). Nothing is handled when it stops watching.
+      this.handles = this.watching && event.payload.handles ? new Set(event.payload.handles.filter((h): h is SurfaceHandle => (SURFACE_HANDLES as readonly string[]).includes(h))) : null;
+      setSurfaceHandles(this.handles ? [...this.handles] : []);
+      this.surfaceKey = "";
       // Turning it on makes the page publish the whole context again.
       if (this.watching) this.publish(true);
+      return;
+    }
+    if (event.type === "inspector.act" && this.documentId(event)) {
+      void this.act(event.payload);
       return;
     }
     if (event.type === "inspector.invoke" && this.documentId(event)) {
@@ -141,9 +186,12 @@ export class NativeInspector {
   /** Describe the current selection and send what changed since the last publication. `whole`: send the context whatever changed. */
   private publish(whole: boolean) {
     if (!this.watching) return;
+    this.publishSurface();
+    if (this.handles) return;
     const ids = this.env.getSelectedIds();
     const kind: "none" | "single" | "multi" = ids.length === 0 ? "none" : ids.length === 1 ? "single" : "multi";
-    const rows = kind === "single" ? this.engine.describe(ids[0]) ?? [] : [];
+    // With `handles` (the visible native Inspector) one object's rows stay with the page's own Inspector until the native one takes the single-object context over.
+    const rows = kind === "single" && !this.handles ? this.engine.describe(ids[0]) ?? [] : [];
     const structureKey = JSON.stringify([kind, ids, rows.map(rowStructure)]);
     if (whole || structureKey !== this.structureKey) {
       const objectsChanged = JSON.stringify([kind, ids]) !== JSON.stringify([this.publishedKind, this.lastIds]);
@@ -163,4 +211,184 @@ export class NativeInspector {
   }
 
   private lastIds: string[] = [];
+
+  // ---- the Inspector's whole-panel contexts (Stage 1b) ----
+
+  /** The editor's current whole-panel environment (it is rebuilt every render, so it is asked for each time). */
+  private get surface(): SurfaceEnv | null {
+    return this.surfaceOf?.() ?? null;
+  }
+
+  private tab(): InspectorTab {
+    return this.surface?.getTab() ?? "object";
+  }
+
+  private currentKind(): SurfaceKind {
+    const surface = this.surface;
+    const count = this.env.getSelectedIds().length;
+    return surfaceKindFor({ tab: this.tab(), selectedCount: count, blocked: getToolBlocked(), nested: Boolean(surface?.getNested()) });
+  }
+
+  private selectedShapes(): WorkplaneShape[] {
+    const ids = new Set(this.env.getSelectedIds());
+    return this.env.getShapes().filter((shape) => ids.has(shape.id));
+  }
+
+  /** The model of the current context, or undefined when the host shows nothing for it (`fallback`). */
+  private surfaceModel(kind: SurfaceKind): Record<string, unknown> | undefined {
+    const surface = this.surface;
+    if (!surface) return undefined;
+    if (kind === "project") return projectModel(surface.getHidden());
+    if (kind === "empty" || kind === "tool") return emptyModel(kind === "tool");
+    if (kind === "nested") {
+      const nested = surface.getNested();
+      return nested ? { ...nestedModel(nested.card, nested.canRename, nested.canEditGroup) } : undefined;
+    }
+    if (kind === "multi") {
+      const m = surface.multi;
+      return { ...multiModel(this.selectedShapes(), surface.colors.palette, { recent: surface.colors.recent(), kept: surface.colors.kept() }, m.canUpdateShapes, m.canFitOutline), objectIds: [...this.env.getSelectedIds()] };
+    }
+    return undefined;
+  }
+
+  private publishSurface() {
+    if (!this.surface) return;
+    const kind = this.currentKind();
+    const dock: DockRect | null = getDockRect();
+    const model = this.surfaceModel(kind);
+    const key = JSON.stringify([this.tab(), dock, kind, model ?? null]);
+    if (key === this.surfaceKey) return;
+    this.surfaceKey = key;
+    this.surfaceRev += 1;
+    this.send("inspector.surface", { rev: this.surfaceRev, tab: this.tab(), dock, kind, ...(model ? { model } : {}) });
+  }
+
+  private act(payload: InspectorActPayload) {
+    return this.engine.enqueue(async () => {
+      let result: { status: "applied" | "unchanged" | "refused" | "gone" | "unsupported"; message?: string };
+      try {
+        result = this.runAct(payload);
+      } catch (error) {
+        result = { status: "refused", message: error instanceof Error ? error.message : "failed" };
+      }
+      this.send("inspector.actAck", { opId: payload.opId, seq: payload.seq, status: result.status, ...(result.message ? { message: result.message } : {}) });
+      this.notify();
+      // The editor's handlers work from the last render: let it render before the next queued act runs, so two quick acts never start from the same stale base.
+      if (result.status === "applied") await new Promise<void>((resolve) => this.env.setTimeout(resolve, 0));
+    });
+  }
+
+  private runAct(payload: InspectorActPayload): { status: "applied" | "unchanged" | "refused" | "gone" | "unsupported"; message?: string } {
+    const surface = this.surface;
+    if (!surface) return { status: "unsupported" };
+    const args = payload.args ?? {};
+    switch (payload.action) {
+      case "tab.select": {
+        const tab = args.tab;
+        if (tab !== "project" && tab !== "object") return { status: "refused", message: "unknown tab" };
+        if (tab === surface.getTab()) return { status: "unchanged" };
+        surface.setTab(tab);
+        return { status: "applied" };
+      }
+      case "project.unhideAll": {
+        const hidden = surface.getHidden();
+        if (hidden.unavailable) return { status: "refused", message: "Unavailable while a group is being edited" };
+        if (hidden.count === 0) return { status: "unchanged" };
+        hidden.unhideAll();
+        return { status: "applied" };
+      }
+      case "nested.rename": {
+        const nested = surface.getNested();
+        if (!nested) return { status: "gone" };
+        if (!nested.canRename || nested.card.shapeLocked) return { status: "refused", message: "The name cannot be changed here" };
+        if (typeof args.name !== "string") return { status: "refused", message: "name must be text" };
+        if (args.name === nested.card.name) return { status: "unchanged" };
+        nested.rename(args.name);
+        return { status: "applied" };
+      }
+      case "nested.editGroup": {
+        const nested = surface.getNested();
+        if (!nested) return { status: "gone" };
+        if (!nested.canEditGroup) return { status: "refused", message: "Edit Group is not available here" };
+        nested.editGroup();
+        return { status: "applied" };
+      }
+      case "color.keep": {
+        if (typeof args.color !== "string") return { status: "refused", message: "color must be text" };
+        surface.colors.toggleKept(args.color);
+        return { status: "applied" };
+      }
+      default:
+        break;
+    }
+    // multi.*: only for the selection the host showed.
+    const current = this.env.getSelectedIds();
+    const named = payload.objectIds ?? [];
+    if (current.length < 2 || named.length !== current.length || !named.every((id) => current.includes(id))) return { status: "gone", message: "the selection changed" };
+    if (getToolBlocked()) return { status: "refused", message: "a tool is active" };
+    const shapes = this.selectedShapes();
+    const state = selectionState(shapes, surface.colors.palette);
+    const m = surface.multi;
+    const needsUnlocked = (): { status: "refused"; message: string } | null => (state.anyLocked ? { status: "refused", message: "a selected object is locked" } : null);
+    switch (payload.action) {
+      case "multi.toggle": {
+        if (args.id === "hidden") m.toggleHidden();
+        else if (args.id === "locked") m.toggleLocked();
+        else return { status: "refused", message: "unknown toggle" };
+        return { status: "applied" };
+      }
+      case "multi.setHole": {
+        const blocked = needsUnlocked();
+        if (blocked) return blocked;
+        if (typeof args.hole !== "boolean") return { status: "refused", message: "hole must be true or false" };
+        if (args.hole ? state.allHoles : state.noHoles) return { status: "unchanged" };
+        m.setHole(args.hole);
+        return { status: "applied" };
+      }
+      case "multi.setColor": {
+        const blocked = needsUnlocked();
+        if (blocked) return blocked;
+        const match = typeof args.color === "string" ? /^#?([0-9a-f]{6})$/i.exec(args.color.trim()) : null;
+        if (!match) return { status: "refused", message: "Not a color: use six hexadecimal digits" };
+        const color = `#${match[1].toLowerCase()}`;
+        m.setColor(color);
+        surface.colors.remember(color);
+        return { status: "applied" };
+      }
+      case "multi.setTransparent": {
+        const blocked = needsUnlocked();
+        if (blocked) return blocked;
+        if (typeof args.value !== "boolean" || !m.canUpdateShapes || state.solids.length === 0) return { status: "refused", message: "transparency cannot be changed" };
+        m.updateShapes(state.solids.map((shape) => ({ id: shape.id, patch: { transparent: args.value ? true : undefined } })), args.value ? t("status.selectionTransparent") : t("status.selectionOpaque"));
+        return { status: "applied" };
+      }
+      case "multi.fitGears": {
+        const blocked = needsUnlocked();
+        if (blocked) return blocked;
+        const fit = gearFitChanges(shapes, state.fitModule);
+        if (!fit || !m.canUpdateShapes) return { status: "unchanged" };
+        m.updateShapes(fit.changes, fit.message);
+        return { status: "applied" };
+      }
+      case "multi.keepGear": {
+        const blocked = needsUnlocked();
+        if (blocked) return blocked;
+        const index = args.index === 0 || args.index === 1 ? args.index : null;
+        if (index === null || !m.canUpdateShapes) return { status: "refused", message: "unknown gear" };
+        const keep = gearKeepChanges(shapes, index);
+        if (!keep) return { status: "unchanged" };
+        m.updateShapes(keep.changes, keep.message);
+        return { status: "applied" };
+      }
+      case "multi.fitOutline": {
+        const blocked = needsUnlocked();
+        if (blocked) return blocked;
+        if (!state.outlineSource || !m.canFitOutline) return { status: "unchanged" };
+        void m.fitOutline(state.outlinePlates[0].id, state.outlineSource.id);
+        return { status: "applied" };
+      }
+      default:
+        return { status: "unsupported" };
+    }
+  }
 }

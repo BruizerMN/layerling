@@ -9,13 +9,15 @@
     "The single machine-readable definition of inspector.v1 (Native Inspector, Stage 1a Part II). The same file lives in the native repository (docs/inspector-protocol.v1.json) and the web repository (apps/web/src/lib/host/inspector-protocol.v1.json); both sides assert their code against it and scripts/check-inspector-registry.sh compares the two copies.",
     "Page -> host messages are sent with sendUi and answered '<type>.ok' by the host. Host -> page messages are delivered through layerlingHostBridge.receive.",
     "Writes are addressed by object ids and row ids and are NOT protected by the display revision (ctx.rev protects display only). Relative ops (step) carry a baseline and may be answered stale.",
-    "An op is added here first; a new row never needs a new op."
+    "An op is added here first; a new row never needs a new op.",
+    "Stage 1b: inspector.surface describes the Inspector's whole-panel contexts (project, empty, tool, nested, multi, or fallback = the page still shows one object's rows). inspector.watch.handles names the contexts the host presents; the page renders nothing for those. inspector.act is applied in the same queue as edits (so inspector.flush covers it) and answered inspector.actAck; multi.* acts name the selection they were shown for (objectIds) and are answered gone when it has changed."
   ],
   "hostToPage": {
     "inspector.watch": {
       "fields": {
         "documentId": "string",
-        "watching": "bool"
+        "watching": "bool",
+        "handles": "surfaceHandle[]?"
       }
     },
     "inspector.invoke": {
@@ -39,6 +41,16 @@
       "fields": {
         "documentId": "string",
         "token": "string"
+      }
+    },
+    "inspector.act": {
+      "fields": {
+        "documentId": "string",
+        "opId": "string",
+        "seq": "int",
+        "action": "surfaceAction",
+        "objectIds": "string[]?",
+        "args": "object?"
       }
     }
   },
@@ -77,6 +89,25 @@
       "fields": {
         "documentId": "string",
         "token": "string"
+      }
+    },
+    "inspector.surface": {
+      "fields": {
+        "documentId": "string",
+        "rev": "int",
+        "tab": "tab",
+        "dock": "rect?",
+        "kind": "surfaceKind",
+        "model": "object?"
+      }
+    },
+    "inspector.actAck": {
+      "fields": {
+        "documentId": "string",
+        "opId": "string",
+        "seq": "int",
+        "status": "ackStatus",
+        "message": "string?"
       }
     }
   },
@@ -167,6 +198,41 @@
     "maxObjectIds": 1000,
     "maxRows": 400,
     "maxTextLength": 10000,
-    "gestureWatchdogMs": 8000
-  }
+    "gestureWatchdogMs": 8000,
+    "maxActArgsBytes": 4096
+  },
+  "surfaceHandles": [
+    "tabs",
+    "project",
+    "empty",
+    "tool",
+    "nested",
+    "multi"
+  ],
+  "surfaceKinds": [
+    "project",
+    "empty",
+    "tool",
+    "nested",
+    "multi",
+    "fallback"
+  ],
+  "tabs": [
+    "project",
+    "object"
+  ],
+  "surfaceActions": [
+    "tab.select",
+    "project.unhideAll",
+    "nested.rename",
+    "nested.editGroup",
+    "multi.setHole",
+    "multi.setColor",
+    "multi.toggle",
+    "multi.setTransparent",
+    "multi.fitGears",
+    "multi.keepGear",
+    "multi.fitOutline",
+    "color.keep"
+  ]
 }

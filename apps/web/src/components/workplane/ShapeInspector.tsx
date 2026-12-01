@@ -333,6 +333,7 @@ import { gridfinityLabelFont, gridfinityLabelTextLeftOut } from "@/lib/gridfinit
 import { gridfinityLabelColor } from "@/lib/gridfinityLetterColor";
 import { hingeLargestConeSize, hingeLargestCornerRadius, MAX_HINGE_ANGLE, MIN_HINGE_ANGLE, MAX_HINGE_CLEARANCE, MAX_HINGE_KNUCKLES, MAX_HINGE_SCREW_DIAMETER, MAX_HINGE_SCREW_HOLES, MIN_HINGE_CLEARANCE, MIN_HINGE_KNUCKLES, MIN_HINGE_SCREW_DIAMETER, hingePlan, minimumHingeDepth, normalizeHingeAngle, normalizeHingeClearance, normalizeHingeKnuckles, normalizeHingeKnuckleWidth, normalizeHingeLeafThickness, normalizeHingePinDiameter, normalizeHingeScrewDiameter, normalizeHingeScrewHead, normalizeHingeScrewHoles, normalizeHingeSnapGrip, MAX_HINGE_NUT_WIDTH, MAX_HINGE_SNAP_GRIP, MIN_HINGE_SNAP_GRIP } from "@/lib/hingeGeometry";
 import { useLanguage } from "@/lib/useLanguage";
+import { selectionState } from "@/lib/inspector/surface";
 import { type GroupHoleChange, groupRoundHoles } from "@/lib/groupHoles";
 import { useMovablePanel, type MovablePanelOptions } from "@/lib/useMovablePanel";
 import { meshAabb } from "@/lib/editorMeshCore";
@@ -410,7 +411,7 @@ const INSPECTOR_PANEL: MovablePanelOptions = {
 };
 
 const MIN_SHAPE_SIZE = 0.01;
-const SOLID_COLORS = [
+export const SOLID_COLORS = [
   "#d41721",
   "#ff4b4b",
   "#ff7a1a",
@@ -9509,37 +9510,22 @@ export function SelectionInspector({
     onSnapDockedChange?.(docked ? false : !movable.moved);
     return () => onSnapDockedChange?.(false);
   }, [movable.moved, onSnapDockedChange]);
-  const allHidden = shapes.length > 0 && shapes.every((shape) => shape.hidden);
+  // What the panel derives from the selected shapes is `selectionState` (lib/inspector/surface.ts): the native Inspector's bridge reads the same function.
+  const { solidKinds, solids, allHidden, allLocked, anyLocked, allHoles, noHoles, sharedColor, swatch, gearPair, fitModule, gearPairOff, outlinePlates, outlineSource } = selectionState(shapes, SOLID_COLORS);
   const [colorOpen, setColorOpen] = useState(false);
   const { colors: recentColors, remember: rememberColor } = useRecentColors(SOLID_COLORS);
   const { colors: keptColors, toggle: toggleKeptColor } = useKeptColors();
-  const solidKinds = shapes.filter((shape) => !isNonSolidShape(shape));
-  const allLocked = shapes.length > 0 && shapes.every((shape) => shape.locked);
-  const anyLocked = shapes.some((shape) => shape.locked);
-  const allHoles = solidKinds.length > 0 && solidKinds.every((shape) => shape.hole);
-  const noHoles = solidKinds.every((shape) => !shape.hole);
-  const solids = solidKinds.filter((shape) => !shape.hole);
-  const sharedColor = solids.length > 0 && solids.every((shape) => shape.color.toLowerCase() === solids[0].color.toLowerCase()) ? solids[0].color : null;
-  const swatch = sharedColor ?? solids[0]?.color ?? SOLID_COLORS[0];
-  // Two involute gears: where they mesh (#201).
-  const gearPair = shapes.length === 2 ? involuteGearPair(shapes[0], shapes[1]) : null;
-  // The module that would let them mesh where they stand (#645), unless they mesh there already.
-  const fitModule = gearPair?.fitModule && (gearPair.distance === null || Math.abs(gearPair.distance - gearPair.current) > 0.005) ? gearPair.fitModule : null;
   const fitGearPair = () => {
     if (!fitModule || !onUpdateShapes) return;
     onUpdateShapes(gearPairFitPatches(shapes[0], shapes[1], fitModule), t("status.gearPairFitted", { module: plainNumber(fitModule) }));
   };
   // One gear stays, the other is fitted to it, so a chain of gears can be fitted one pair at a time (Discussion #1136).
-  const gearPairOff = gearPair && (gearPair.distance === null || Math.abs(gearPair.distance - gearPair.current) > 0.005);
   const keepGear = (index: 0 | 1) => {
     if (!onUpdateShapes) return;
     const kept = gearPairKeepPatches(shapes[index], shapes[1 - index]);
     if (!kept) return;
     onUpdateShapes([kept.patch], t("status.gearPairKept", { name: displayShapeName(shapes[index]), module: plainNumber(kept.module), distance: plainNumber(kept.distance) }));
   };
-  // A baseplate and one other shape: the plate can be fitted into what the other stands on (#1061).
-  const outlinePlates = shapes.length === 2 ? shapes.filter((shape) => shape.kind === "gridfinity" && normalizeGridfinityType(shape.gridfinityType) === "baseplate") : [];
-  const outlineSource = outlinePlates.length === 1 ? shapes.find((shape) => shape !== outlinePlates[0]) : undefined;
   const pick = (color: string) => {
     onSetColor(color);
     rememberColor(color);

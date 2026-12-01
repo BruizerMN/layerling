@@ -119,3 +119,23 @@ export function useKeptColors() {
   }, []);
   return { colors, toggle };
 }
+
+/** The same writes the hooks make, for callers without React (the native Inspector's bridge): the lists stay where they are, owned by the page. */
+export function rememberRecentColor(color: string, palette: readonly string[] = []) {
+  const next = rememberedColors(readRecentColors(), color, palette);
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    window.dispatchEvent(new Event(CHANGE_EVENT));
+  } catch {
+    // Without storage the list lasts as long as the page.
+  }
+}
+export function toggleKeptColor(color: string) {
+  const next = toggledKeptColors(readKeptColors(), color);
+  try {
+    window.localStorage.setItem(KEPT_STORAGE_KEY, JSON.stringify(next));
+    window.dispatchEvent(new Event(KEPT_CHANGE_EVENT));
+  } catch {
+    // Without storage the colours last as long as the page.
+  }
+}

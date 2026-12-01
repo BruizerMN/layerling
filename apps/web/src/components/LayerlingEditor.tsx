@@ -172,7 +172,10 @@ import { historyViewMcpCommand } from "./workplane/historyViewMcp";
 import { attachmentsFingerprint } from "@/lib/projectAttachments";
 import { nativeVisualGroupsAvailable, nativeVisualGroupsWatching, onNativeVisualGroupsInvoke, onNativeVisualGroupsWatch, publishVisualGroupsState, requestVisualGroupChooser, requestVisualGroupPick, type VisualGroupsInvoke } from "@/lib/host/nativeVisualGroups";
 import { commitPendingInspectorEdit } from "@/lib/inspectorPendingEdit";
-import { NativeInspector } from "@/lib/host/nativeInspector";
+import { NativeInspector, type SurfaceEnv } from "@/lib/host/nativeInspector";
+import { getInspectorTab, subscribeInspectorTab } from "@/lib/inspectorTabs";
+import { readKeptColors, readRecentColors, rememberRecentColor, toggleKeptColor } from "@/lib/recentColors";
+import { SOLID_COLORS } from "@/components/workplane/ShapeInspector";
 import { readInspectorUpdateContext } from "@/lib/inspector/updateContext";
 import { readInspectorCards } from "@/lib/inspectorCards";
 import { snapGridStep } from "@/lib/workplaneSettings";
@@ -20102,6 +20105,8 @@ export function LayerlingEditor({
   // ---- Build 0142: the native Inspector bridge (capability inspector.v1; lib/host/nativeInspector.ts). It publishes the selected object's rows while the host watches
   // and carries out object-addressed edits against the CURRENT state: shapes from shapesRef, the selection left alone, one edit after another.
   const nativeInspectorRef = useRef<NativeInspector | null>(null);
+  // Stage 1b: what the Inspector's whole-panel contexts need (set every render, after the handlers it names exist).
+  const surfaceEnvRef = useRef<SurfaceEnv | null>(null);
   useEffect(() => {
     if (!nativeDocument) return;
     const inspector = new NativeInspector({
@@ -20134,7 +20139,7 @@ export function LayerlingEditor({
           off?.();
         };
       },
-    });
+    }, {}, () => surfaceEnvRef.current);
     nativeInspectorRef.current = inspector;
     inspector.start();
     return () => {
@@ -20277,6 +20282,37 @@ export function LayerlingEditor({
     const inContext = Boolean(contextSelectableIds);
     return { key, shape: placed, placement, card: nestedFocusCard(nestedFocusTarget, displayShapeName(nestedFocusTarget.stored)), onRename: inContext ? undefined : renameNestedFocus, onEditGroup: inContext ? undefined : editNestedFocusGroup };
   }, [nestedFocusTarget, editNestedFocusGroup, renameNestedFocus, contextSelectableIds]);
+
+  // Build 0143 (Native Inspector, Stage 1b): the Inspector's whole-panel contexts for the native Inspector's bridge. Every function reads current state; the object is rebuilt each render
+  // because the handlers it names are (they are the very ones the page's own Inspector calls).
+  surfaceEnvRef.current = {
+    getTab: () => getInspectorTab(),
+    setTab: (tab) => setInspectorTab(tab),
+    getNested: () => (nestedFocusView ? { card: nestedFocusView.card, canRename: Boolean(nestedFocusView.onRename), canEditGroup: Boolean(nestedFocusView.onEditGroup), rename: (name) => nestedFocusView.onRename?.(name), editGroup: () => nestedFocusView.onEditGroup?.() } : null),
+    getHidden: () => ({ count: hiddenObjects.count, unavailable: hiddenObjects.unavailable, unhideAll: hiddenObjects.unhideAll }),
+    multi: {
+      canUpdateShapes: true,
+      canFitOutline: true,
+      setHole: setSelectionHoleMode,
+      setColor: setSelectionColor,
+      updateShapes: updateShapesTogether,
+      fitOutline: fitGridfinityOutline,
+      toggleLocked,
+      toggleHidden,
+    },
+    colors: { palette: SOLID_COLORS, recent: readRecentColors, kept: readKeptColors, remember: (color) => rememberRecentColor(color, SOLID_COLORS), toggleKept: toggleKeptColor },
+  };
+  useEffect(() => subscribeInspectorTab(() => nativeInspectorRef.current?.notify()), []);
+  useEffect(() => {
+    const again = () => nativeInspectorRef.current?.notify();
+    for (const name of ["layerling-recent-colors", "layerling-kept-colors"]) window.addEventListener(name, again);
+    return () => {
+      for (const name of ["layerling-recent-colors", "layerling-kept-colors"]) window.removeEventListener(name, again);
+    };
+  }, []);
+  useEffect(() => {
+    nativeInspectorRef.current?.notify();
+  }, [nestedFocusView]);
 
   // A selection made by the user on the workplane brings the Inspector's Object tab to the front (Build 0031). Selection changed any other way (the object list,
   // commands, undo) does not touch the tab, and neither does a click that selects nothing.
@@ -21202,6 +21238,9 @@ export function LayerlingEditor({
   // (the web menu swaps its items in place); a choice runs the item's own function; highlighting a row of "Select other" marks its body in the view.
   const hiddenObjectCount = countHiddenObjects(shapes);
   const hiddenObjects = useMemo(() => ({ count: hiddenObjectCount, ids: shapes.filter((shape) => shape.hidden).map((shape) => shape.id), unhideAll: showHidden, unavailable: Boolean(contextSelectableIds) }), [hiddenObjectCount, shapes, showHidden, contextSelectableIds]);
+  useEffect(() => {
+    nativeInspectorRef.current?.notify();
+  }, [hiddenObjects]);
   nativeShapeMenuRef.current = nativeDocument && nativeMenusAvailable()
     ? (request) => {
         const base: ShapeContextMenuState = { x: request.clientX, y: request.clientY, onShape: Boolean(request.shapeId) || Boolean(request.inSelection), stack: request.stackIds, facePoint: request.facePoint };

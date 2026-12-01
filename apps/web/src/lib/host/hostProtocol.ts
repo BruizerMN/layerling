@@ -416,6 +416,25 @@ export interface InspectorFlushedRequest {
   protocol: number;
   payload: { documentId: string; token: string };
 }
+/** `inspector.v1` (Stage 1b): the Inspector's whole-panel context (Project tab, nothing selected, a tool, a nested object, several objects, or `fallback`: the page still shows one object's rows). */
+export interface InspectorSurfaceRequest {
+  id: string;
+  session: string;
+  type: "inspector.surface";
+  protocol: number;
+  payload: { documentId: string; rev: number; tab: "project" | "object"; dock: { x: number; y: number; width: number; height: number } | null; kind: string; model?: Record<string, unknown> };
+}
+/** `inspector.v1` (Stage 1b): the answer to one `inspector.act`. */
+export interface InspectorActAckRequest {
+  id: string;
+  session: string;
+  type: "inspector.actAck";
+  protocol: number;
+  payload: { documentId: string; opId: string; seq: number; status: string; message?: string };
+}
+export const INSPECTOR_SURFACE_HANDLES = (INSPECTOR_REGISTRY as { surfaceHandles: string[] }).surfaceHandles;
+export const INSPECTOR_SURFACE_ACTIONS = (INSPECTOR_REGISTRY as { surfaceActions: string[] }).surfaceActions;
+export interface InspectorActPayload { documentId: string; opId: string; seq: number; action: string; objectIds?: string[]; args?: Record<string, unknown> }
 /** One `inspector.invoke` as the page accepts it (validated against `inspector-protocol.v1.json`). */
 export interface InspectorInvokePayload {
   documentId: string;
@@ -526,7 +545,9 @@ export type HostEvent =
   /** `objects.v1`: the Objects tab is visible (the page publishes `objects.tree`, `objects.patch`, `objects.selection`) or not. Turning it on makes the page send the whole hierarchy again. */
   | { session: string; protocol: number; id: string; type: "objects.watch"; payload: { documentId: string; watching: boolean } }
   /** `inspector.v1`: the host is showing the Inspector (the page publishes `inspector.context`/`inspector.values`) or not. Turning it on makes the page publish the whole context again. */
-  | { session: string; protocol: number; id: string; type: "inspector.watch"; payload: { documentId: string; watching: boolean } }
+  | { session: string; protocol: number; id: string; type: "inspector.watch"; payload: { documentId: string; watching: boolean; handles?: string[] } }
+  /** `inspector.v1` (Stage 1b): one action of the Inspector's whole-panel contexts (select a tab, rename a nested object, Hole for several objects...); answered `inspector.actAck`. */
+  | { session: string; protocol: number; id: string; type: "inspector.act"; payload: InspectorActPayload }
   /** `inspector.v1`: one edit of one row of one object; the page answers with `inspector.ack`. */
   | { session: string; protocol: number; id: string; type: "inspector.invoke"; payload: InspectorInvokePayload }
   /** `inspector.v1`: a barrier; the page answers with `inspector.flushed` once every earlier edit has been applied. */
@@ -649,7 +670,18 @@ export function parseHostEvent(value: unknown): HostEvent | { invalid: string } 
     return isText(documentId) && typeof value.payload.enabled === "boolean" ? { ...base, type: "ribbon.native", payload: { documentId, enabled: value.payload.enabled } } : { invalid: "ribbon.native needs documentId and enabled" };
   }
   if (value.type === "inspector.watch") {
-    return isText(documentId) && typeof value.payload.watching === "boolean" ? { ...base, type: "inspector.watch", payload: { documentId, watching: value.payload.watching } } : { invalid: "inspector.watch needs documentId and watching" };
+    if (!(isText(documentId) && typeof value.payload.watching === "boolean")) return { invalid: "inspector.watch needs documentId and watching" };
+    const handles = value.payload.handles;
+    if (handles !== undefined && !(Array.isArray(handles) && handles.length <= INSPECTOR_SURFACE_HANDLES.length && handles.every((h) => typeof h === "string" && INSPECTOR_SURFACE_HANDLES.includes(h)))) return { invalid: "inspector.watch handles must be known surface handles" };
+    return { ...base, type: "inspector.watch", payload: { documentId, watching: value.payload.watching, ...(handles ? { handles: handles as string[] } : {}) } };
+  }
+  if (value.type === "inspector.act") {
+    const p = value.payload;
+    if (!isText(documentId) || !isText(p.opId) || !isFiniteNumber(p.seq) || !Number.isInteger(p.seq) || p.seq < 0) return { invalid: "inspector.act needs documentId, opId and a sequence number" };
+    if (typeof p.action !== "string" || !INSPECTOR_SURFACE_ACTIONS.includes(p.action)) return { invalid: "inspector.act needs a known action" };
+    if (p.objectIds !== undefined && !(Array.isArray(p.objectIds) && p.objectIds.length <= INSPECTOR_MAX_OBJECT_IDS && p.objectIds.every(isText))) return { invalid: "inspector.act objectIds must be ids" };
+    if (p.args !== undefined && (!isRecord(p.args) || JSON.stringify(p.args).length > 4096)) return { invalid: "inspector.act args must be a small object" };
+    return { ...base, type: "inspector.act", payload: { documentId, opId: p.opId, seq: p.seq, action: p.action, ...(p.objectIds ? { objectIds: p.objectIds as string[] } : {}), ...(p.args ? { args: p.args as Record<string, unknown> } : {}) } };
   }
   if (value.type === "inspector.flush") {
     return isText(documentId) && isText(value.payload.token) ? { ...base, type: "inspector.flush", payload: { documentId, token: value.payload.token } } : { invalid: "inspector.flush needs documentId and token" };

@@ -1,6 +1,7 @@
 "use client";
 import { createPortal } from "react-dom";
 import { useInspectorDock } from "@/lib/inspectorDock";
+import { setToolBlocked, useSurfaceHandles } from "@/lib/inspector/surfaceStore";
 import { InspectorEmpty } from "@/components/workplane/InspectorEmpty";
 import { polygonCornerDragPatch } from "@/lib/roundedPolygonGeometry";
 import { holdsShapeLock } from "@/lib/shapeLock";
@@ -9011,6 +9012,12 @@ export function WorkplaneViewport({
   }, [chooseSnapGrid, focusSelection, lookOntoWorkplane, onNotice, resetPlacementWorkplane, resetView, tapeToolsOpen, sectionViewOpen, setPlacementWorkplaneAtSelection, setProtractorActive, setTapeActive, setViewCubeFace, showDimensions, togglePlacementWorkplane, toggleProjection, zoomCamera]);
 
   const inspectorDock = useInspectorDock();
+  // Stage 1b: a tool that owns the view (the same condition that keeps the Object Inspector away), and the contexts the host presents natively (this page then renders nothing for them).
+  const toolBlocked = Boolean(splitActive || modifierActive || tapeMode || tapeDeleteMode || tapeMoveMode);
+  useEffect(() => {
+    setToolBlocked(toolBlocked);
+  }, [toolBlocked]);
+  const surfaceHandles = useSurfaceHandles();
   const shapeInspectorNode = selectedShape && !splitActive && !modifierActive && !tapeMode && !tapeDeleteMode && !tapeMoveMode ? (
         <InspectorOwnerContext.Provider value={inspectorDock.enabled ? selectedShape.id : null}>
         <ShapeInspector
@@ -10159,7 +10166,15 @@ export function WorkplaneViewport({
       {/* Native app: the Inspector is the docked panel (visibility is the user's: View > Show/Hide Inspector), never a panel that follows the selection. */}
       {inspectorDock.enabled
         ? inspectorDock.element
-          ? createPortal(shapeInspectorNode ?? selectionInspectorNode ?? (nestedFocus ? <NestedFocusInspector card={nestedFocus.card} onRename={nestedFocus.onRename} onEditGroup={nestedFocus.onEditGroup} /> : <InspectorEmpty toolActive={Boolean(selectedShape) || selectedIds.length > 1} />), inspectorDock.element)
+          ? createPortal(
+              (() => {
+                const dockKind = shapeInspectorNode ? "fallback" : selectionInspectorNode ? "multi" : nestedFocus ? "nested" : selectedShape || selectedIds.length > 1 ? "tool" : "empty";
+                // The native Inspector presents this context: one owner, so the page renders nothing for it (and builds none of its components).
+                if (dockKind !== "fallback" && surfaceHandles.has(dockKind)) return null;
+                return shapeInspectorNode ?? selectionInspectorNode ?? (nestedFocus ? <NestedFocusInspector card={nestedFocus.card} onRename={nestedFocus.onRename} onEditGroup={nestedFocus.onEditGroup} /> : <InspectorEmpty toolActive={Boolean(selectedShape) || selectedIds.length > 1} />);
+              })(),
+              inspectorDock.element,
+            )
           : null
         : <>{shapeInspectorNode}{selectionInspectorNode}</>}
 

@@ -20,6 +20,10 @@ const subscribe = (listener: () => void) => {
   };
 };
 
+export function subscribeInspectorTab(listener: () => void): () => void {
+  return subscribe(listener);
+}
+
 export function getInspectorTab(): InspectorTabId {
   return current;
 }

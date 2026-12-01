@@ -1,7 +1,8 @@
 "use client";
 
 import { File, Shapes, type LucideIcon } from "lucide-react";
-import { useCallback, useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { setDockRect, useSurfaceHandles } from "@/lib/inspector/surfaceStore";
 import { InspectorProjectPanel } from "@/components/workplane/InspectorProjectPanel";
 import { registerInspectorDock, useInspectorLayoutFlag, useInspectorVisible } from "@/lib/inspectorDock";
 import { INSPECTOR_TAB_IDS, setInspectorTab, tabForKey, useInspectorTab, type InspectorTabId } from "@/lib/inspectorTabs";
@@ -60,7 +61,30 @@ export function NativeInspectorDock({ geometry }: { geometry: boolean }) {
   const [element, setElement] = useState<HTMLElement | null>(null);
   const attach = useCallback((node: HTMLElement | null) => setElement(node), []);
   const shown = visible && geometry;
+  const handles = useSurfaceHandles();
+  const asideRef = useRef<HTMLElement | null>(null);
   useInspectorLayoutFlag(geometry);
+  // Stage 1b: where the dock is, for the native Inspector that is laid over it (the host places its view from this rectangle; a hidden dock reports none).
+  useEffect(() => {
+    const node = asideRef.current;
+    if (!shown || !node) {
+      setDockRect(null);
+      return;
+    }
+    const report = () => {
+      const r = node.getBoundingClientRect();
+      setDockRect(r.width > 0 && r.height > 0 ? { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) } : null);
+    };
+    report();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(report);
+    observer?.observe(node);
+    window.addEventListener("resize", report);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", report);
+      setDockRect(null);
+    };
+  }, [shown]);
   // `enabled` is true for the whole native page, so the floating Inspector that follows the selection never comes back, also while a sketch is open.
   useEffect(() => {
     registerInspectorDock(true, shown ? element : null);
@@ -68,12 +92,13 @@ export function NativeInspectorDock({ geometry }: { geometry: boolean }) {
   useEffect(() => () => registerInspectorDock(false, null), []);
   if (!shown) return null;
   return (
-    <aside className="native-inspector-dock" aria-label="Inspector">
-      <InspectorTabBar active={tab} />
+    <aside className="native-inspector-dock" aria-label="Inspector" ref={asideRef}>
+      {/* The native Inspector's tabs are laid over this strip: the strip keeps its place and height, the page's own tabs step aside (one owner). */}
+      {handles.has("tabs") ? <div className="native-inspector-tabs native-owned" aria-hidden="true" /> : <InspectorTabBar active={tab} />}
       <div className="native-inspector-panels">
         {INSPECTOR_TABS.map(({ id, render }) =>
           render ? (
-            tab === id ? (
+            tab === id && !handles.has(id === "project" ? "project" : "tabs") ? (
               <div key={id} className="native-inspector-panel" role="tabpanel" id={`inspector-panel-${id}`} aria-labelledby={`inspector-tab-${id}`}>
                 {render()}
               </div>

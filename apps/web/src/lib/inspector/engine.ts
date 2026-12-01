@@ -154,6 +154,13 @@ export class InspectorEngine {
   }
 
   /** A barrier: resolves once every edit sent before it has been applied (Save, close and group operations wait for it). */
+  /** Runs `work` in the queue's order, after every earlier edit and before any later one (surface actions: rename a nested object, Hole, Unhide All...). */
+  enqueue<T>(work: () => T): Promise<T> {
+    const run = this.queue.then(() => work());
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
   flush(): Promise<void> {
     const run = this.queue.then(() => undefined);
     this.queue = run;
