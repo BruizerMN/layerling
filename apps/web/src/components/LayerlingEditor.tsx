@@ -20107,8 +20107,10 @@ export function LayerlingEditor({
   const nativeInspectorRef = useRef<NativeInspector | null>(null);
   // Stage 1b: what the Inspector's whole-panel contexts need (set every render, after the handlers it names exist).
   const surfaceEnvRef = useRef<SurfaceEnv | null>(null);
+  // The bridge lives as long as the page is a native document: keyed on THAT, not on the `nativeDocument` object (a new object each time the shell re-renders would stop it and lose what the host asked it to do).
+  const hasNativeDocument = Boolean(nativeDocument);
   useEffect(() => {
-    if (!nativeDocument) return;
+    if (!hasNativeDocument) return;
     const inspector = new NativeInspector({
       getShapes: () => shapesRef.current,
       getWorkspace: () => workspaceSettingsRef.current,
@@ -20146,7 +20148,7 @@ export function LayerlingEditor({
       inspector.stop();
       if (nativeInspectorRef.current === inspector) nativeInspectorRef.current = null;
     };
-  }, [nativeDocument]);
+  }, [hasNativeDocument]);
   useEffect(() => {
     nativeInspectorRef.current?.notify();
   }, [shapes, selectedIds, workspaceSettings]);
