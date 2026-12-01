@@ -34,7 +34,7 @@ export interface InspectorTransport {
 export interface SurfaceEnv {
   getTab(): InspectorTab;
   setTab(tab: InspectorTab): void;
-  getNested(): { card: NestedFocusCardData; canRename: boolean; canEditGroup: boolean; rename(name: string): void; editGroup(): void } | null;
+  getNested(): { rowId: string; card: NestedFocusCardData; canRename: boolean; canEditGroup: boolean; rename(name: string): boolean | void; editGroup(): void } | null;
   getHidden(): { count: number; unavailable?: boolean; unhideAll(): void };
   multi: {
     canUpdateShapes: boolean;
@@ -84,6 +84,8 @@ export class NativeInspector {
   private surfaceRev = 0;
   private surfaceKey = "";
   private offSurface: (() => void) | null = null;
+  /** The nested object last shown: a rename typed there must still reach IT when the focus has moved on by the time the act arrives (writes are addressed, not tied to the selection). */
+  private lastNested: NonNullable<ReturnType<SurfaceEnv["getNested"]>> | null = null;
 
   constructor(env: InspectorEnv & { getSelectedIds(): readonly string[] }, transport: InspectorTransport, options: NativeInspectorOptions = {}, surfaceOf: (() => SurfaceEnv | null) | null = null) {
     this.surfaceOf = surfaceOf;
@@ -186,8 +188,11 @@ export class NativeInspector {
   /** Describe the current selection and send what changed since the last publication. `whole`: send the context whatever changed. */
   private publish(whole: boolean) {
     if (!this.watching) return;
-    this.publishSurface();
-    if (this.handles) return;
+    // The visible native Inspector (the host named the contexts it presents): the whole-panel context, and no rows. Without `handles` (the 0142 behavior) rows only.
+    if (this.handles) {
+      this.publishSurface();
+      return;
+    }
     const ids = this.env.getSelectedIds();
     const kind: "none" | "single" | "multi" = ids.length === 0 ? "none" : ids.length === 1 ? "single" : "multi";
     // With `handles` (the visible native Inspector) one object's rows stay with the page's own Inspector until the native one takes the single-object context over.
@@ -242,7 +247,8 @@ export class NativeInspector {
     if (kind === "empty" || kind === "tool") return emptyModel(kind === "tool");
     if (kind === "nested") {
       const nested = surface.getNested();
-      return nested ? { ...nestedModel(nested.card, nested.canRename, nested.canEditGroup) } : undefined;
+      if (nested) this.lastNested = nested;
+      return nested ? { ...nestedModel(nested.card, nested.canRename, nested.canEditGroup), targetId: nested.rowId } : undefined;
     }
     if (kind === "multi") {
       const m = surface.multi;
@@ -298,13 +304,14 @@ export class NativeInspector {
         return { status: "applied" };
       }
       case "nested.rename": {
-        const nested = surface.getNested();
+        const target = typeof args.target === "string" ? args.target : null;
+        const now = surface.getNested();
+        const nested = now && (target === null || now.rowId === target) ? now : this.lastNested && this.lastNested.rowId === target ? this.lastNested : null;
         if (!nested) return { status: "gone" };
         if (!nested.canRename || nested.card.shapeLocked) return { status: "refused", message: "The name cannot be changed here" };
         if (typeof args.name !== "string") return { status: "refused", message: "name must be text" };
         if (args.name === nested.card.name) return { status: "unchanged" };
-        nested.rename(args.name);
-        return { status: "applied" };
+        return nested.rename(args.name) === false ? { status: "refused", message: "That name was not accepted" } : { status: "applied" };
       }
       case "nested.editGroup": {
         const nested = surface.getNested();

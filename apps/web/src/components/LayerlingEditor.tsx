@@ -20268,11 +20268,13 @@ export function LayerlingEditor({
     if (nestedFocusPath) openGroupAlongPath(nestedFocusPath.rootId, nestedFocusPath.indices, false);
   }, [nestedFocusPath, openGroupAlongPath]);
   // The Object tab's Name field for an object inside a closed group: the same operation as the sidebar's inline rename.
-  const renameNestedFocus = useCallback((draft: string) => {
-    if (!nestedFocusPath) return;
+  const renameNestedFocus = useCallback((draft: string): boolean => {
+    if (!nestedFocusPath) return false;
     const found = resolveNestedFocus(shapesRef.current, nestedFocusPath, (shape) => displayShapeName(shape), restoreGroupedChildren);
     const name = found ? renamedShapeName(found.stored, draft) : undefined;
-    if (name !== undefined) updateNestedShape(nestedFocusPath, { name });
+    if (name === undefined) return false;
+    updateNestedShape(nestedFocusPath, { name });
+    return true;
   }, [nestedFocusPath, updateNestedShape]);
   const nestedFocusView = useMemo(() => {
     if (!nestedFocusTarget) return null;
@@ -20280,7 +20282,7 @@ export function LayerlingEditor({
     const key = [rowId, placement, placed.x, placed.z, placed.elevation ?? 0, placed.height, placed.width, placed.depth, placed.size, placed.rotation, placed.rotationX ?? 0, placed.rotationZ ?? 0, placed.hole ? 1 : 0].join("|");
     // Build 0130 (native): while a group is being edited every object inside a CLOSED group is a surrounding: the focus card stays (navigation), its Name field and Edit Group are unavailable (the engine refuses both as well).
     const inContext = Boolean(contextSelectableIds);
-    return { key, shape: placed, placement, card: nestedFocusCard(nestedFocusTarget, displayShapeName(nestedFocusTarget.stored)), onRename: inContext ? undefined : renameNestedFocus, onEditGroup: inContext ? undefined : editNestedFocusGroup };
+    return { key, rowId, shape: placed, placement, card: nestedFocusCard(nestedFocusTarget, displayShapeName(nestedFocusTarget.stored)), onRename: inContext ? undefined : renameNestedFocus, onEditGroup: inContext ? undefined : editNestedFocusGroup };
   }, [nestedFocusTarget, editNestedFocusGroup, renameNestedFocus, contextSelectableIds]);
 
   // Build 0143 (Native Inspector, Stage 1b): the Inspector's whole-panel contexts for the native Inspector's bridge. Every function reads current state; the object is rebuilt each render
@@ -20288,7 +20290,7 @@ export function LayerlingEditor({
   surfaceEnvRef.current = {
     getTab: () => getInspectorTab(),
     setTab: (tab) => setInspectorTab(tab),
-    getNested: () => (nestedFocusView ? { card: nestedFocusView.card, canRename: Boolean(nestedFocusView.onRename), canEditGroup: Boolean(nestedFocusView.onEditGroup), rename: (name) => nestedFocusView.onRename?.(name), editGroup: () => nestedFocusView.onEditGroup?.() } : null),
+    getNested: () => (nestedFocusView ? { rowId: nestedFocusView.rowId, card: nestedFocusView.card, canRename: Boolean(nestedFocusView.onRename), canEditGroup: Boolean(nestedFocusView.onEditGroup), rename: (name) => nestedFocusView.onRename?.(name), editGroup: () => nestedFocusView.onEditGroup?.() } : null),
     getHidden: () => ({ count: hiddenObjects.count, unavailable: hiddenObjects.unavailable, unhideAll: hiddenObjects.unhideAll }),
     multi: {
       canUpdateShapes: true,

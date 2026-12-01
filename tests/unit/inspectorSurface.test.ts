@@ -114,7 +114,7 @@ function rig(selected: string[], extra: { nested?: boolean; hidden?: number } = 
   const surface: SurfaceEnv = {
     getTab: () => state.tab,
     setTab: (tab) => { state.tab = tab; calls.push(`tab:${tab}`); },
-    getNested: () => (extra.nested ? { card: { ...card, name: state.nameNow }, canRename: true, canEditGroup: true, rename: (n) => { state.nameNow = n; calls.push(`rename:${n}`); }, editGroup: () => calls.push("editGroup") } : null),
+    getNested: () => (extra.nested ? { rowId: "row-1", card: { ...card, name: state.nameNow }, canRename: true, canEditGroup: true, rename: (n) => { state.nameNow = n; calls.push(`rename:${n}`); }, editGroup: () => calls.push("editGroup") } : null),
     getHidden: () => ({ count: state.hidden, unhideAll: () => { calls.push("unhide"); state.hidden = 0; } }),
     multi: {
       canUpdateShapes: true, canFitOutline: true,

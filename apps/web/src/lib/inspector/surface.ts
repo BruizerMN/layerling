@@ -142,6 +142,8 @@ export interface NestedModel {
   path: string;
   notes: string[];
   editGroup: boolean;
+  /** Which nested object this shows: a rename names it, so it reaches it even after the focus moved on. */
+  targetId?: string;
 }
 
 export function nestedModel(card: NestedFocusCardData, canRename: boolean, canEditGroup: boolean): NestedModel {
