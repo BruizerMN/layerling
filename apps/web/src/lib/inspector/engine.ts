@@ -1,0 +1,414 @@
+import { getShapeProperties, propertyDefaultsForShape, type RangePropertyConfig, type SelectPropertyConfig, type ShapeInspectorUpdate, type ShapePropertyConfig, type TextPropertyConfig, type TogglePropertyConfig } from "@/components/workplane/ShapeInspector";
+import { withFieldFormula } from "@/lib/fieldFormulas";
+import { interpretNumericEntry, numericRow, stepNumericEntry, type NumericRow, type StepModifiers } from "@/lib/inspector/numeric";
+import { placementRows } from "@/lib/inspector/placementRows";
+import { inspectorPatchFor, type InspectorUpdateContext } from "@/lib/inspector/updatePatch";
+import { displayShapeName, renamedShapeName } from "@/lib/shapeCatalog";
+import { holdsShapeLock } from "@/lib/shapeLock";
+import { propertyUsesLengthUnit } from "@/components/workplane/ShapeInspector";
+import type { WorkplaneShape, WorkplaneWorkspaceSettings } from "@/types/layerling";
+
+/**
+ * Build 0142 (Native Inspector, Stage 1a Part II): the page side of an object-addressed Inspector edit.
+ *
+ * An edit names an OBJECT (by id) and a ROW (by id). The engine looks the object up in the AUTHORITATIVE state at the moment the edit runs, builds that object's
+ * rows from it right then (the same row builders the React Inspector uses, `getShapeProperties` and `placementRows`), finds the row and runs the row's own
+ * `onChange` with the value the shared numeric interpretation (`lib/inspector/numeric.ts`) derives from the text, step or choice. It never replays a closure built
+ * earlier (the stale-closure experiment, Stage 0 section 13.6: 34% of rows would compute a different patch from a stale snapshot), it never reads the selection,
+ * and the update it makes goes through `env.updateShape`, which reads the editor's current state itself. Edits are processed one after another in the order they
+ * arrived, so two quick edits can never be computed from the same base.
+ */
+
+export type RowSection = "general" | "properties" | "position" | "rotation" | "pivot";
+export type RowType = "number" | "toggle" | "select" | "text" | "color";
+
+/** The editor's side of an update: it applies the patch to the CURRENT state (not a render snapshot) and keeps the selection as it is. */
+export interface UpdateOutcome {
+  status: "applied" | "unchanged" | "refused" | "deferred";
+  /** The refusal text the engine owns (already localized) for `refused`. */
+  message?: string;
+}
+
+export interface InspectorEnv {
+  /** The authoritative objects, now. */
+  getShapes(): readonly WorkplaneShape[];
+  getWorkspace(): WorkplaneWorkspaceSettings;
+  /** The Inspector's preference "measure X and Y from the edges". */
+  getPositionAtEdge(): boolean;
+  getUpdateContext(): InspectorUpdateContext;
+  getPrinterPlay?(): number | null;
+  /** Apply `patch` to the object `id`, as `updateShape` does (lock refusals, canonicalization, one history step), against the current state. */
+  updateShape(id: string, patch: Partial<WorkplaneShape>): UpdateOutcome;
+  /** The continuous-edit hold (Undo, Redo and Save wait; one history step at the end). */
+  holdInteraction(active: boolean): void;
+  /** A drag that is taken back: restore what the hold started from, no history step. */
+  cancelInteraction(): void;
+  /** The snap grid in millimetres (0 when off), for Shift-stepping a length. */
+  snapStepMm(): number;
+  /** Timers, injectable for tests. */
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+  /** The gesture watchdog: a hold with no traffic for this long is ended by the page. */
+  gestureWatchdogMs?: number;
+}
+
+/** A row in an object's descriptor, without closures: what the host draws. */
+export interface RowDescriptor {
+  id: string;
+  type: RowType;
+  section: RowSection;
+  label: string;
+  enabled: boolean;
+  hint?: string;
+  /** number: the model value; toggle: boolean; select, text, color: the string. */
+  value: number | boolean | string;
+  // number
+  shown?: string;
+  editText?: string;
+  unit?: string | null;
+  min?: number;
+  max?: number;
+  step?: number;
+  formula?: string;
+  // select
+  options?: Array<{ value: string; label: string; group?: string }>;
+  // text
+  maxLength?: number;
+  // number | select | toggle with a default of its own
+  defaultValue?: number | boolean | string;
+  resettable?: boolean;
+}
+
+export type RowState = Pick<RowDescriptor, "value" | "enabled" | "shown" | "editText">;
+
+export type InvokeOp = "setValue" | "step" | "choose" | "toggle" | "reset" | "action" | "gesture";
+export type GesturePhase = "begin" | "change" | "end" | "cancel";
+
+export interface InvokeRequest {
+  opId: string;
+  /** The host's per-field sequence number, echoed in the acknowledgement. */
+  seq: number;
+  /** The objects the edit is for (one, for a single-object edit). */
+  objectIds: string[];
+  rowId: string;
+  op: InvokeOp;
+  /** setValue on number/text/color rows: the text typed; setValue on a number with no text: a model value. */
+  text?: string;
+  value?: number | boolean | string;
+  /** step: +1 or -1, with the modifier keys. */
+  dir?: 1 | -1;
+  modifiers?: Partial<StepModifiers>;
+  /** The text the field held when it was entered (an untouched field keeps its exact value). */
+  openedWith?: string | null;
+  /** step: the model value the host saw; a different current value makes the step stale. */
+  baseline?: number;
+  gesture?: { id: string; phase: GesturePhase };
+}
+
+export type AckStatus = "applied" | "unchanged" | "refused" | "stale" | "gone" | "unsupported";
+export interface InvokeAck {
+  opId: string;
+  seq: number;
+  objectId: string;
+  rowId: string;
+  status: AckStatus;
+  message?: string;
+  /** The row as it is now, authoritative (absent for `gone`). */
+  row?: RowState;
+}
+
+const GESTURE_WATCHDOG_MS = 8000;
+
+interface EngineRow {
+  id: string;
+  type: RowType;
+  section: RowSection;
+  config: ShapePropertyConfig;
+  numeric?: NumericRow;
+  enabled: boolean;
+  defaultValue?: number | boolean | string;
+}
+
+export class InspectorEngine {
+  private readonly env: InspectorEnv;
+  private queue: Promise<unknown> = Promise.resolve();
+  private gesture: { id: string; objectId: string; rowId: string; timer: unknown } | null = null;
+  private disposed = false;
+
+  constructor(env: InspectorEnv) {
+    this.env = env;
+  }
+
+  /** The rows of one object, from the authoritative state now (null when the object does not exist). */
+  describe(objectId: string): RowDescriptor[] | null {
+    const shape = this.shape(objectId);
+    if (!shape) return null;
+    return this.rows(shape, undefined).map((row) => this.descriptor(shape, row));
+  }
+
+  /** Process one edit after every edit before it. Resolves with its acknowledgement. */
+  invoke(request: InvokeRequest): Promise<InvokeAck> {
+    const run = this.queue.then(() => this.apply(request));
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  /** A barrier: resolves once every edit sent before it has been applied (Save, close and group operations wait for it). */
+  flush(): Promise<void> {
+    const run = this.queue.then(() => undefined);
+    this.queue = run;
+    return run;
+  }
+
+  dispose() {
+    this.disposed = true;
+    this.endGesture(false);
+  }
+
+  /** True while a continuous edit holds the document. */
+  get holding(): boolean {
+    return this.gesture !== null;
+  }
+
+  // ---------------------------------------------------------------- internals
+
+  private shape(objectId: string): WorkplaneShape | undefined {
+    return this.env.getShapes().find((shape) => shape.id === objectId);
+  }
+
+  /** An `onUpdate` for `shape`: it applies to the object's CURRENT state (`env.updateShape`) and records the outcome; a formula noted just before the change rides along in it. */
+  private makeOnUpdate(shape: WorkplaneShape, sink: { outcome: UpdateOutcome | null; formula: { id: string; text: string | null } | null }): ShapeInspectorUpdate {
+    return (patch, options) => {
+      const pending = sink.formula;
+      sink.formula = null;
+      const current = this.shape(shape.id) ?? shape;
+      const withFormula = pending ? { ...patch, formulas: withFieldFormula(current.formulas, pending.id, pending.text) } : patch;
+      const outcome = this.env.updateShape(shape.id, inspectorPatchFor(current, withFormula, options, this.env.getUpdateContext()));
+      const before = sink.outcome;
+      // A refusal is never hidden by a later "unchanged" of the same edit.
+      sink.outcome = before && before.status === "refused" ? before : outcome;
+    };
+  }
+
+  private rows(shape: WorkplaneShape, sink: { outcome: UpdateOutcome | null; formula: { id: string; text: string | null } | null } | undefined): EngineRow[] {
+    const workspace = this.env.getWorkspace();
+    const box = sink ?? { outcome: null, formula: null };
+    const onUpdate = this.makeOnUpdate(shape, box);
+    const locked = Boolean(shape.locked);
+    const frozen = locked || holdsShapeLock(shape);
+    const defaults = propertyDefaultsForShape(shape, workspace, this.env.getPrinterPlay?.() ?? null)?.main;
+    const out: EngineRow[] = [];
+    const push = (config: ShapePropertyConfig, section: RowSection, disabled: boolean) => {
+      const type: RowType = config.type === "toggle" ? "toggle" : config.type === "select" ? "select" : config.type === "text" ? "text" : config.type === "color" ? "color" : "number";
+      const own = (config as { disabled?: boolean }).disabled === true;
+      const row: EngineRow = { id: config.id, type, section, config, enabled: !(disabled || own) };
+      if (type === "number") {
+        const range = config as RangePropertyConfig;
+        row.numeric = numericRow({ id: range.id, value: range.value, min: range.min, max: range.max, step: range.step, gap: range.gap, workspace, formula: shape.formulas?.[range.id], isLength: propertyUsesLengthUnit(range.id) });
+      }
+      const fallback = section === "properties" ? defaults?.get(config.id) : undefined;
+      if (fallback !== undefined) row.defaultValue = fallback;
+      out.push(row);
+    };
+    // General: the name is a text row; it renames as the Inspector's Name field does.
+    push({ type: "text", id: "name", label: "Name", value: displayShapeName(shape), maxLength: 200, onChange: (text: string) => {
+      const name = renamedShapeName(shape, text);
+      if (name !== undefined) onUpdate({ name });
+    } } as TextPropertyConfig, "general", frozen);
+    for (const config of getShapeProperties(shape, onUpdate, workspace)) push(config, "properties", frozen);
+    const placement = placementRows(shape, workspace, onUpdate, { positionAtEdge: this.env.getPositionAtEdge(), positionOpen: true });
+    for (const config of placement.position) push(config, "position", locked);
+    for (const config of placement.rotation) push(config, "rotation", locked);
+    for (const config of placement.pivot) push(config, "pivot", locked);
+    // the sink is shared with the caller through `box`
+    if (sink === undefined) return out;
+    return out;
+  }
+
+  private descriptor(shape: WorkplaneShape, row: EngineRow): RowDescriptor {
+    const config = row.config;
+    const base = { id: row.id, type: row.type, section: row.section, label: config.label, enabled: row.enabled, hint: (config as { hint?: string }).hint };
+    if (row.type === "number") {
+      const range = config as RangePropertyConfig;
+      const numeric = row.numeric as NumericRow;
+      const differs = typeof row.defaultValue === "number" && Math.abs(row.defaultValue - range.value) > Math.max(1e-6, (range.step ?? 0.01) / 10);
+      return { ...base, value: range.value, shown: numeric.formatShown(numeric.controlValue), editText: numeric.openingDraft(), unit: numeric.unit, min: range.min, max: range.max, step: range.step, formula: numeric.shownFormula,
+        ...(typeof row.defaultValue === "number" ? { defaultValue: row.defaultValue, resettable: differs && row.enabled } : {}) };
+    }
+    if (row.type === "toggle") {
+      const toggle = config as TogglePropertyConfig;
+      return { ...base, value: toggle.value, ...(typeof row.defaultValue === "boolean" ? { defaultValue: row.defaultValue, resettable: row.defaultValue !== toggle.value && row.enabled } : {}) };
+    }
+    if (row.type === "select") {
+      const select = config as SelectPropertyConfig;
+      return { ...base, value: select.value, options: select.options.map((option) => ({ value: option.value, label: option.label, ...(option.group ? { group: option.group } : {}) })),
+        ...(typeof row.defaultValue === "string" ? { defaultValue: row.defaultValue, resettable: row.defaultValue !== select.value && row.enabled } : {}) };
+    }
+    if (row.type === "text") {
+      const text = config as TextPropertyConfig;
+      return { ...base, value: text.value, maxLength: text.maxLength };
+    }
+    const color = config as { value: string };
+    return { ...base, value: color.value };
+  }
+
+  private state(shape: WorkplaneShape, rowId: string): RowState | undefined {
+    const row = this.rows(shape, undefined).find((entry) => entry.id === rowId);
+    if (!row) return undefined;
+    const d = this.descriptor(shape, row);
+    return { value: d.value, enabled: d.enabled, shown: d.shown, editText: d.editText };
+  }
+
+  private ack(request: InvokeRequest, objectId: string, status: AckStatus, extra: { message?: string; row?: RowState } = {}): InvokeAck {
+    return { opId: request.opId, seq: request.seq, objectId, rowId: request.rowId, status, ...(extra.message ? { message: extra.message } : {}), ...(extra.row ? { row: extra.row } : {}) };
+  }
+
+  private apply(request: InvokeRequest): InvokeAck {
+    const objectId = request.objectIds[0] ?? "";
+    if (this.disposed) return this.ack(request, objectId, "refused", { message: "disposed" });
+    if (request.op === "gesture") return this.applyGesture(request, objectId);
+    if (request.op === "action") return this.ack(request, objectId, "unsupported", { message: "actions are not part of inspector.v1 yet" });
+    const shape = this.shape(objectId);
+    if (!shape) return this.ack(request, objectId, "gone");
+    const sink: { outcome: UpdateOutcome | null; formula: { id: string; text: string | null } | null } = { outcome: null, formula: null };
+    const rows = this.rowsWithSink(shape, sink);
+    const row = rows.find((entry) => entry.id === request.rowId);
+    if (!row) return this.ack(request, objectId, "gone");
+    if (!row.enabled) return this.ack(request, objectId, "refused", { message: "disabled", row: this.state(shape, request.rowId) });
+    const finish = (): InvokeAck => {
+      const after = this.shape(objectId);
+      const rowState = after ? this.state(after, request.rowId) : undefined;
+      const outcome = sink.outcome;
+      if (!outcome) return this.ack(request, objectId, "unchanged", { row: rowState });
+      if (outcome.status === "refused") return this.ack(request, objectId, "refused", { message: outcome.message, row: rowState });
+      return this.ack(request, objectId, outcome.status === "unchanged" ? "unchanged" : "applied", { row: rowState });
+    };
+    switch (request.op) {
+      case "setValue":
+      case "step":
+      case "choose":
+      case "toggle":
+      case "reset":
+        break;
+      default:
+        return this.ack(request, objectId, "unsupported");
+    }
+    const config = row.config;
+    if (request.op === "reset") {
+      if (row.defaultValue === undefined) return this.ack(request, objectId, "unchanged", { row: this.state(shape, request.rowId) });
+      (config as { onChange: (v: never) => void }).onChange(row.defaultValue as never);
+      return finish();
+    }
+    if (row.type === "number") {
+      const range = config as RangePropertyConfig;
+      const numeric = row.numeric as NumericRow;
+      if (request.op === "step") {
+        if (request.baseline !== undefined && Math.abs(request.baseline - range.value) > Math.max(1e-6, Math.abs(range.value) * 1e-9)) {
+          return this.ack(request, objectId, "stale", { row: this.state(shape, request.rowId) });
+        }
+        const stepped = stepNumericEntry(numeric, request.text ?? "", request.dir ?? 1, { shift: false, ctrl: false, alt: false, ...request.modifiers }, this.env.snapStepMm(), this.env.getWorkspace());
+        range.onChange(stepped.modelValue);
+        return finish();
+      }
+      if (request.op !== "setValue") return this.ack(request, objectId, "unsupported");
+      if (request.text !== undefined) {
+        const entry = interpretNumericEntry(row.id, numeric, request.text, request.openedWith ?? null);
+        if (entry.kind === "unchanged") return this.ack(request, objectId, "unchanged", { row: this.state(shape, request.rowId) });
+        sink.formula = { id: row.id, text: entry.formula };
+        range.onChange(entry.modelValue);
+        sink.formula = null;
+        return finish();
+      }
+      if (typeof request.value === "number" && Number.isFinite(request.value)) {
+        range.onChange(numeric.clampModel(request.value));
+        return finish();
+      }
+      return this.ack(request, objectId, "refused", { message: "no value" });
+    }
+    if (row.type === "toggle") {
+      if (typeof request.value !== "boolean") return this.ack(request, objectId, "refused", { message: "a toggle takes a boolean" });
+      (config as TogglePropertyConfig).onChange(request.value);
+      return finish();
+    }
+    if (row.type === "select") {
+      const select = config as SelectPropertyConfig;
+      const value = typeof request.value === "string" ? request.value : request.text;
+      if (typeof value !== "string" || !select.options.some((option) => option.value === value)) return this.ack(request, objectId, "refused", { message: "not one of the choices", row: this.state(shape, request.rowId) });
+      select.onChange(value);
+      return finish();
+    }
+    // text and color
+    const text = typeof request.value === "string" ? request.value : request.text;
+    if (typeof text !== "string") return this.ack(request, objectId, "refused", { message: "no text" });
+    if (row.type === "text") {
+      const limit = (config as TextPropertyConfig).maxLength ?? 24;
+      if (row.id !== "name" && text.length > limit) return this.ack(request, objectId, "refused", { message: "too long", row: this.state(shape, request.rowId) });
+      (config as TextPropertyConfig).onChange(text);
+      return finish();
+    }
+    (config as { onChange: (v: string) => void }).onChange(text);
+    return finish();
+  }
+
+  /** The rows with the update sink shared, so the caller sees the outcome of the closure it runs. */
+  private rowsWithSink(shape: WorkplaneShape, sink: { outcome: UpdateOutcome | null; formula: { id: string; text: string | null } | null }): EngineRow[] {
+    return this.rows(shape, sink);
+  }
+
+  // ---------------------------------------------------------------- continuous edits
+
+  private applyGesture(request: InvokeRequest, objectId: string): InvokeAck {
+    const gesture = request.gesture;
+    if (!gesture) return this.ack(request, objectId, "refused", { message: "gesture needs a phase" });
+    const shape = this.shape(objectId);
+    if (gesture.phase === "begin") {
+      if (!shape) return this.ack(request, objectId, "gone");
+      if (this.gesture) this.endGesture(true);
+      this.env.holdInteraction(true);
+      this.gesture = { id: gesture.id, objectId, rowId: request.rowId, timer: this.armWatchdog() };
+      return this.ack(request, objectId, "applied", { row: this.state(shape, request.rowId) });
+    }
+    if (!this.gesture || this.gesture.id !== gesture.id) return this.ack(request, objectId, "refused", { message: "no such gesture" });
+    this.rearm();
+    if (gesture.phase === "change") {
+      const inner = this.applyInner({ ...request, op: request.text !== undefined || typeof request.value === "number" ? "setValue" : "step" }, objectId);
+      return inner;
+    }
+    if (gesture.phase === "end") {
+      this.endGesture(true);
+      const after = this.shape(objectId);
+      return this.ack(request, objectId, "applied", { row: after ? this.state(after, request.rowId) : undefined });
+    }
+    // cancel
+    this.endGesture(false);
+    const after = this.shape(objectId);
+    return this.ack(request, objectId, "applied", { row: after ? this.state(after, request.rowId) : undefined });
+  }
+
+  private applyInner(request: InvokeRequest, objectId: string): InvokeAck {
+    return this.apply({ ...request, gesture: undefined });
+  }
+
+  private armWatchdog(): unknown {
+    return this.env.setTimeout(() => {
+      // A hold that nobody ended (the host failed, the window went away): the page ends it, so Undo, Redo and Save are never blocked for good.
+      this.endGesture(true);
+    }, this.env.gestureWatchdogMs ?? GESTURE_WATCHDOG_MS);
+  }
+
+  private rearm() {
+    if (!this.gesture) return;
+    this.env.clearTimeout(this.gesture.timer);
+    this.gesture.timer = this.armWatchdog();
+  }
+
+  /** End the hold: `keep` true finishes it (one history step), false takes it back (no step). */
+  private endGesture(keep: boolean) {
+    const gesture = this.gesture;
+    if (!gesture) return;
+    this.gesture = null;
+    this.env.clearTimeout(gesture.timer);
+    if (!keep) this.env.cancelInteraction();
+    this.env.holdInteraction(false);
+  }
+}

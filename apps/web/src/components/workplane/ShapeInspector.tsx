@@ -382,6 +382,8 @@ import { printerPresetById } from "@/lib/printBed";
 import { maxSideDrop, narrowCrossWidth, narrowEndWidth, normalizeNarrowStart, normalizeSlopeCurve, normalizeSlopeFrom, normalizeSlopeSide, shapeSupportsNarrow, shapeSupportsSlope, SLOPE_MIN_END, slopeAlongWidth, slopeEndHeight, slopeSidesFor } from "@/lib/slopeAlong";
 import type { BentTubeInnerProfile, BentTubeProfile, CustomSnapGrid, GearType, GridfinityCompartmentLabel, GridfinityType, GridSize, MeasurementAccuracy, ShapeCustomization, SketchProfile, SketchStroke, SketchStrokeAlign, SketchStrokeJoin, ThreadDrive, ThreadHead, ThreadProfile, ThreadRole, WorkplaneShape, WorkplaneWorkspaceSettings } from "@/types/layerling";
 import { selectWholeValue } from "@/lib/numberField";
+import { placementRows } from "@/lib/inspector/placementRows";
+import { interpretNumericEntry, numericRow, ROTATION_PROPERTY_IDS, stepNumericEntry, steppedFrom } from "@/lib/inspector/numeric";
 import { formulaMatchesValue, formulaToRemember, withFieldFormula, type FieldFormulas } from "@/lib/fieldFormulas";
 import { useKeptColors, useRecentColors } from "@/lib/recentColors";
 import { ColorKeepRows } from "@/components/workplane/ColorKeepRows";
@@ -534,7 +536,7 @@ const THREAD_PROFILE_OPTIONS: Array<{ value: ThreadProfile; label: MessageKey }>
   { value: "custom", label: "thread.profileCustom" },
 ];
 
-type RangePropertyConfig = {
+export type RangePropertyConfig = {
   type?: "range";
   /** Bleibt englisch und unveraendert: Einheiten und Filter haengen daran. */
   id: string;
@@ -554,7 +556,7 @@ type RangePropertyConfig = {
   onChange: (value: number) => void;
 };
 
-type TogglePropertyConfig = {
+export type TogglePropertyConfig = {
   type: "toggle";
   id: string;
   label: string;
@@ -570,7 +572,7 @@ type TogglePropertyConfig = {
   onChange: (value: boolean) => void;
 };
 
-type TextPropertyConfig = {
+export type TextPropertyConfig = {
   type: "text";
   id: string;
   label: string;
@@ -589,7 +591,7 @@ type SelectPropertyOption = {
   group?: string;
 };
 
-type SelectPropertyConfig = {
+export type SelectPropertyConfig = {
   type: "select";
   id: string;
   label: string;
@@ -604,7 +606,7 @@ type SelectPropertyConfig = {
   onChange: (value: string) => void;
 };
 
-type ColorPropertyConfig = {
+export type ColorPropertyConfig = {
   type: "color";
   id: string;
   label: string;
@@ -616,13 +618,13 @@ type ColorPropertyConfig = {
   onReset?: () => void;
 };
 
-type ShapePropertyConfig = RangePropertyConfig | TextPropertyConfig | SelectPropertyConfig | TogglePropertyConfig | ColorPropertyConfig;
+export type ShapePropertyConfig = RangePropertyConfig | TextPropertyConfig | SelectPropertyConfig | TogglePropertyConfig | ColorPropertyConfig;
 /**
  * `angle`: the measure typed is an angle that changes the body's form through one size (a wedge's slope, a teardrop's tip),
  * so "Keep proportions" leaves the other sizes alone; scaled along, the angle stayed as it was (#1763).
  */
 export type ShapeInspectorUpdateOptions = { resizeAxis?: "width" | "depth" | "height"; angle?: boolean };
-type ShapeInspectorUpdate = (patch: Partial<WorkplaneShape>, options?: ShapeInspectorUpdateOptions) => void;
+export type ShapeInspectorUpdate = (patch: Partial<WorkplaneShape>, options?: ShapeInspectorUpdateOptions) => void;
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
@@ -638,8 +640,6 @@ function formatPropertyNumber(value: number, accuracy: MeasurementAccuracy, step
   return formatMeasurementNumber(value, accuracy, step);
 }
 
-const RELATIVE_SIZE_PROPERTY_IDS = new Set(["width", "height", "length", "diameter", "starOuterSize"]);
-const ROTATION_PROPERTY_IDS = new Set(["rotateX", "rotateY", "rotateZ", "sectorAngle"]);
 /** How long after the last turn of the wheel a field is kept under the pointer. */
 const WHEEL_ANCHOR_MS = 600;
 
@@ -4452,7 +4452,7 @@ function surfaceTextFontOptions(current: string): SelectPropertyOption[] {
 /** The wording of the three plain measures, in the language shown now. */
 const MEASURE_LABELS = () => ({ width: t("prop.width"), height: t("prop.height"), length: t("prop.length") });
 
-function getShapeProperties(shape: WorkplaneShape, onUpdate: ShapeInspectorUpdate, workspace: WorkplaneWorkspaceSettings, view: ShapePropertyView = NO_PROPERTY_VIEW): ShapePropertyConfig[] {
+export function getShapeProperties(shape: WorkplaneShape, onUpdate: ShapeInspectorUpdate, workspace: WorkplaneWorkspaceSettings, view: ShapePropertyView = NO_PROPERTY_VIEW): ShapePropertyConfig[] {
   const customLimit = workspace.shapeCustomizations[shape.kind]?.maxDimension;
   // A body turned by right angles names its measures by the way they run now (#230).
   const oriented = orientedMeasures(shape);
@@ -4918,55 +4918,11 @@ export function ShapeInspector({
    * Arbeitsflaeche), Z als Hoehe seiner Unterkante. Die Regler reichen so weit
    * wie das Ziehen, eine Plattengroesse ueber jeden Rand.
    */
-  const undersideBelow = useMemo(() => undersideOffset(shape), [shape]);
-  const plateOffsetX = useMemo(() => plateOffsetOfShape(workspace, shape), [shape, workspace]);
-  const reachX = workspace.width * 1.5;
-  const reachY = workspace.depth * 1.5;
-  // Up, the slider reaches as far as the plate does and the printer is high; any number can be typed (#425).
-  const reachZ = positionReach(workspace, printerPresetById(workspace.printer)?.height);
-  const positionProperties: RangePropertyConfig[] = [
-    // X counts from the middle of the body's own build plate (Discussion #456); on the first plate, as always.
-    { id: "positionX", label: t("prop.positionX"), value: shape.x - plateOffsetX, min: -reachX, max: reachX, step: 0.5, onChange: (x) => onUpdate({ x: x + plateOffsetX }) },
-    // Y counts towards the back, right-handed (#182); inside, z runs towards the viewer.
-    { id: "positionY", label: t("prop.positionY"), value: displayY(shape.z), min: -reachY, max: reachY, step: 0.5, onChange: (y) => onUpdate({ z: insideZ(y) }) },
-    // Z is the height of the underside as the body stands, also tilted (Discussion #1303).
-    { id: "positionZ", label: t("prop.positionZ"), value: (shape.elevation ?? 0) + undersideBelow, min: -Math.max(180, reachZ), max: reachZ, step: 0.5, onChange: (z) => onUpdate({ elevation: z - undersideBelow }) },
-  ];
-  // The body's turn about X, Y and Z, as it is drawn. A new angle turns it
-  // about its centre, or about its own pivot if it has one.
-  const turnTo = (patch: Pick<Partial<WorkplaneShape>, "rotation" | "rotationX" | "rotationZ">) => {
-    const before = shapePivotWorld(shape);
-    const turned = { ...shape, ...patch };
-    const after = shapePivotWorld(turned);
-    if (!before || !after) {
-      onUpdate(patch);
-      return;
-    }
-    onUpdate({
-      ...patch,
-      x: shape.x + before.x - after.x,
-      z: shape.z + before.z - after.z,
-      elevation: (shape.elevation ?? 0) + before.y - after.y,
-    });
-  };
-  const rotationProperties: ShapePropertyConfig[] = [
-    { id: "rotateX", label: t("prop.rotateX"), value: signedDegrees(shape.rotationX ?? 0), min: -180, max: 180, step: 1, onChange: (rotationX) => turnTo({ rotationX }) },
-    // Named like the position: Y runs across the plate (depth), Z is up.
-    { id: "rotateY", label: t("prop.rotateY"), value: signedDegrees(displayYTurn(shape.rotationZ ?? 0)), min: -180, max: 180, step: 1, onChange: (yTurn) => turnTo({ rotationZ: insideZTurn(yTurn) }) },
-    { id: "rotateZ", label: t("prop.rotateZ"), value: signedDegrees(shape.rotation ?? 0), min: -180, max: 180, step: 1, onChange: (rotation) => turnTo({ rotation }) },
-  ];
-  // The pivot this body carries, in the same coordinates as its position.
+  /*
+   * Wo der Koerper steht, zum Eintippen: X und Y auf der Platte (die Mitte seines Rahmens ...), Z als Hoehe seiner Unterkante, und seine Drehung und sein Drehpunkt.
+   * Build 0142: built by lib/inspector/placementRows.ts, the function the native bridge uses too.
+   */
   const pivot = shapePivotWorld(shape);
-  const movePivot = (change: Partial<{ x: number; y: number; z: number }>) => {
-    if (pivot) onUpdate({ rotationPivot: shapePivotFromWorld(shape, { ...pivot, ...change }) });
-  };
-  const pivotProperties: ShapePropertyConfig[] = pivot
-    ? [
-      { id: "pivotX", label: t("prop.pivotX"), value: pivot.x, min: -reachX, max: reachX, step: 0.5, onChange: (x) => movePivot({ x }) },
-      { id: "pivotY", label: t("prop.pivotY"), value: displayY(pivot.z), min: -reachY, max: reachY, step: 0.5, onChange: (y) => movePivot({ z: insideZ(y) }) },
-      { id: "pivotZ", label: t("prop.pivotZ"), value: pivot.y, min: -Math.max(180, reachZ), max: reachZ, step: 0.5, onChange: (y) => movePivot({ y }) },
-    ]
-    : [];
   const isSketchRevolve = shape.sketchOperation === "revolve" || Boolean(shape.sketchRevolve);
   // Docked at the right edge until its title bar is dragged; then it floats where it was dropped.
   const movable = useMovablePanel<HTMLElement>("layerling.editor.inspectorPosition", INSPECTOR_PANEL);
@@ -4977,22 +4933,11 @@ export function ShapeInspector({
   // Where X and Y measure from (#973): the middle of the body, or its left and front edges, as the angle ruler's
   // corner does. Z is its bottom either way. Kept in this browser with the cards.
   const [positionAtEdge, setPositionAtEdge] = useInspectorCard("positionAtEdge", false);
-  const edges = positionAtEdge && positionOpen ? meshAabb(shape) : null;
-  const shownPositionProperties = edges
-    ? positionProperties.map((property): RangePropertyConfig => {
-        if (property.id === "positionX") {
-          const offset = shape.x - edges.minX;
-          return { ...property, label: t("prop.positionXEdge"), value: edges.minX - plateOffsetX, onChange: (x) => onUpdate({ x: x + plateOffsetX + offset }) };
-        }
-        if (property.id === "positionY") {
-          // Y runs towards the back, so the front edge is the smaller Y.
-          const front = Math.min(displayY(edges.minZ), displayY(edges.maxZ));
-          const offset = displayY(shape.z) - front;
-          return { ...property, label: t("prop.positionYEdge"), value: front, onChange: (y) => onUpdate({ z: insideZ(y + offset) }) };
-        }
-        return property;
-      })
-    : positionProperties;
+  // Rebuilt on every render, as before: the rows' closures must see this render's onUpdate (and the shape it was made for), never an older one.
+  const placement = placementRows(shape, workspace, onUpdate, { positionAtEdge, positionOpen });
+  const shownPositionProperties = placement.position;
+  const rotationProperties = placement.rotation;
+  const pivotProperties = placement.pivot;
   const [rotationOpen, setRotationOpen] = useInspectorSection("rotation", false);
   const [taperOpen, setTaperOpen] = useInspectorSection("taper", false);
   const [twistOpen, setTwistOpen] = useInspectorSection("twist", false);
@@ -5760,7 +5705,7 @@ export function ShapeInspector({
               ))}
             </div>
             {/* A formula is written for the middle; at the edges the fields take plain numbers. */}
-            <ShapePropertyRows formulas={edges ? undefined : shape.formulas} onFormula={edges ? undefined : noteFormula} properties={shownPositionProperties} workspace={workspace} disabled={locked} onInteractionActiveChange={onInteractionActiveChange} />
+            <ShapePropertyRows formulas={placement.edgeMode ? undefined : shape.formulas} onFormula={placement.edgeMode ? undefined : noteFormula} properties={shownPositionProperties} workspace={workspace} disabled={locked} onInteractionActiveChange={onInteractionActiveChange} />
             {pivot ? (
               <>
                 <div className="property-subheading">
@@ -8329,6 +8274,11 @@ function withFitTestNotes(properties: ShapePropertyConfig[], kind: WorkplaneShap
  * different things in them. Null for a shape that is not made from the toolbar: a sketch,
  * a mesh, a group.
  */
+/** What each value of `shape` would be on a shape of its kind made new (Build 0142: shared with the native bridge). */
+export function propertyDefaultsForShape(shape: WorkplaneShape, workspace: WorkplaneWorkspaceSettings, printerPlay: number | null = null) {
+  return shapePropertyDefaults(shape.kind, workspace, shape.kind === "gridfinity" ? normalizeGridfinityType(shape.gridfinityType) : undefined, printerPlay);
+}
+
 function shapePropertyDefaults(kind: WorkplaneShape["kind"], workspace: WorkplaneWorkspaceSettings, gridfinityType?: GridfinityType, printerPlay: number | null = null) {
   const asset = shapeDefaultsAsset(kind);
   if (!asset) return null;
@@ -8926,54 +8876,25 @@ function RangeProperty({
     window.clearTimeout(sliderReleaseTimerRef.current);
     sliderReleaseTimerRef.current = window.setTimeout(() => { draggingSliderRef.current = false; }, 120);
   };
-  // A cylinder's diameter and a cone's radii too (drucktipps3d forum: a cylinder of 198 mm was cut to 160).
-  const allowsAboveSliderMax = ["length", "width", "height", "diameter", "baseRadius", "topRadius", "outerDiameter", "innerDiameter", "starOuterSize", "starInnerSize", "crescentThickness", "honeycombCellSize", "honeycombWallThickness", "honeycombFrameWidth", "bentTubeSize", "bentTubeBendRadius"].includes(id) || id.endsWith("Length") || id.endsWith("Width");
-  const isLength = propertyUsesLengthUnit(id);
-  const accuracy = workspace.accuracy;
-  // A position can be typed beyond the slider, on both sides (#425).
-  const freePosition = id === "positionX" || id === "positionY" || id === "positionZ" || id === "pivotX" || id === "pivotY" || id === "pivotZ";
-  const actualValue = freePosition && Number.isFinite(value) ? value : Math.max(min, Number.isFinite(value) ? value : min);
-  const controlValue = isLength ? millimetersToDisplay(actualValue, workspace) : actualValue;
-  const controlMin = isLength ? millimetersToDisplay(min, workspace) : min;
-  const controlMax = isLength ? millimetersToDisplay(max, workspace) : max;
-  const controlStep = isLength ? displayStepFromMillimeters(step, workspace) : step;
-  const sliderValue = clamp(controlValue, controlMin, controlMax);
-  // A value inside the gap goes on to its end on the side it is moving towards, seen from where it started.
-  const acrossGap = (next: number, from: number) => {
-    if (!gap) return next;
-    const [low, high] = isLength ? [millimetersToDisplay(gap.from, workspace), millimetersToDisplay(gap.to, workspace)] : [gap.from, gap.to];
-    return next <= low + 1e-9 || next >= high - 1e-9 ? next : next < from ? low : high;
-  };
+  // Build 0142: the numeric interpretation is shared with the native bridge (lib/inspector/numeric.ts); this component only holds the field's state.
+  const numeric = numericRow({ id, value, min, max, step, gap, workspace, formula, isLength: propertyUsesLengthUnit(id) });
+  const { isLength, accuracy, freePosition, controlValue, controlMin, controlMax, controlStep, sliderValue, unit, formatShown, toModelValue, acrossGap, shownFormula } = numeric;
   const position = ((sliderValue - controlMin) / Math.max(Number.EPSILON, controlMax - controlMin)) * 100;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(ROTATION_PROPERTY_IDS.has(id) ? String(Number(controlValue.toFixed(2))) : formatPropertyNumber(controlValue, accuracy, controlStep));
-  const unit = isLength ? lengthDisplayUnit(workspace).label : ROTATION_PROPERTY_IDS.has(id) ? "°" : null;
-  // Inches read as fractions (1⅝), like similar tools; the slider and typed decimals stay exact.
-  // An angle keeps two decimals (11.25 stays 11.25, #552); the other whole-step fields show whole numbers.
-  const formatShown = (shown: number) => (unit === "in" && showsInchFractions(workspace)
-    ? formatFractionalInches(shown)
-    : ROTATION_PROPERTY_IDS.has(id) ? String(Number(shown.toFixed(2))) : formatPropertyNumber(shown, accuracy, controlStep));
-  const toModelValue = (nextValue: number) => isLength ? displayToMillimeters(nextValue, workspace) : nextValue;
-  // The calculation the field was last set from comes back when it is entered (#180), as long as
-  // the value still equals it; a value changed by a handle or the slider shows the number again.
-  const shownFormula = formulaMatchesValue(formula, controlValue) ? formula : undefined;
-  const openingDraft = () => shownFormula ?? formatShown(controlValue);
+  const openingDraft = numeric.openingDraft;
   const openedWithRef = useRef<string | null>(null);
   const commitDraft = () => {
     // Leaving the field untouched keeps the exact value, not its rounded reading - and its formula.
-    if (draft === (openedWithRef.current ?? formatShown(controlValue))) {
+    const entry = interpretNumericEntry(id, numeric, draft, openedWithRef.current);
+    if (entry.kind === "unchanged") {
       setEditing(false);
       holdInteraction(false);
       return;
     }
-    const next = RELATIVE_SIZE_PROPERTY_IDS.has(id)
-      ? resolveMeasurementInput(draft, controlValue)
-      : parseMeasurementInput(draft);
-    const finiteNext = Number.isFinite(next) ? acrossGap(next, controlValue) : controlValue;
-    const nextModelValue = toModelValue(finiteNext);
     // The formula rides along with the value it set, in the same change; a plain number clears it.
-    onFormula?.(Number.isFinite(next) ? formulaToRemember(draft) : null);
-    onChange(freePosition ? clamp(nextModelValue, -POSITION_TYPED_LIMIT, POSITION_TYPED_LIMIT) : allowsAboveSliderMax ? Math.max(min, nextModelValue) : clamp(nextModelValue, min, max));
+    onFormula?.(entry.formula);
+    onChange(entry.modelValue);
     onFormula?.(undefined);
     setEditing(false);
     holdInteraction(false);
@@ -8987,10 +8908,9 @@ function RangeProperty({
   // The wheel stops at the field's lower limit, also for the figure shown: it went on below it, into negative sizes, which the body
   // then kept at the limit and the field showed again as 0.01 only when it was left (#576, prmod3d). Returns the figure to show.
   const setSteppedValue = (turned: number, from: number) => {
-    const next = freePosition ? turned : Math.max(acrossGap(turned, from), controlMin);
-    const nextModelValue = toModelValue(next);
-    onChange(freePosition ? clamp(nextModelValue, -POSITION_TYPED_LIMIT, POSITION_TYPED_LIMIT) : allowsAboveSliderMax ? Math.max(min, nextModelValue) : clamp(nextModelValue, min, max));
-    return formatShown(freePosition || allowsAboveSliderMax ? next : clamp(next, controlMin, controlMax));
+    const stepped = steppedFrom(numeric, turned, from);
+    onChange(stepped.modelValue);
+    return stepped.shown;
   };
   // Dragging the field's name to the left or right changes the value, as in Blender or Figma: a wheel notch for every few pixels,
   // with the same keys as the wheel. A drag that moved does not then put the cursor into the field, as a click on the name does.
@@ -9009,11 +8929,9 @@ function RangeProperty({
   // Up and Down in the focused field do the same as the wheel: one step, Shift a larger one, Alt a finer one (#749, MartinShake).
   // In a size or position field Shift steps by the snap grid; with the grid off it stays ten steps.
   const stepFieldValue = (direction: 1 | -1, modifiers: { shift: boolean; ctrl: boolean; alt: boolean }) => {
-    const base = wheelBaseStep(controlMin, controlMax, controlStep, unit === "in");
-    const parsed = parseMeasurementInput(draft);
-    const current = Number.isFinite(parsed) ? parsed : controlValue;
-    const shiftStep = isLength && snapStepMm > 0 ? millimetersToDisplay(snapStepMm, workspace) : undefined;
-    const shown = setSteppedValue(wheelNextValue(current, direction, base, modifiers, shiftStep), current);
+    const stepped = stepNumericEntry(numeric, draft, direction, modifiers, snapStepMm, workspace);
+    onChange(stepped.modelValue);
+    const shown = stepped.shown;
     // What is shown is the new starting point, so leaving the field keeps the exact value and does not read it again.
     openedWithRef.current = shown;
     setDraft(shown);

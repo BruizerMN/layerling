@@ -172,6 +172,13 @@ import { historyViewMcpCommand } from "./workplane/historyViewMcp";
 import { attachmentsFingerprint } from "@/lib/projectAttachments";
 import { nativeVisualGroupsAvailable, nativeVisualGroupsWatching, onNativeVisualGroupsInvoke, onNativeVisualGroupsWatch, publishVisualGroupsState, requestVisualGroupChooser, requestVisualGroupPick, type VisualGroupsInvoke } from "@/lib/host/nativeVisualGroups";
 import { commitPendingInspectorEdit } from "@/lib/inspectorPendingEdit";
+import { NativeInspector } from "@/lib/host/nativeInspector";
+import { readInspectorUpdateContext } from "@/lib/inspector/updateContext";
+import { readInspectorCards } from "@/lib/inspectorCards";
+import { snapGridStep } from "@/lib/workplaneSettings";
+import { nativeDocumentId } from "@/lib/host/nativeUi";
+import type { HostEvent } from "@/lib/host/hostProtocol";
+import type { UpdateOutcome as InspectorUpdateOutcome } from "@/lib/inspector/engine";
 import { nativeObjectsWatching, onNativeObjectsInvoke, onNativeObjectsWatch, publishObjectFocus, publishObjectRows, publishObjectSelection, publishViewIsolationState, resetViewIsolationPublication } from "@/lib/host/nativeObjects";
 import { nestedFocusCard, replaceNestedShape, resolveNestedFocus, type NestedFocusPath } from "@/lib/objectsFocus";
 import { buildObjectRows, objectRowName } from "@/lib/objectsSnapshot";
@@ -230,7 +237,7 @@ import { setInspectorTab } from "@/lib/inspectorTabs";
 import { plateSizePatch } from "@/lib/plateSize";
 import { readAppPrefs, subscribeAppPrefs, writeAppPrefs } from "@/lib/appPrefs";
 import { publishSettingsState, requestHostAction, setNativeUiDocument, subscribeNativeUiEvents } from "@/lib/host/nativeUi";
-import { getHostBridge } from "@/lib/host/hostBridge";
+import { getHostBridge, subscribeToHostBridge, type HostBridge} from "@/lib/host/hostBridge";
 import { fetchDocumentBytes } from "@/lib/host/documentTransfer";
 import { readStartView } from "@/lib/designView";
 import { documentSettingsView, effectiveWorkspace, splitWorkspace } from "@/lib/settingsScope";
@@ -1334,6 +1341,20 @@ function rebuiltParametricShape(shape: WorkplaneShape, patch: Partial<WorkplaneS
     z: targetZ,
     elevation: targetElevation,
   });
+}
+
+/** Build 0142: `commitShapes` selection argument meaning "keep the selection as it is right now". */
+const KEEP_SELECTION = Symbol("keepSelection");
+
+/** The selection after selecting `id` (one id, several, or none) in `mode`, from `current`. */
+function selectedIdsAfter(current: string[], id: string | string[] | null, mode: "replace" | "toggle"): string[] {
+  if (Array.isArray(id)) {
+    const unique = id.filter((entry, index) => id.indexOf(entry) === index);
+    return mode === "toggle" ? unique.reduce((next, entry) => (next.includes(entry) ? next.filter((selected) => selected !== entry) : [...next, entry]), current) : unique;
+  }
+  if (!id) return mode === "toggle" ? current : [];
+  if (mode === "toggle") return current.includes(id) ? current.filter((entry) => entry !== id) : [...current, id];
+  return [id];
 }
 
 /** A change from the settings panel on one shape, as `updateShape` makes it - and the two gears of "Fit module" (#645). */
@@ -3748,6 +3769,11 @@ export function LayerlingEditor({
   const placementElevationRef = useRef(placementElevation);
   const placementWorkplaneRef = useRef(placementWorkplane);
   const noticeRef = useRef(notice);
+  // Build 0142: why the last commit was refused (the Inspector bridge reports it); the notice itself cannot be read synchronously.
+  const lastCommitRefusalRef = useRef("");
+  const updateProjectInteractionActiveRef = useRef<(active: boolean) => void>(() => undefined);
+  const cancelInteractionRef = useRef<() => void>(() => undefined);
+  const applyShapeUpdateRef = useRef<(id: string, patch: ShapeUpdatePatch) => InspectorUpdateOutcome>(() => ({ status: "refused" }));
   const projectInfoRef = useRef({ projectId: projectId ?? null, projectName, projectCreatedAt });
   const historyIndexRef = useRef(historyIndex);
   const historyRef = useRef(history);
@@ -5625,6 +5651,9 @@ export function LayerlingEditor({
     [finalizeInteractionHistory],
   );
 
+  updateProjectInteractionActiveRef.current = updateProjectInteractionActive;
+  cancelInteractionRef.current = cancelInteraction;
+
   const updateProjectWorkspaceSettings = useCallback(
     (settings: { workspace: WorkplaneWorkspaceSettings; snap: GridSize }) => {
       const nextWorkspace = normalizeWorkspaceSettings(settings.workspace);
@@ -5734,13 +5763,14 @@ export function LayerlingEditor({
   const keyRunRef = useRef<KeyRun | null>(null);
 
   const commitShapes = useCallback(
-    (next: WorkplaneShape[], nextSelection: string | string[] | null = selectedIds, message?: string, keyRunKey?: string, amendNewest = false): boolean => {
+    (next: WorkplaneShape[], nextSelection: string | string[] | null | typeof KEEP_SELECTION = selectedIds, message?: string, keyRunKey?: string, amendNewest = false): boolean => {
       // Build 0130: the ONE refusal mechanism. A refusal (history view, shape lock, the editing context) changes NOTHING (no model, order, membership, notes, selection, history, dirty state) and
       // returns false, so a caller with side effects stops; every other outcome returns true.
       // Solange der Verlaufsblick offen ist, zeigt die Flaeche nicht den
       // Entwurf. Eine Aenderung, die jetzt noch durchkaeme - ueber einen
       // Umweg, den die Leiste nicht kennt -, traefe etwas, das keiner sieht.
       if (historyViewStateRef.current) {
+        lastCommitRefusalRef.current = t("status.historyViewBlocksEdits");
         setNotice(t("status.historyViewBlocksEdits"));
         markCommit(false);
         return false;
@@ -5752,6 +5782,7 @@ export function LayerlingEditor({
       const members = bounded ? editableIds(levels.map((level) => level.childIds), new Set(shapesRef.current.map((shape) => shape.id))) : null;
       const prepared = prepareContextCommit(members, shapesRef.current, next, canonicalizeShape);
       if (!prepared.ok) {
+        lastCommitRefusalRef.current = t("status.contextProtected");
         setNotice(t("status.contextProtected"), true);
         markCommit(false);
         return false;
@@ -5761,12 +5792,14 @@ export function LayerlingEditor({
       if (!openGroupTransitionRef.current) {
         const held = shapeLockBroken(shapesRef.current, canonicalNext);
         if (held) {
+          lastCommitRefusalRef.current = t("status.shapeLockHeld", { name: displayShapeName(held) });
           setNotice(t("status.shapeLockHeld", { name: displayShapeName(held) }));
           markCommit(false);
           return false;
         }
       }
-      const requestedSelection = Array.isArray(nextSelection) ? nextSelection : nextSelection ? [nextSelection] : [];
+      // Build 0142: KEEP_SELECTION = whatever is selected NOW. An Inspector edit of an object is not a selection change, and a render snapshot of the selection can be older.
+      const requestedSelection = nextSelection === KEEP_SELECTION ? selectedIdsRef.current : Array.isArray(nextSelection) ? nextSelection : nextSelection ? [nextSelection] : [];
       let validSelection = requestedSelection.filter((id, index) => requestedSelection.indexOf(id) === index && canonicalNext.some((shape) => shape.id === id));
       // A note whose body goes away moves to the new body under it, or stays where it stands.
       const nextNotes = notesAfterShapeChange(notesRef.current, shapesRef.current, canonicalNext, new Set(levels.map((level) => level.original.id)), openGroupTransitionRef.current);
@@ -7413,18 +7446,23 @@ export function LayerlingEditor({
     sketchRevolveUpdateTimerRef.current.set(id, timer);
   }, [commitShapes, revolvedShapeWithSettings]);
 
-  const updateShape = useCallback(
-    (id: string, patch: ShapeUpdatePatch) => {
+  /**
+   * One update of one object, applied to the CURRENT state (Build 0142): the objects are read from `shapesRef` and the selection is left as it is, not taken from
+   * the render this function was made in. Two updates in a row therefore never work from the same base (the second used to overwrite the first when no render
+   * came between them), and an update that arrives from an older render never puts an older selection back. Returns what happened, for the Inspector bridge.
+   */
+  const applyShapeUpdate = useCallback(
+    (id: string, patch: ShapeUpdatePatch): InspectorUpdateOutcome => {
       // A locked shape takes only locking, hiding and its name - or a change that unlocks it too.
       const patchTarget = shapesRef.current.find((shape) => shape.id === id);
       if (patchTarget?.locked && patch.locked !== false && Object.keys(patch).some((key) => !LOCKED_SHAPE_PATCH_KEYS.has(key))) {
         setNotice(t("status.objectLocked"));
-        return;
+        return { status: "refused", message: t("status.objectLocked") };
       }
       // A part of locked shape (#1277) takes where it is and the locks; a group holding one keeps its size.
       if (patchTarget?.shapeLocked && !patchFitsShapeLock(patch)) {
         setNotice(t("status.shapeLockRefused"));
-        return;
+        return { status: "refused", message: t("status.shapeLockRefused") };
       }
       const bakeTransform = Boolean(patch.bakeTransform);
       const cleanedPatch = cleanShapePatch(patch);
@@ -7432,7 +7470,7 @@ export function LayerlingEditor({
         const source = shapesRef.current.find((shape) => shape.id === id);
         if (source?.sketchOperation === "revolve" && source.sketchProfile) {
           scheduleRevolveShapeUpdate(id, normalizeSketchRevolveSettings(cleanedPatch.sketchRevolve));
-          return;
+          return { status: "deferred" };
         }
       }
       if (cleanedPatch.sketchProfile) {
@@ -7440,10 +7478,10 @@ export function LayerlingEditor({
         const source = shapesRef.current.find((shape) => shape.id === id);
         if (source?.sketchProfile && source.sketchOperation !== "revolve" && source.sketchOperation !== "sweep") {
           scheduleSketchFillUpdate(id, cleanedPatch.sketchProfile);
-          return;
+          return { status: "deferred" };
         }
       }
-      const applyPatch = (current: WorkplaneShape[]) => {
+      const applyPatch = (current: readonly WorkplaneShape[]) => {
         let changed = false;
         const next = current.map((shape) => {
           if (shape.id !== id) {
@@ -7461,24 +7499,27 @@ export function LayerlingEditor({
       };
 
       if (projectInteractionActiveRef.current) {
-        setShapes((current) => {
-          const { changed, next } = applyPatch(current);
-          if (!changed) {
-            return current;
-          }
-          interactionHistoryChangedRef.current = true;
-          shapesRef.current = next;
-          return next;
-        });
-        return;
+        const { changed, next } = applyPatch(shapesRef.current);
+        if (!changed) return { status: "unchanged" };
+        interactionHistoryChangedRef.current = true;
+        shapesRef.current = next;
+        setShapes(next);
+        return { status: "applied" };
       }
 
-      const { changed, next } = applyPatch(shapes);
-      if (changed) {
-        commitShapes(next, selectedIds);
-      }
+      const { changed, next } = applyPatch(shapesRef.current);
+      if (!changed) return { status: "unchanged" };
+      lastCommitRefusalRef.current = "";
+      return commitShapes(next, KEEP_SELECTION) ? { status: "applied" } : { status: "refused", message: lastCommitRefusalRef.current };
     },
-    [commitShapes, scheduleRevolveShapeUpdate, scheduleSketchFillUpdate, selectedIds, setNotice, shapes],
+    [commitShapes, scheduleRevolveShapeUpdate, scheduleSketchFillUpdate, setNotice],
+  );
+  applyShapeUpdateRef.current = applyShapeUpdate;
+  const updateShape = useCallback(
+    (id: string, patch: ShapeUpdatePatch) => {
+      applyShapeUpdate(id, patch);
+    },
+    [applyShapeUpdate],
   );
   writeOwnPivotRef.current = (shapeId, value) => updateShape(shapeId, { rotationPivot: value });
 
@@ -19903,19 +19944,11 @@ export function LayerlingEditor({
   const nestedFocusEstablishingRef = useRef(false);
   const selectShape = useCallback((id: string | string[] | null, mode: "replace" | "toggle" = "replace") => {
     if (!nestedFocusEstablishingRef.current) setNestedFocusPath(null);
-    setSelectedIds((current) => {
-      if (Array.isArray(id)) {
-        const unique = id.filter((entry, index) => id.indexOf(entry) === index);
-        return mode === "toggle" ? unique.reduce((next, entry) => (next.includes(entry) ? next.filter((selected) => selected !== entry) : [...next, entry]), current) : unique;
-      }
-      if (!id) {
-        return mode === "toggle" ? current : [];
-      }
-      if (mode === "toggle") {
-        return current.includes(id) ? current.filter((entry) => entry !== id) : [...current, id];
-      }
-      return [id];
-    });
+    // Build 0142: the ref is the selection NOW, kept in step here and not only at the next render, so an edit that follows in the same turn (an Inspector
+    // commit that arrives with, or just after, a selection from the Objects Sidebar) never works from an older selection and never puts it back.
+    const next = selectedIdsAfter(selectedIdsRef.current, id, mode);
+    selectedIdsRef.current = next;
+    setSelectedIds(next);
   }, []);
 
   // ---- Visual Groups palette (native app only): what it shows is published while it is open; what it asks for runs through the functions above ----
@@ -20066,6 +20099,52 @@ export function LayerlingEditor({
     if (!objectsWatching) return;
     publishObjectSelection(historyViewState ? [] : selectedIds);
   }, [objectsWatching, objectsTick, selectedIds, historyViewState]);
+  // ---- Build 0142: the native Inspector bridge (capability inspector.v1; lib/host/nativeInspector.ts). It publishes the selected object's rows while the host watches
+  // and carries out object-addressed edits against the CURRENT state: shapes from shapesRef, the selection left alone, one edit after another.
+  const nativeInspectorRef = useRef<NativeInspector | null>(null);
+  useEffect(() => {
+    if (!nativeDocument) return;
+    const inspector = new NativeInspector({
+      getShapes: () => shapesRef.current,
+      getWorkspace: () => workspaceSettingsRef.current,
+      getPositionAtEdge: () => readInspectorCards(typeof window === "undefined" ? null : window.localStorage)["positionAtEdge"] ?? false,
+      getUpdateContext: readInspectorUpdateContext,
+      getPrinterPlay,
+      updateShape: (id, patch) => applyShapeUpdateRef.current(id, patch),
+      holdInteraction: (active) => updateProjectInteractionActiveRef.current(active),
+      cancelInteraction: () => cancelInteractionRef.current(),
+      snapStepMm: () => snapGridStep(snapGridRef.current),
+      setTimeout: (fn, ms) => window.setTimeout(fn, ms),
+      clearTimeout: (handle) => window.clearTimeout(handle as number),
+      getSelectedIds: () => selectedIdsRef.current,
+    }, {
+      supports: () => Boolean(getHostBridge()?.supportsInspector()),
+      documentId: () => nativeDocumentId(),
+      send: (type, payload) => getHostBridge()?.sendUi(type, payload),
+      onEvent: (listener) => {
+        let off: (() => void) | null = null;
+        const attach = (bridge: HostBridge | null) => {
+          off?.();
+          off = bridge ? bridge.onEvent((event) => listener(event as HostEvent)) : null;
+        };
+        attach(getHostBridge());
+        const unsubscribe = subscribeToHostBridge(attach);
+        return () => {
+          unsubscribe();
+          off?.();
+        };
+      },
+    });
+    nativeInspectorRef.current = inspector;
+    inspector.start();
+    return () => {
+      inspector.stop();
+      if (nativeInspectorRef.current === inspector) nativeInspectorRef.current = null;
+    };
+  }, [nativeDocument]);
+  useEffect(() => {
+    nativeInspectorRef.current?.notify();
+  }, [shapes, selectedIds, workspaceSettings]);
   useEffect(() => {
     if (!nativeDocument) return;
     return onNativeObjectsInvoke((command) => {

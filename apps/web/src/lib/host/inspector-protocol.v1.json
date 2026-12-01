@@ -1,0 +1,172 @@
+{
+  "registry": "inspector-protocol",
+  "version": 1,
+  "capability": "inspector.v1",
+  "needs": [
+    "ui.v1"
+  ],
+  "notes": [
+    "The single machine-readable definition of inspector.v1 (Native Inspector, Stage 1a Part II). The same file lives in the native repository (docs/inspector-protocol.v1.json) and the web repository (apps/web/src/lib/host/inspector-protocol.v1.json); both sides assert their code against it and scripts/check-inspector-registry.sh compares the two copies.",
+    "Page -> host messages are sent with sendUi and answered '<type>.ok' by the host. Host -> page messages are delivered through layerlingHostBridge.receive.",
+    "Writes are addressed by object ids and row ids and are NOT protected by the display revision (ctx.rev protects display only). Relative ops (step) carry a baseline and may be answered stale.",
+    "An op is added here first; a new row never needs a new op."
+  ],
+  "hostToPage": {
+    "inspector.watch": {
+      "fields": {
+        "documentId": "string",
+        "watching": "bool"
+      }
+    },
+    "inspector.invoke": {
+      "fields": {
+        "documentId": "string",
+        "opId": "string",
+        "seq": "int",
+        "objectIds": "string[]",
+        "rowId": "string",
+        "op": "op",
+        "text": "string?",
+        "value": "number|bool|string?",
+        "dir": "int?",
+        "modifiers": "object?",
+        "openedWith": "string?",
+        "baseline": "number?",
+        "gesture": "object?"
+      }
+    },
+    "inspector.flush": {
+      "fields": {
+        "documentId": "string",
+        "token": "string"
+      }
+    }
+  },
+  "pageToHost": {
+    "inspector.context": {
+      "fields": {
+        "documentId": "string",
+        "ctxId": "int",
+        "rev": "int",
+        "kind": "contextKind",
+        "objectIds": "string[]",
+        "rows": "RowDescriptor[]"
+      }
+    },
+    "inspector.values": {
+      "fields": {
+        "documentId": "string",
+        "ctxId": "int",
+        "rev": "int",
+        "rows": "RowState[]"
+      }
+    },
+    "inspector.ack": {
+      "fields": {
+        "documentId": "string",
+        "opId": "string",
+        "seq": "int",
+        "objectId": "string",
+        "rowId": "string",
+        "status": "ackStatus",
+        "message": "string?",
+        "row": "RowState?"
+      }
+    },
+    "inspector.flushed": {
+      "fields": {
+        "documentId": "string",
+        "token": "string"
+      }
+    }
+  },
+  "ops": [
+    "setValue",
+    "step",
+    "choose",
+    "toggle",
+    "reset",
+    "action",
+    "gesture"
+  ],
+  "gesturePhases": [
+    "begin",
+    "change",
+    "end",
+    "cancel"
+  ],
+  "ackStatus": [
+    "applied",
+    "unchanged",
+    "refused",
+    "stale",
+    "gone",
+    "unsupported"
+  ],
+  "rowTypes": [
+    "number",
+    "toggle",
+    "select",
+    "text",
+    "color"
+  ],
+  "sections": [
+    "general",
+    "properties",
+    "position",
+    "rotation",
+    "pivot"
+  ],
+  "contextKinds": [
+    "none",
+    "single",
+    "multi"
+  ],
+  "RowDescriptor": {
+    "required": [
+      "id",
+      "type",
+      "section",
+      "label",
+      "enabled",
+      "value"
+    ],
+    "optional": [
+      "hint",
+      "shown",
+      "editText",
+      "unit",
+      "min",
+      "max",
+      "step",
+      "formula",
+      "options",
+      "maxLength",
+      "defaultValue",
+      "resettable"
+    ]
+  },
+  "RowState": {
+    "required": [
+      "value",
+      "enabled"
+    ],
+    "optional": [
+      "id",
+      "shown",
+      "editText"
+    ],
+    "notes": "inspector.values rows must carry id; the row of an inspector.ack does not (rowId is in the ack)."
+  },
+  "modifiers": [
+    "shift",
+    "ctrl",
+    "alt"
+  ],
+  "limits": {
+    "maxObjectIds": 1000,
+    "maxRows": 400,
+    "maxTextLength": 10000,
+    "gestureWatchdogMs": 8000
+  }
+}

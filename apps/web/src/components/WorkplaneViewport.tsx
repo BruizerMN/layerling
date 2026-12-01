@@ -31,6 +31,8 @@ import { MoveDimensionOverlay } from "@/components/workplane/MoveDimensionOverla
 import { OriginDimensionOverlay } from "@/components/workplane/OriginDimensionOverlay";
 import { SnapGridPointerMenu } from "@/components/workplane/SnapGridMenu";
 import { commitPendingInspectorEdit } from "@/lib/inspectorPendingEdit";
+import { inspectorPatchFor, patchWithKeptProportions } from "@/lib/inspector/updatePatch";
+import { registerInspectorUpdateContext } from "@/lib/inspector/updateContext";
 import { InspectorOwnerContext } from "@/components/workplane/ShapeInspector";
 import { SelectionInspector, ShapeInspector, SnapGridControl, type IconTagControls, type QrCodeControls, type ReferenceImageControls, type SbcBoardControls, type ShapeInspectorUpdateOptions, type TextLayerPatch } from "@/components/workplane/ShapeInspector";
 import type { NameTagStack } from "@/lib/nameTag";
@@ -502,35 +504,6 @@ function readProportionLock() {
   } catch {
     return false;
   }
-}
-
-/**
- * Typing one measure with the proportion lock on: the other two follow by the
- * same factor. `patch` is what the inspector decided for the typed measure -
- * with all its shape-specific rules - and the remaining axes are scaled on top
- * of that, the bottom of the shape staying where it is.
- */
-function patchWithKeptProportions(
-  shape: WorkplaneShape,
-  patch: Partial<WorkplaneShape>,
-  axis: ShapeInspectorUpdateOptions["resizeAxis"],
-): Partial<WorkplaneShape> {
-  if (!keepsProportionsOnAxis(shape, axis) || "x" in patch || "z" in patch || "elevation" in patch) return patch;
-  const draft = { ...shape, ...patch } as WorkplaneShape;
-  const before = axis === "width" ? shapeWidth(shape) : axis === "depth" ? shapeDepth(shape) : shape.height;
-  const after = axis === "width" ? shapeWidth(draft) : axis === "depth" ? shapeDepth(draft) : draft.height;
-  if (!(before > 0) || !(after > 0)) return patch;
-  const factor = after / before;
-  if (Math.abs(factor - 1) < 1e-6) return patch;
-  const widthStep = factor * shapeWidth(shape) / Math.max(MIN_SHAPE_SIZE, shapeWidth(draft));
-  const depthStep = factor * shapeDepth(shape) / Math.max(MIN_SHAPE_SIZE, shapeDepth(draft));
-  const heightStep = factor * shape.height / Math.max(MIN_SHAPE_SIZE, draft.height);
-  const horizontal = Math.abs(widthStep - 1) > 1e-6 || Math.abs(depthStep - 1) > 1e-6
-    ? { ...patch, ...scaledHorizontalShapePatch(draft, widthStep, depthStep) }
-    : patch;
-  const frame = selectionFrameForShapes([shape], [shape.id]);
-  if (!frame) return horizontal;
-  return patchWithUniformHeightScale(shape, horizontal, heightStep, selectionWorldYBounds(frame).min);
 }
 
 function readOriginDimensionsEnabled() {
@@ -2121,6 +2094,8 @@ export function WorkplaneViewport({
   }, []);
   const [proportionLock, setProportionLock] = useState(false);
   const proportionLockRef = useRef(false);
+  // Build 0142: the native Inspector bridge reads the proportion lock and the last resize anchor from here when an edit runs.
+  useEffect(() => registerInspectorUpdateContext(() => ({ proportionLock: proportionLockRef.current, resizeAnchor: lastResizeAnchorRef.current })), []);
   useEffect(() => {
     setPointCardOffset(readPointCardOffset());
     setPointCardOffsets(readPointCardOffsets());
@@ -9047,11 +9022,8 @@ export function WorkplaneViewport({
           workspace={workspace}
           onUpdate={(patch, options) => {
             clearMoveDimensions();
-            // Der Inspektor rechnet in der Urform; ein gedrehter Koerper wird
-            // daraus neu gebaut, also muss auch der Anker daher kommen.
-            const inspected = shapeWithParametricSource(selectedShape);
-            const resized = proportionLockRef.current && keepsProportionsForUpdate(inspected, options) ? patchWithKeptProportions(inspected, patch, options?.resizeAxis) : patch;
-            onUpdateShape(selectedShape.id, patchWithResizeAnchor(inspected, resized, options?.resizeAxis, lastResizeAnchorRef.current));
+            // Build 0142: the same function the native bridge uses (lib/inspector/updatePatch.ts).
+            onUpdateShape(selectedShape.id, inspectorPatchFor(selectedShape, patch, options, { proportionLock: proportionLockRef.current, resizeAnchor: lastResizeAnchorRef.current }));
           }}
           proportionLock={proportionLock}
           onProportionLockChange={changeProportionLock}

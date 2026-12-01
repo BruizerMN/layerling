@@ -45,6 +45,19 @@ export const VISUAL_GROUPS_CAPABILITY = "visualGroups.v1";
  * says whether anyone looks (`objects.watch`) and asks for changes with `objects.invoke`. The editor stays the only source of truth.
  */
 export const OBJECTS_CAPABILITY = "objects.v1";
+/**
+ * Native Inspector (additive, needs `ui.v1`; Build 0142, Stage 1a Part II): the host draws the Inspector's rows natively and asks the page to carry out what the person did.
+ * Everything about the protocol (message types, fields, ops, statuses) is defined once in `inspector-protocol.v1.json`, which is also the native repository's copy;
+ * the constants below are read from it, and a test compares the native copy. The page publishes object-addressed rows (`inspector.context`, `inspector.values`) while
+ * the host says it is watching (`inspector.watch`); the host sends edits by object id and row id (`inspector.invoke`) and a barrier (`inspector.flush`); the page
+ * answers each edit with `inspector.ack` and the barrier with `inspector.flushed`. Interpretation, validation and modeling stay in the page.
+ */
+export const INSPECTOR_CAPABILITY = INSPECTOR_REGISTRY.capability;
+export const INSPECTOR_OPS: readonly string[] = INSPECTOR_REGISTRY.ops;
+export const INSPECTOR_GESTURE_PHASES: readonly string[] = INSPECTOR_REGISTRY.gesturePhases;
+export const INSPECTOR_ACK_STATUSES: readonly string[] = INSPECTOR_REGISTRY.ackStatus;
+export const INSPECTOR_MAX_OBJECT_IDS: number = INSPECTOR_REGISTRY.limits.maxObjectIds;
+export const INSPECTOR_MAX_TEXT_LENGTH: number = INSPECTOR_REGISTRY.limits.maxTextLength;
 export const OBJECTS_OPS = ["select", "focus", "rename", "setHidden", "setLocked", "setShapeLocked", "moveObjects", "addToGroup", "takeOutOfGroup", "openGroup", "finishGroup", "finishToLevel", "cancelGroup", "cancelGroupConfirmed", "isolation"] as const;
 export const VISUAL_GROUPS_OPS = ["create", "rename", "delete", "toggleGroup", "toggleObject", "removeObject", "select", "assign", "pickResult", "move", "focusGroup", "renameObject", "lockGroup", "toggleObjectLock"] as const;
 /**
@@ -72,6 +85,7 @@ export interface NativeMenuItem {
 }
 /** Commands a host menu can send to a document page (`ui.command`). */
 import { VIEW_COMMANDS } from "@/lib/viewCommands";
+import INSPECTOR_REGISTRY from "@/lib/host/inspector-protocol.v1.json";
 import { isValueCommand, validateCommandValue, type CommandValue } from "@/lib/commandValues";
 
 export const UI_COMMANDS = ["repair.openMeshes", "meshRepair.confirmed", "mode.geometry", "mode.sketch", "focusMode.toggle", "ribbonPin.toggle", "search", "guide", "whatsNew", "shortcuts", "interactiveHelp", "inspector.toggle", "edit.undo", "edit.redo", "edit.history", "edit.cut", "edit.copy", "edit.paste", "edit.duplicate", "edit.delete", "edit.deselectAll", "view.objectList", "view.hideSelected", "view.unhideAll", "view.hideOthers", "view.visualGroupsOnly", "view.notes", "view.overhangs", "file.import", "file.export", "file.attachments", "presentation.enter", "presentation.exit", "presentation.standby", "settings.saveStartView", "settings.resetStartView", "settings.makeFitTest", ...VIEW_COMMANDS] as const;
@@ -370,7 +384,60 @@ export interface SaveFailedRequest {
   protocol: number;
   payload: { documentId: string; saveId: string; code: SaveFailureCode; message: string };
 }
+/** `inspector.v1`: the object-addressed rows the Inspector shows for the current selection (`ctxId` names this publication, `rev` its structure). */
+export interface InspectorContextRequest {
+  id: string;
+  session: string;
+  type: "inspector.context";
+  protocol: number;
+  payload: { documentId: string; ctxId: number; rev: number; kind: "none" | "single" | "multi"; objectIds: string[]; rows: unknown[] };
+}
+/** `inspector.v1`: changed values of rows of the context `ctxId`/`rev` (display only: never a reason to refuse or reorder a write). */
+export interface InspectorValuesRequest {
+  id: string;
+  session: string;
+  type: "inspector.values";
+  protocol: number;
+  payload: { documentId: string; ctxId: number; rev: number; rows: unknown[] };
+}
+/** `inspector.v1`: the answer to one `inspector.invoke`; `row` is the row as it is NOW, authoritative. */
+export interface InspectorAckRequest {
+  id: string;
+  session: string;
+  type: "inspector.ack";
+  protocol: number;
+  payload: { documentId: string; opId: string; seq: number; objectId: string; rowId: string; status: string; message?: string; row?: Record<string, unknown> };
+}
+/** `inspector.v1`: every edit sent before the `inspector.flush` with this token has been applied. */
+export interface InspectorFlushedRequest {
+  id: string;
+  session: string;
+  type: "inspector.flushed";
+  protocol: number;
+  payload: { documentId: string; token: string };
+}
+/** One `inspector.invoke` as the page accepts it (validated against `inspector-protocol.v1.json`). */
+export interface InspectorInvokePayload {
+  documentId: string;
+  opId: string;
+  seq: number;
+  objectIds: string[];
+  rowId: string;
+  op: "setValue" | "step" | "choose" | "toggle" | "reset" | "action" | "gesture";
+  text?: string;
+  value?: number | boolean | string;
+  dir?: 1 | -1;
+  modifiers?: { shift?: boolean; ctrl?: boolean; alt?: boolean };
+  openedWith?: string | null;
+  baseline?: number;
+  gesture?: { id: string; phase: "begin" | "change" | "end" | "cancel" };
+}
+
 export type HostRequest =
+  | InspectorContextRequest
+  | InspectorValuesRequest
+  | InspectorAckRequest
+  | InspectorFlushedRequest
   | RibbonStateRequest
   | ObjectsTreeRequest
   | ObjectsPatchRequest
@@ -458,6 +525,12 @@ export type HostEvent =
   | { session: string; protocol: number; id: string; type: "objects.invoke"; payload: { documentId: string; op: string; args: Record<string, unknown> } }
   /** `objects.v1`: the Objects tab is visible (the page publishes `objects.tree`, `objects.patch`, `objects.selection`) or not. Turning it on makes the page send the whole hierarchy again. */
   | { session: string; protocol: number; id: string; type: "objects.watch"; payload: { documentId: string; watching: boolean } }
+  /** `inspector.v1`: the host is showing the Inspector (the page publishes `inspector.context`/`inspector.values`) or not. Turning it on makes the page publish the whole context again. */
+  | { session: string; protocol: number; id: string; type: "inspector.watch"; payload: { documentId: string; watching: boolean } }
+  /** `inspector.v1`: one edit of one row of one object; the page answers with `inspector.ack`. */
+  | { session: string; protocol: number; id: string; type: "inspector.invoke"; payload: InspectorInvokePayload }
+  /** `inspector.v1`: a barrier; the page answers with `inspector.flushed` once every earlier edit has been applied. */
+  | { session: string; protocol: number; id: string; type: "inspector.flush"; payload: { documentId: string; token: string } }
   /** `visualGroups.v1`: the palette asks for this; the page checks it and uses its own functions. */
   | { session: string; protocol: number; id: string; type: "visualGroups.invoke"; payload: { documentId: string; op: string; args: Record<string, unknown> } }
   /** `visualGroups.v1`: the palette is open (the page publishes `visualGroups.state`) or closed. */
@@ -575,6 +648,16 @@ export function parseHostEvent(value: unknown): HostEvent | { invalid: string } 
   if (value.type === "ribbon.native") {
     return isText(documentId) && typeof value.payload.enabled === "boolean" ? { ...base, type: "ribbon.native", payload: { documentId, enabled: value.payload.enabled } } : { invalid: "ribbon.native needs documentId and enabled" };
   }
+  if (value.type === "inspector.watch") {
+    return isText(documentId) && typeof value.payload.watching === "boolean" ? { ...base, type: "inspector.watch", payload: { documentId, watching: value.payload.watching } } : { invalid: "inspector.watch needs documentId and watching" };
+  }
+  if (value.type === "inspector.flush") {
+    return isText(documentId) && isText(value.payload.token) ? { ...base, type: "inspector.flush", payload: { documentId, token: value.payload.token } } : { invalid: "inspector.flush needs documentId and token" };
+  }
+  if (value.type === "inspector.invoke") {
+    const invoke = parseInspectorInvoke(value.payload);
+    return "invalid" in invoke ? invoke : { ...base, type: "inspector.invoke", payload: invoke };
+  }
   if (value.type === "objects.invoke") {
     return isText(documentId) && typeof value.payload.op === "string" && (OBJECTS_OPS as readonly string[]).includes(value.payload.op) && isRecord(value.payload.args)
       ? { ...base, type: "objects.invoke", payload: { documentId, op: value.payload.op, args: value.payload.args } }
@@ -620,4 +703,48 @@ export function parseHostEvent(value: unknown): HostEvent | { invalid: string } 
     return isText(documentId) ? { ...base, type: "document.externalChange", payload: { documentId } } : { invalid: "document.externalChange needs documentId" };
   }
   return { invalid: `unknown event type "${String(value.type)}"` };
+}
+
+const isFiniteNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+
+/** Checks one `inspector.invoke` payload against the registry: a known op, ids, a row id, a sequence number, and only the optional fields the op takes, typed. */
+export function parseInspectorInvoke(payload: Record<string, unknown>): InspectorInvokePayload | { invalid: string } {
+  const documentId = payload.documentId;
+  if (!isText(documentId) || !isText(payload.opId) || !isFiniteNumber(payload.seq) || !Number.isInteger(payload.seq) || payload.seq < 0) return { invalid: "inspector.invoke needs documentId, opId and a sequence number" };
+  if (!Array.isArray(payload.objectIds) || payload.objectIds.length < 1 || payload.objectIds.length > INSPECTOR_MAX_OBJECT_IDS || !payload.objectIds.every(isText)) return { invalid: "inspector.invoke needs 1-" + INSPECTOR_MAX_OBJECT_IDS + " object ids" };
+  if (!isText(payload.rowId)) return { invalid: "inspector.invoke needs a row id" };
+  if (typeof payload.op !== "string" || !INSPECTOR_OPS.includes(payload.op)) return { invalid: "inspector.invoke needs a known op" };
+  const out: InspectorInvokePayload = { documentId, opId: payload.opId, seq: payload.seq, objectIds: payload.objectIds as string[], rowId: payload.rowId, op: payload.op as InspectorInvokePayload["op"] };
+  if (payload.text !== undefined) {
+    if (typeof payload.text !== "string" || payload.text.length > INSPECTOR_MAX_TEXT_LENGTH) return { invalid: "inspector.invoke text must be a string of at most " + INSPECTOR_MAX_TEXT_LENGTH };
+    out.text = payload.text;
+  }
+  if (payload.value !== undefined) {
+    if (!(isFiniteNumber(payload.value) || typeof payload.value === "boolean" || typeof payload.value === "string")) return { invalid: "inspector.invoke value must be a finite number, a boolean or a string" };
+    out.value = payload.value;
+  }
+  if (payload.dir !== undefined) {
+    if (payload.dir !== 1 && payload.dir !== -1) return { invalid: "inspector.invoke dir must be 1 or -1" };
+    out.dir = payload.dir;
+  }
+  if (payload.modifiers !== undefined) {
+    if (!isRecord(payload.modifiers)) return { invalid: "inspector.invoke modifiers must be an object" };
+    const m = payload.modifiers;
+    out.modifiers = { shift: m.shift === true, ctrl: m.ctrl === true, alt: m.alt === true };
+  }
+  if (payload.openedWith !== undefined && payload.openedWith !== null) {
+    if (typeof payload.openedWith !== "string") return { invalid: "inspector.invoke openedWith must be a string" };
+    out.openedWith = payload.openedWith;
+  }
+  if (payload.baseline !== undefined) {
+    if (!isFiniteNumber(payload.baseline)) return { invalid: "inspector.invoke baseline must be a finite number" };
+    out.baseline = payload.baseline;
+  }
+  if (payload.gesture !== undefined) {
+    const g = payload.gesture;
+    if (!isRecord(g) || !isText(g.id) || typeof g.phase !== "string" || !INSPECTOR_GESTURE_PHASES.includes(g.phase)) return { invalid: "inspector.invoke gesture needs an id and a phase" };
+    out.gesture = { id: g.id, phase: g.phase as "begin" | "change" | "end" | "cancel" };
+  }
+  if (out.op === "gesture" && !out.gesture) return { invalid: "inspector.invoke op gesture needs a gesture" };
+  return out;
 }
