@@ -11,6 +11,7 @@ import { rememberedPatternColor } from "@/lib/surfaceTextureShape";
 import { isTouchHandleMode } from "@/lib/touchHandleMode";
 import { normalizeToolbarSize } from "@/lib/toolbarSize";
 import { normalizeViewCubePosition } from "@/lib/viewCubePosition";
+import { readKeptColors, readRecentColors } from "@/lib/recentColors";
 
 /**
  * Build 0080: the EFFECTIVE value of every supported application preference (what the editor would use right now, defaults included), for the native
@@ -87,6 +88,9 @@ export function preferencesSnapshot(): Record<string, unknown> {
     "layerling.editor.sectionCutFace": normalizeSectionCutFace(raw("layerling.editor.sectionCutFace")),
     // The remembered pattern colour; null: none remembered (the pattern contrasts with the body).
     "layerling.editor.surfacePatternColor": rememberedPatternColor(),
+    // Build 0145: the application-level color lists, in their own order (the host owns them in the native app; this reads the page's cache of them).
+    "layerling.recentColors": readRecentColors(),
+    "layerling.keptColors": readKeptColors(),
     "layerling.editor.historyViewSpeed": ["slow", "normal", "fast"].includes(raw("layerling.editor.historyViewSpeed") ?? "") ? raw("layerling.editor.historyViewSpeed") : "normal",
   };
   return result;

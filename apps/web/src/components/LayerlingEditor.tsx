@@ -20309,9 +20309,15 @@ export function LayerlingEditor({
   useEffect(() => subscribeInspectorTab(() => nativeInspectorRef.current?.notify()), []);
   useEffect(() => {
     const again = () => nativeInspectorRef.current?.notify();
+    // The lists change here (same-page events) or elsewhere: another window, an import, the host (`storage` events).
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === "layerling.recentColors" || event.key === "layerling.keptColors") again();
+    };
     for (const name of ["layerling-recent-colors", "layerling-kept-colors"]) window.addEventListener(name, again);
+    window.addEventListener("storage", onStorage);
     return () => {
       for (const name of ["layerling-recent-colors", "layerling-kept-colors"]) window.removeEventListener(name, again);
+      window.removeEventListener("storage", onStorage);
     };
   }, []);
   useEffect(() => {
