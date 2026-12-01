@@ -25,4 +25,13 @@ describe("preferencesSnapshot (Build 0080)", () => {
     expect(snapshot["layerling.printInfill"]).toBe(35);
     expect(window.localStorage.length).toBe(3);
   });
+
+  it("carries the recent and kept color lists, in their own order (Build 0145)", () => {
+    expect(preferencesSnapshot()["layerling.recentColors"]).toEqual([]);
+    window.localStorage.setItem("layerling.recentColors", JSON.stringify(["#BBBBBB", "#aaaaaa", "nope"]));
+    window.localStorage.setItem("layerling.keptColors", JSON.stringify(["#111111", "#222222"]));
+    const snapshot = preferencesSnapshot();
+    expect(snapshot["layerling.recentColors"]).toEqual(["#bbbbbb", "#aaaaaa"]);
+    expect(snapshot["layerling.keptColors"]).toEqual(["#111111", "#222222"]);
+  });
 });
