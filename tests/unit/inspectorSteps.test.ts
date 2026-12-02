@@ -71,6 +71,22 @@ describe("steps sent before the previous one was answered", () => {
     expect(height()).toBe(51);
   });
 
+  it("the next queued edit waits for the editor to have rendered the one before; the answer does not wait", async () => {
+    const editor = new FakeEditor([make("box", "A")], ["A"]);
+    const releases: Array<() => void> = [];
+    const engine = new InspectorEngine(Object.assign(editor, { canOpenGroup: () => false, canSeparateParts: () => false, snapStepMm: () => 1, afterRender: () => new Promise<void>((r) => releases.push(r)) }) as never);
+    const send = (seq: number) => engine.invoke({ opId: `o${seq}`, seq, objectIds: ["A"], rowId: "height", op: "step", dir: 1, baseline: 20, ...(seq > 1 ? { follows: seq - 1 } : { text: "20.00" }) } as InvokeRequest);
+    const first = send(1), second = send(2);
+    expect((await first).status).toBe("applied");                       // answered although not rendered yet
+    let answered = false; void second.then(() => { answered = true; });
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(answered).toBe(false);
+    expect(editor.shapes[0].height).toBe(21);
+    releases[0]();
+    expect((await second).status).toBe("applied");
+    expect(editor.shapes[0].height).toBe(22);
+  });
+
   it("downward steps to the lower limit stay accepted", async () => {
     const { height, step } = rig();
     const acks = [] as string[];

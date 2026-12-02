@@ -4251,8 +4251,14 @@ export function LayerlingEditor({
     return () => window.removeEventListener("storage", onStorage);
   }, []);
 
+  /** The Inspector bridge's edits wait for the render of the one before (see `afterRender` there): who is waiting for which shapes. */
+  const renderWaitersRef = useRef<Array<{ target: unknown; done: () => void }>>([]);
   useEffect(() => {
     shapesRef.current = shapes;
+    const waiting = renderWaitersRef.current;
+    if (waiting.length === 0) return;
+    renderWaitersRef.current = waiting.filter((entry) => entry.target !== shapes);
+    for (const entry of waiting) if (entry.target === shapes) entry.done();
   }, [shapes]);
 
   useEffect(() => {
@@ -20120,6 +20126,12 @@ export function LayerlingEditor({
       getUpdateContext: readInspectorUpdateContext,
       getPrinterPlay,
       updateShape: (id, patch) => applyShapeUpdateRef.current(id, patch),
+      // The timer is the way out when no render of exactly these shapes comes (something else replaced them first).
+      afterRender: () => new Promise<void>((resolve) => {
+        const entry = { target: shapesRef.current as unknown, done: () => { window.clearTimeout(timer); resolve(); } };
+        const timer = window.setTimeout(() => { renderWaitersRef.current = renderWaitersRef.current.filter((other) => other !== entry); resolve(); }, 250);
+        renderWaitersRef.current.push(entry);
+      }),
       holdInteraction: (active) => updateProjectInteractionActiveRef.current(active),
       cancelInteraction: () => cancelInteractionRef.current(),
       snapStepMm: () => snapGridStep(snapGridRef.current),

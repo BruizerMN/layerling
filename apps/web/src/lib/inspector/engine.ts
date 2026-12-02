@@ -64,6 +64,8 @@ export interface InspectorEnv {
   clearTimeout(handle: unknown): void;
   /** The gesture watchdog: a hold with no traffic for this long is ended by the page. */
   gestureWatchdogMs?: number;
+  /** Resolves once the editor has rendered the edit just applied. Until then its copy of the shapes can briefly show an OLDER state again, so the next queued edit waits (Build 0149). */
+  afterRender?(): Promise<void>;
 }
 
 /** A row in an object's descriptor, without closures: what the host draws. */
@@ -182,7 +184,8 @@ export class InspectorEngine {
   /** Process one edit after every edit before it. Resolves with its acknowledgement. */
   invoke(request: InvokeRequest): Promise<InvokeAck> {
     const run = this.queue.then(() => this.apply(request));
-    this.queue = run.catch(() => undefined);
+    // the answer goes out at once; only the NEXT queued edit (and a flush) waits for the render
+    this.queue = run.then((ack) => (ack.status === "applied" ? this.env.afterRender?.() : undefined)).catch(() => undefined);
     return run;
   }
 
