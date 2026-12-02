@@ -3,6 +3,7 @@ import { t } from "@/lib/i18n";
 import { isNonSolidShape, normalizeGroupResize } from "@/lib/workplaneShapes";
 import { canToggleGroupColors, groupShowsPartColors } from "@/lib/groupColors";
 import { groupCanKeepParts, offersGroupResize } from "@/lib/groupScale";
+import { cylinderToEllipsePatch } from "@/lib/cylinderToEllipse";
 import type { ShapeInspectorUpdate, ShapePropertyConfig } from "@/components/workplane/ShapeInspector";
 import type { WorkplaneShape } from "@/types/layerling";
 
@@ -87,6 +88,8 @@ export function generalRows(shape: WorkplaneShape, onUpdate: ShapeInspectorUpdat
     general({ type: "toggle", id: "transparent", label: `${t("inspector.transparent")} (T)`, value: Boolean(shape.transparent) && !shape.hole, disabled: facts.locked || Boolean(shape.hole), onChange: (v: boolean) => onUpdate(generalPatch.transparent(v)) } as ShapePropertyConfig);
     if (canToggleGroupColors(shape)) general({ type: "toggle", id: "multicolor", label: `${t("inspector.multicolor")} (Shift+M)`, value: groupShowsPartColors(shape), disabled: facts.frozen, onChange: (v: boolean) => onUpdate(generalPatch.multicolor(v)) } as ShapePropertyConfig);
   }
+  // A cylinder offered as an ellipse (the React Inspector's "Make it an ellipse" button).
+  if (cylinderToEllipsePatch(shape)) general({ type: "action", id: "makeEllipse", label: t("inspector.makeEllipse"), hint: t("inspector.makeEllipseHint"), disabled: facts.frozen, onInvoke: () => { const patch = cylinderToEllipsePatch(shape); if (patch) onUpdate(patch); } });
   group({ type: "action", id: "openGroup", label: `${t(shape.groupOperation === "bundle" ? "group.editBundle" : "group.edit")} (E)`, disabled: facts.frozen || !options.canOpenGroup || !options.onOpenGroup, onInvoke: () => options.onOpenGroup?.() });
   if (offersGroupResize(shape)) {
     group({ type: "select", id: "groupResize", label: t("inspector.groupResize"), value: shape.groupResize ?? "stretch", disabled: facts.frozen,

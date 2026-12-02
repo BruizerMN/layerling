@@ -151,6 +151,8 @@ interface EngineRow {
   numeric?: NumericRow;
   enabled: boolean;
   defaultValue?: number | boolean | string;
+  /** At the edges the position fields take plain numbers: a formula is written for the middle (as in the React Inspector). */
+  noFormula?: boolean;
 }
 
 export class InspectorEngine {
@@ -229,6 +231,7 @@ export class InspectorEngine {
     const frozen = locked || holdsShapeLock(shape);
     const defaults = propertyDefaultsForShape(shape, workspace, this.env.getPrinterPlay?.() ?? null)?.main;
     const out: EngineRow[] = [];
+    let edgeMode = false;
     let slopeDefaults: ReadonlyMap<string, number | string | boolean> | undefined;
     let narrowDefaults: ReadonlyMap<string, number | string | boolean> | undefined;
     const push = (config: ShapePropertyConfig | ActionRowConfig, section: RowSection, disabled: boolean) => {
@@ -241,6 +244,7 @@ export class InspectorEngine {
       }
       const fallback = section === "properties" ? defaults?.get(config.id) : section === "slope" ? slopeDefaults?.get(config.id) : section === "narrow" ? narrowDefaults?.get(config.id) : undefined;
       if (fallback !== undefined) row.defaultValue = fallback;
+      if (section === "position" && edgeMode) row.noFormula = true;
       out.push(row);
     };
     // General: the name is a text row; it renames as the Inspector's Name field does.
@@ -275,6 +279,7 @@ export class InspectorEngine {
         options: [{ value: "centre", label: t("inspector.positionCentre") }, { value: "edge", label: t("inspector.positionEdge") }],
         onChange: (value: string) => { this.env.setPositionAtEdge?.(value === "edge"); box.outcome = { status: "applied" }; } } as ShapePropertyConfig, "position", false);
     }
+    edgeMode = placement.edgeMode;
     for (const config of placement.position) push(config, "position", locked);
     for (const config of placement.rotation) push(config, "rotation", locked);
     for (const config of placement.pivot) push(config, "pivot", locked);
@@ -345,7 +350,7 @@ export class InspectorEngine {
     if (request.op === "action") {
       if (row.type !== "action") return this.ack(request, objectId, "unsupported", { message: "not an action row" });
       (row.config as ActionRowConfig).onInvoke();
-      return this.ack(request, objectId, "applied", { row: this.state(shape, request.rowId) });
+      return sink.outcome ? finish() : this.ack(request, objectId, "applied", { row: this.state(shape, request.rowId) });
     }
     if (row.type === "action") return this.ack(request, objectId, "unsupported", { message: "an action row takes the action op" });
     switch (request.op) {
@@ -379,7 +384,7 @@ export class InspectorEngine {
       if (request.text !== undefined) {
         const entry = interpretNumericEntry(row.id, numeric, request.text, request.openedWith ?? null);
         if (entry.kind === "unchanged") return this.ack(request, objectId, "unchanged", { row: this.state(shape, request.rowId) });
-        sink.formula = { id: row.id, text: entry.formula };
+        if (!row.noFormula) sink.formula = { id: row.id, text: entry.formula };
         range.onChange(entry.modelValue);
         sink.formula = null;
         return finish();
