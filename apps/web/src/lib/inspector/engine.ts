@@ -2,6 +2,8 @@ import { getShapeProperties, propertyDefaultsForShape, type RangePropertyConfig,
 import { withFieldFormula } from "@/lib/fieldFormulas";
 import { interpretNumericEntry, numericRow, stepNumericEntry, type NumericRow, type StepModifiers } from "@/lib/inspector/numeric";
 import { placementRows } from "@/lib/inspector/placementRows";
+import { deformationRows } from "@/lib/inspector/deformationRows";
+import { generalRows, type ActionRowConfig } from "@/lib/inspector/generalRows";
 import { inspectorPatchFor, type InspectorUpdateContext } from "@/lib/inspector/updatePatch";
 import { displayShapeName, renamedShapeName } from "@/lib/shapeCatalog";
 import { holdsShapeLock } from "@/lib/shapeLock";
@@ -19,8 +21,8 @@ import type { WorkplaneShape, WorkplaneWorkspaceSettings } from "@/types/layerli
  * arrived, so two quick edits can never be computed from the same base.
  */
 
-export type RowSection = "general" | "properties" | "position" | "rotation" | "pivot";
-export type RowType = "number" | "toggle" | "select" | "text" | "color";
+export type RowSection = "general" | "group" | "properties" | "position" | "rotation" | "pivot" | "taper" | "twist" | "slope" | "narrow";
+export type RowType = "number" | "toggle" | "select" | "text" | "color" | "action";
 
 /** The editor's side of an update: it applies the patch to the CURRENT state (not a render snapshot) and keeps the selection as it is. */
 export interface UpdateOutcome {
@@ -45,6 +47,13 @@ export interface InspectorEnv {
   cancelInteraction(): void;
   /** The snap grid in millimetres (0 when off), for Shift-stepping a length. */
   snapStepMm(): number;
+  /** Build 0147: what the group actions need from the editor (all optional: without them the rows are disabled). `canOpenGroup`/`canSeparateParts` say whether the action is available for this object now. */
+  canOpenGroup?(id: string): boolean;
+  openGroup?(id: string): void;
+  canSeparateParts?(id: string): boolean;
+  separateParts?(id: string): void;
+  /** A color the person applied: remember it in the recent colors (the editor's own function). */
+  rememberColor?(hex: string): void;
   /** Timers, injectable for tests. */
   setTimeout(fn: () => void, ms: number): unknown;
   clearTimeout(handle: unknown): void;
@@ -74,6 +83,9 @@ export interface RowDescriptor {
   options?: Array<{ value: string; label: string; group?: string }>;
   // text
   maxLength?: number;
+  /** Rows that are the axes of one measure (position, size, rotation, pivot) say so, so the host can lay them out in one line. */
+  cluster?: string;
+  clusterIndex?: number;
   // number | select | toggle with a default of its own
   defaultValue?: number | boolean | string;
   resettable?: boolean;
@@ -118,12 +130,19 @@ export interface InvokeAck {
 }
 
 const GESTURE_WATCHDOG_MS = 8000;
+/** Rows that are axes of one measure (Build 0147). Size is the Properties section's length, width and height. */
+const CLUSTERS: Record<string, [string, number]> = {
+  positionX: ["position", 0], positionY: ["position", 1], positionZ: ["position", 2],
+  rotateX: ["rotation", 0], rotateY: ["rotation", 1], rotateZ: ["rotation", 2],
+  pivotX: ["pivot", 0], pivotY: ["pivot", 1], pivotZ: ["pivot", 2],
+  length: ["size", 0], width: ["size", 1], height: ["size", 2],
+};
 
 interface EngineRow {
   id: string;
   type: RowType;
   section: RowSection;
-  config: ShapePropertyConfig;
+  config: ShapePropertyConfig | ActionRowConfig;
   numeric?: NumericRow;
   enabled: boolean;
   defaultValue?: number | boolean | string;
@@ -205,15 +224,17 @@ export class InspectorEngine {
     const frozen = locked || holdsShapeLock(shape);
     const defaults = propertyDefaultsForShape(shape, workspace, this.env.getPrinterPlay?.() ?? null)?.main;
     const out: EngineRow[] = [];
-    const push = (config: ShapePropertyConfig, section: RowSection, disabled: boolean) => {
-      const type: RowType = config.type === "toggle" ? "toggle" : config.type === "select" ? "select" : config.type === "text" ? "text" : config.type === "color" ? "color" : "number";
+    let slopeDefaults: ReadonlyMap<string, number | string | boolean> | undefined;
+    let narrowDefaults: ReadonlyMap<string, number | string | boolean> | undefined;
+    const push = (config: ShapePropertyConfig | ActionRowConfig, section: RowSection, disabled: boolean) => {
+      const type: RowType = (config as { type?: string }).type === "action" ? "action" : config.type === "toggle" ? "toggle" : config.type === "select" ? "select" : config.type === "text" ? "text" : config.type === "color" ? "color" : "number";
       const own = (config as { disabled?: boolean }).disabled === true;
       const row: EngineRow = { id: config.id, type, section, config, enabled: !(disabled || own) };
       if (type === "number") {
         const range = config as RangePropertyConfig;
         row.numeric = numericRow({ id: range.id, value: range.value, min: range.min, max: range.max, step: range.step, gap: range.gap, workspace, formula: shape.formulas?.[range.id], isLength: propertyUsesLengthUnit(range.id) });
       }
-      const fallback = section === "properties" ? defaults?.get(config.id) : undefined;
+      const fallback = section === "properties" ? defaults?.get(config.id) : section === "slope" ? slopeDefaults?.get(config.id) : section === "narrow" ? narrowDefaults?.get(config.id) : undefined;
       if (fallback !== undefined) row.defaultValue = fallback;
       out.push(row);
     };
@@ -222,7 +243,20 @@ export class InspectorEngine {
       const name = renamedShapeName(shape, text);
       if (name !== undefined) onUpdate({ name });
     } } as TextPropertyConfig, "general", frozen);
+    // General (Solid/Hole, color, switches) and Group (Edit Group, resize, Separate Parts): lib/inspector/generalRows.ts, the same patches the React Inspector makes.
+    const id = shape.id;
+    for (const { section, config } of generalRows(shape, onUpdate, {
+      canOpenGroup: this.env.canOpenGroup?.(id) ?? false, canSeparateParts: this.env.canSeparateParts?.(id) ?? false,
+      onOpenGroup: () => this.env.openGroup?.(id), onSeparateParts: () => this.env.separateParts?.(id),
+    })) push(config, section, false);
     for (const config of getShapeProperties(shape, onUpdate, workspace)) push(config, "properties", frozen);
+    // Taper, Twist & Lean, Slope Along, Narrow Along: lib/inspector/deformationRows.ts (moved out of the React Inspector unchanged).
+    const deform = deformationRows(shape, workspace, onUpdate);
+    slopeDefaults = deform.slopeDefaults; narrowDefaults = deform.narrowDefaults;
+    for (const config of deform.taperProperties) push(config, "taper", frozen);
+    for (const config of deform.twistProperties) push(config, "twist", frozen);
+    for (const config of deform.slopeProperties) push(config, "slope", frozen);
+    for (const config of deform.narrowProperties) push(config, "narrow", frozen);
     const placement = placementRows(shape, workspace, onUpdate, { positionAtEdge: this.env.getPositionAtEdge(), positionOpen: true });
     for (const config of placement.position) push(config, "position", locked);
     for (const config of placement.rotation) push(config, "rotation", locked);
@@ -234,7 +268,8 @@ export class InspectorEngine {
 
   private descriptor(shape: WorkplaneShape, row: EngineRow): RowDescriptor {
     const config = row.config;
-    const base = { id: row.id, type: row.type, section: row.section, label: config.label, enabled: row.enabled, hint: (config as { hint?: string }).hint };
+    const cl = CLUSTERS[row.id];
+    const base = { id: row.id, type: row.type, section: row.section, label: config.label, enabled: row.enabled, hint: (config as { hint?: string }).hint, ...(cl && row.type === "number" ? { cluster: cl[0], clusterIndex: cl[1] } : {}) };
     if (row.type === "number") {
       const range = config as RangePropertyConfig;
       const numeric = row.numeric as NumericRow;
@@ -255,6 +290,7 @@ export class InspectorEngine {
       const text = config as TextPropertyConfig;
       return { ...base, value: text.value, maxLength: text.maxLength };
     }
+    if (row.type === "action") return { ...base, value: false };
     const color = config as { value: string };
     return { ...base, value: color.value };
   }
@@ -274,7 +310,6 @@ export class InspectorEngine {
     const objectId = request.objectIds[0] ?? "";
     if (this.disposed) return this.ack(request, objectId, "refused", { message: "disposed" });
     if (request.op === "gesture") return this.applyGesture(request, objectId);
-    if (request.op === "action") return this.ack(request, objectId, "unsupported", { message: "actions are not part of inspector.v1 yet" });
     const shape = this.shape(objectId);
     if (!shape) return this.ack(request, objectId, "gone");
     const sink: { outcome: UpdateOutcome | null; formula: { id: string; text: string | null } | null } = { outcome: null, formula: null };
@@ -290,6 +325,12 @@ export class InspectorEngine {
       if (outcome.status === "refused") return this.ack(request, objectId, "refused", { message: outcome.message, row: rowState });
       return this.ack(request, objectId, outcome.status === "unchanged" ? "unchanged" : "applied", { row: rowState });
     };
+    if (request.op === "action") {
+      if (row.type !== "action") return this.ack(request, objectId, "unsupported", { message: "not an action row" });
+      (row.config as ActionRowConfig).onInvoke();
+      return this.ack(request, objectId, "applied", { row: this.state(shape, request.rowId) });
+    }
+    if (row.type === "action") return this.ack(request, objectId, "unsupported", { message: "an action row takes the action op" });
     switch (request.op) {
       case "setValue":
       case "step":
@@ -353,7 +394,12 @@ export class InspectorEngine {
       (config as TextPropertyConfig).onChange(text);
       return finish();
     }
-    (config as { onChange: (v: string) => void }).onChange(text);
+    // color: the page validates (six hexadecimal digits) and keeps the lower-case form the model uses; Swift never parses it.
+    const hex = /^#?([0-9a-f]{6})$/i.exec(text.trim());
+    if (!hex) return this.ack(request, objectId, "refused", { message: "Not a color: use six hexadecimal digits", row: this.state(shape, request.rowId) });
+    const color = `#${hex[1].toLowerCase()}`;
+    (config as { onChange: (v: string) => void }).onChange(color);
+    if (sink.outcome && sink.outcome.status !== "refused") this.env.rememberColor?.(color);
     return finish();
   }
 

@@ -3,6 +3,7 @@ import type { HostEvent, InspectorActPayload, InspectorInvokePayload } from "@/l
 import { emptyModel, gearFitChanges, gearKeepChanges, multiModel, nestedModel, projectModel, selectionState, surfaceKindFor, type InspectorTab, type SurfaceKind } from "@/lib/inspector/surface";
 import { getDockRect, getToolBlocked, setSurfaceHandles, SURFACE_HANDLES, subscribeSurface, type DockRect, type SurfaceHandle } from "@/lib/inspector/surfaceStore";
 import { t } from "@/lib/i18n";
+import { objectNotices } from "@/lib/inspector/nativeCoverage";
 import { getSessionSectionOpen, setSessionSectionOpen, subscribeSessionSections } from "@/lib/inspectorCards";
 
 const SECTION_NAMES = ["project.general", "object.general", "object.info", "object.group"];
@@ -61,7 +62,7 @@ const COALESCE_MS = 16;
 
 /** The structure of a row, without what changes while editing: a different signature means a new context, not a values message. */
 export function rowStructure(row: RowDescriptor): string {
-  return JSON.stringify([row.id, row.type, row.section, row.label, row.hint ?? null, row.min ?? null, row.max ?? null, row.step ?? null, row.unit ?? null, row.options ?? null, row.maxLength ?? null, row.defaultValue ?? null]);
+  return JSON.stringify([row.id, row.type, row.section, row.label, row.cluster ?? null, row.clusterIndex ?? null, row.hint ?? null, row.min ?? null, row.max ?? null, row.step ?? null, row.unit ?? null, row.options ?? null, row.maxLength ?? null, row.defaultValue ?? null]);
 }
 
 /** The volatile part of a row: what a values message carries. */
@@ -197,15 +198,17 @@ export class NativeInspector {
   private publish(whole: boolean) {
     if (!this.watching) return;
     // The visible native Inspector (the host named the contexts it presents): the whole-panel context, and no rows. Without `handles` (the 0142 behavior) rows only.
-    if (this.handles) {
-      this.publishSurface();
-      return;
-    }
+    if (this.handles) this.publishSurface();
+    // Rows are published when the host has no handles (the 0142 behavior) or presents the object context (Stage 2, the development gate); otherwise one object stays with the page.
+    if (this.handles && !this.handles.has("object")) return;
     const ids = this.env.getSelectedIds();
     const kind: "none" | "single" | "multi" = ids.length === 0 ? "none" : ids.length === 1 ? "single" : "multi";
     // With `handles` (the visible native Inspector) one object's rows stay with the page's own Inspector until the native one takes the single-object context over.
-    const rows = kind === "single" && !this.handles ? this.engine.describe(ids[0]) ?? [] : [];
-    const structureKey = JSON.stringify([kind, ids, rows.map(rowStructure)]);
+    const blocked = Boolean(this.handles) && getToolBlocked();
+    const rows = kind === "single" && !blocked ? this.engine.describe(ids[0]) ?? [] : [];
+    const shape = kind === "single" ? this.env.getShapes().find((s) => s.id === ids[0]) : undefined;
+    const notices = this.handles && shape && !blocked ? objectNotices(shape) : [];
+    const structureKey = JSON.stringify([kind, ids, rows.map(rowStructure), notices]);
     if (whole || structureKey !== this.structureKey) {
       const objectsChanged = JSON.stringify([kind, ids]) !== JSON.stringify([this.publishedKind, this.lastIds]);
       this.ctxId += objectsChanged || whole ? 1 : 0;
@@ -214,7 +217,7 @@ export class NativeInspector {
       this.publishedKind = kind;
       this.lastIds = [...ids];
       this.volatile = new Map(rows.map((row) => [row.id, rowVolatile(row)]));
-      this.send("inspector.context", { ctxId: this.ctxId, rev: this.rev, kind, objectIds: [...ids], rows });
+      this.send("inspector.context", { ctxId: this.ctxId, rev: this.rev, kind, objectIds: [...ids], rows, ...(notices.length ? { notices } : {}) });
       return;
     }
     const changed = rows.filter((row) => this.volatile.get(row.id) !== rowVolatile(row));
@@ -239,7 +242,9 @@ export class NativeInspector {
   private currentKind(): SurfaceKind {
     const surface = this.surface;
     const count = this.env.getSelectedIds().length;
-    return surfaceKindFor({ tab: this.tab(), selectedCount: count, blocked: getToolBlocked(), nested: Boolean(surface?.getNested()) });
+    const kind = surfaceKindFor({ tab: this.tab(), selectedCount: count, blocked: getToolBlocked(), nested: Boolean(surface?.getNested()) });
+    // One object, and the host presents the object context (the development gate): the native Inspector shows it.
+    return kind === "fallback" && this.handles?.has("object") ? "object" : kind;
   }
 
   private selectedShapes(): WorkplaneShape[] {

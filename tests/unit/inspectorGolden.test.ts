@@ -9,6 +9,7 @@ import { ShapeInspector } from "@/components/workplane/ShapeInspector";
 import { libraryShapeAssets, makeShapeFromAsset, sceneShape, shapeAssetDefaultDimensions } from "@/lib/shapeCatalog";
 import { DEFAULT_WORKPLANE_WORKSPACE } from "@/lib/workplaneSettings";
 import { loadTextFonts } from "@/lib/textFonts";
+import { setSessionSectionOpen } from "@/lib/inspectorCards";
 import type { WorkplaneShape } from "@/types/layerling";
 
 /**
@@ -54,6 +55,8 @@ const noop = () => undefined;
 const clean = (v: unknown): unknown => JSON.parse(JSON.stringify(v, (_k, x) => (typeof x === "number" && !Number.isFinite(x) ? String(x) : x === undefined ? null : x)));
 
 async function mount(sc: Scenario, calls: unknown[]): Promise<{ host: HTMLElement; root: Root }> {
+  // The sections that start closed (Position, Rotation, Taper, Twist & Lean, Slope Along, Narrow Along) are opened, so their rows are in the DOM and in the golden.
+  for (const name of ["position", "rotation", "taper", "twist", "slope", "narrow"]) setSessionSectionOpen(name, true);
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);

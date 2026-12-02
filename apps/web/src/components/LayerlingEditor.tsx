@@ -20107,6 +20107,8 @@ export function LayerlingEditor({
   const nativeInspectorRef = useRef<NativeInspector | null>(null);
   // Stage 1b: what the Inspector's whole-panel contexts need (set every render, after the handlers it names exist).
   const surfaceEnvRef = useRef<SurfaceEnv | null>(null);
+  // Build 0147: what the object actions of the native Inspector (Edit Group, Separate Parts) need; set every render after the handlers exist.
+  const objectEnvRef = useRef<{ canOpenGroup(id: string): boolean; openGroup(id: string): void; canSeparateParts(id: string): boolean; separateParts(id: string): void } | null>(null);
   // The bridge lives as long as the page is a native document: keyed on THAT, not on the `nativeDocument` object (a new object each time the shell re-renders would stop it and lose what the host asked it to do).
   const hasNativeDocument = Boolean(nativeDocument);
   useEffect(() => {
@@ -20124,6 +20126,11 @@ export function LayerlingEditor({
       setTimeout: (fn, ms) => window.setTimeout(fn, ms),
       clearTimeout: (handle) => window.clearTimeout(handle as number),
       getSelectedIds: () => selectedIdsRef.current,
+      canOpenGroup: (id) => objectEnvRef.current?.canOpenGroup(id) ?? false,
+      openGroup: (id) => objectEnvRef.current?.openGroup(id),
+      canSeparateParts: (id) => objectEnvRef.current?.canSeparateParts(id) ?? false,
+      separateParts: (id) => objectEnvRef.current?.separateParts(id),
+      rememberColor: (hex) => rememberRecentColor(hex, SOLID_COLORS),
     }, {
       supports: () => Boolean(getHostBridge()?.supportsInspector()),
       documentId: () => nativeDocumentId(),
@@ -20305,6 +20312,20 @@ export function LayerlingEditor({
       toggleHidden,
     },
     colors: { palette: SOLID_COLORS, recent: readRecentColors, kept: readKeptColors, remember: (color) => rememberRecentColor(color, SOLID_COLORS), toggleKept: toggleKeptColor },
+  };
+  objectEnvRef.current = {
+    canOpenGroup: (id) => {
+      const shape = shapesRef.current.find((entry) => entry.id === id);
+      return Boolean(shape && canEditGroup(shape));
+    },
+    openGroup: (id) => {
+      openGroupForEditing(id);
+    },
+    // Separate Parts works on the selection (as its button does), so only for the one selected object.
+    canSeparateParts: (id) => selectedIdsRef.current.length === 1 && selectedIdsRef.current[0] === id && (canSeparateSelectedParts || selectedIsSingleBundle),
+    separateParts: (id) => {
+      if (selectedIdsRef.current.length === 1 && selectedIdsRef.current[0] === id) (selectedIsSingleBundle ? ungroupSelected : separateSelectedParts)();
+    },
   };
   useEffect(() => subscribeInspectorTab(() => nativeInspectorRef.current?.notify()), []);
   useEffect(() => {

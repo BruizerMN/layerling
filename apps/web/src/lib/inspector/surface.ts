@@ -16,7 +16,7 @@ import { hiddenObjectsLabel } from "@/lib/hiddenObjects";
 
 export type InspectorTab = "project" | "object";
 /** `fallback`: one object, whose rows the page's own Inspector still shows (until the native Inspector takes the single-object context over). */
-export type SurfaceKind = "project" | "empty" | "tool" | "nested" | "multi" | "fallback";
+export type SurfaceKind = "project" | "empty" | "tool" | "nested" | "multi" | "fallback" | "object";
 
 /** Which context the Object tab is in. The order is the page's: one object, several, a nested object, otherwise the empty panel (tool-active while something is selected). */
 export function surfaceKindFor(input: { tab: InspectorTab; selectedCount: number; blocked: boolean; nested: boolean }): SurfaceKind {

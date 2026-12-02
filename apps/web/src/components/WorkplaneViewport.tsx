@@ -10170,7 +10170,7 @@ export function WorkplaneViewport({
               (() => {
                 const dockKind = shapeInspectorNode ? "fallback" : selectionInspectorNode ? "multi" : nestedFocus ? "nested" : selectedShape || selectedIds.length > 1 ? "tool" : "empty";
                 // The native Inspector presents this context: one owner, so the page renders nothing for it (and builds none of its components).
-                if (dockKind !== "fallback" && surfaceHandles.has(dockKind)) return null;
+                if ((dockKind !== "fallback" && surfaceHandles.has(dockKind)) || (dockKind === "fallback" && surfaceHandles.has("object"))) return null;
                 return shapeInspectorNode ?? selectionInspectorNode ?? (nestedFocus ? <NestedFocusInspector card={nestedFocus.card} onRename={nestedFocus.onRename} onEditGroup={nestedFocus.onEditGroup} /> : <InspectorEmpty toolActive={Boolean(selectedShape) || selectedIds.length > 1} />);
               })(),
               inspectorDock.element,

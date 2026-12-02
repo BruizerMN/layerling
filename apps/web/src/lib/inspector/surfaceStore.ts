@@ -4,7 +4,7 @@ import { useSyncExternalStore } from "react";
  * Page-side state of the native Inspector's overlay (Native Inspector, Stage 1b): which of the Inspector's contexts the HOST presents (the page then renders nothing for them:
  * one owner per context, never both), whether a tool owns the view, and where the dock is. Browser edition: nothing sets any of it, so nothing changes there.
  */
-export const SURFACE_HANDLES = ["tabs", "project", "empty", "tool", "nested", "multi"] as const;
+export const SURFACE_HANDLES = ["tabs", "project", "empty", "tool", "nested", "multi", "object"] as const;
 export type SurfaceHandle = (typeof SURFACE_HANDLES)[number];
 
 export interface DockRect { x: number; y: number; width: number; height: number }
