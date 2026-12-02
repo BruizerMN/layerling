@@ -1,7 +1,7 @@
 import { getShapeProperties, propertyDefaultsForShape, type RangePropertyConfig, type SelectPropertyConfig, type ShapeInspectorUpdate, type ShapePropertyConfig, type TextPropertyConfig, type TogglePropertyConfig } from "@/components/workplane/ShapeInspector";
 import { withFieldFormula } from "@/lib/fieldFormulas";
 import { t } from "@/lib/i18n";
-import { interpretNumericEntry, numericRow, stepNumericEntry, type NumericRow, type StepModifiers } from "@/lib/inspector/numeric";
+import { interpretNumericEntry, numericRow, scrubNumericEntry, stepNumericEntry, type NumericRow, type StepModifiers } from "@/lib/inspector/numeric";
 import { placementRows } from "@/lib/inspector/placementRows";
 import { deformationRows } from "@/lib/inspector/deformationRows";
 import { generalRows, type ActionRowConfig } from "@/lib/inspector/generalRows";
@@ -120,6 +120,8 @@ export interface InvokeRequest {
   /** step: the model value the host saw; a different current value makes the step stale. */
   baseline?: number;
   gesture?: { id: string; phase: GesturePhase };
+  /** A drag of a field's name, as the host measured it (points sideways from where it began); the page turns it into a value. */
+  pixels?: number;
 }
 
 export type AckStatus = "applied" | "unchanged" | "refused" | "stale" | "gone" | "unsupported";
@@ -158,7 +160,7 @@ interface EngineRow {
 export class InspectorEngine {
   private readonly env: InspectorEnv;
   private queue: Promise<unknown> = Promise.resolve();
-  private gesture: { id: string; objectId: string; rowId: string; timer: unknown } | null = null;
+  private gesture: { id: string; objectId: string; rowId: string; timer: unknown; start: number | null } | null = null;
   private disposed = false;
 
   constructor(env: InspectorEnv) {
@@ -440,12 +442,19 @@ export class InspectorEngine {
       if (!shape) return this.ack(request, objectId, "gone");
       if (this.gesture) this.endGesture(true);
       this.env.holdInteraction(true);
-      this.gesture = { id: gesture.id, objectId, rowId: request.rowId, timer: this.armWatchdog() };
+      const begun = this.rows(shape, undefined).find((entry) => entry.id === request.rowId);
+      this.gesture = { id: gesture.id, objectId, rowId: request.rowId, timer: this.armWatchdog(), start: begun?.numeric?.controlValue ?? null };
       return this.ack(request, objectId, "applied", { row: this.state(shape, request.rowId) });
     }
     if (!this.gesture || this.gesture.id !== gesture.id) return this.ack(request, objectId, "refused", { message: "no such gesture" });
     this.rearm();
     if (gesture.phase === "change") {
+      if (typeof request.pixels === "number") {
+        const row = shape ? this.rows(shape, undefined).find((entry) => entry.id === request.rowId) : undefined;
+        if (!shape || !row?.numeric || this.gesture.start === null || !Number.isFinite(request.pixels)) return this.ack(request, objectId, "refused", { message: "not a draggable field" });
+        const next = scrubNumericEntry(row.numeric, this.gesture.start, request.pixels, { shift: false, ctrl: false, alt: false, ...request.modifiers }, this.env.snapStepMm(), this.env.getWorkspace());
+        return this.applyInner({ ...request, op: "setValue", value: next.modelValue, text: undefined, pixels: undefined }, objectId);
+      }
       const inner = this.applyInner({ ...request, op: request.text !== undefined || typeof request.value === "number" ? "setValue" : "step" }, objectId);
       return inner;
     }

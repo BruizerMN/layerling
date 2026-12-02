@@ -155,3 +155,17 @@ export function steppedFrom(row: NumericRow, turned: number, from: number): { mo
   const modelValue = row.clampModel(row.toModelValue(next));
   return { modelValue, shown: row.formatShown(row.freePosition || row.aboveSliderMax ? next : clampNumber(next, row.controlMin, row.controlMax)) };
 }
+
+/** Dragging a field's name: how far it must move before it counts as a drag (not a click), and how many pixels make one wheel notch (`RangeProperty`, shared with the native bridge). */
+export const SCRUB_START_PX = 3;
+export const SCRUB_PX_PER_STEP = 4;
+
+/**
+ * The value after dragging a field's name `pixels` sideways from `start` (display units, the field's value when the drag began): one wheel notch per few pixels, the notch sized by the field's range,
+ * Shift by the snap grid in a length field (ten notches with the grid off), Ctrl and Alt finer. Returns the model value to set and the figure to show.
+ */
+export function scrubNumericEntry(row: NumericRow, start: number, pixels: number, modifiers: StepModifiers, snapStepMm: number, workspace: WorkplaneWorkspaceSettings): { modelValue: number; shown: string } {
+  const base = wheelBaseStep(row.controlMin, row.controlMax, row.controlStep, row.unit === "in");
+  const shiftStep = row.isLength && snapStepMm > 0 ? millimetersToDisplay(snapStepMm, workspace) : undefined;
+  return steppedFrom(row, wheelNextValue(start, Math.trunc(pixels / SCRUB_PX_PER_STEP), base, modifiers, shiftStep), start);
+}

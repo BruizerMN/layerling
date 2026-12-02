@@ -386,7 +386,7 @@ import { maxSideDrop, narrowCrossWidth, narrowEndWidth, normalizeNarrowStart, no
 import type { BentTubeInnerProfile, BentTubeProfile, CustomSnapGrid, GearType, GridfinityCompartmentLabel, GridfinityType, GridSize, MeasurementAccuracy, ShapeCustomization, SketchProfile, SketchStroke, SketchStrokeAlign, SketchStrokeJoin, ThreadDrive, ThreadHead, ThreadProfile, ThreadRole, WorkplaneShape, WorkplaneWorkspaceSettings } from "@/types/layerling";
 import { selectWholeValue } from "@/lib/numberField";
 import { placementRows } from "@/lib/inspector/placementRows";
-import { interpretNumericEntry, numericRow, ROTATION_PROPERTY_IDS, stepNumericEntry, steppedFrom } from "@/lib/inspector/numeric";
+import { interpretNumericEntry, numericRow, ROTATION_PROPERTY_IDS, SCRUB_START_PX, scrubNumericEntry, stepNumericEntry, steppedFrom } from "@/lib/inspector/numeric";
 import { formulaMatchesValue, formulaToRemember, withFieldFormula, type FieldFormulas } from "@/lib/fieldFormulas";
 import { useKeptColors, useRecentColors } from "@/lib/recentColors";
 import { ColorKeepRows } from "@/components/workplane/ColorKeepRows";
@@ -8520,8 +8520,6 @@ function HexColorField({ color, placeholder, disabled, onCommit, onInteractionAc
 }
 
 /** How far the name of a value is dragged before it changes the value, and how many pixels make one step of the wheel. */
-const SCRUB_START_PX = 3;
-const SCRUB_PX_PER_STEP = 4;
 
 /**
  * The round holes of a group in its panel: one slider sets every hole's diameter, each keeping its middle and depth;
@@ -8800,10 +8798,7 @@ function RangeProperty({
               scrub.moved = true;
               holdInteraction(true);
             }
-            const base = wheelBaseStep(controlMin, controlMax, controlStep, unit === "in");
-            const shiftStep = isLength && snapStepMm > 0 ? millimetersToDisplay(snapStepMm, workspace) : undefined;
-            const notches = Math.trunc(dx / SCRUB_PX_PER_STEP);
-            setSteppedValue(wheelNextValue(scrub.start, notches, base, { shift: event.shiftKey, ctrl: event.ctrlKey, alt: event.altKey }, shiftStep), scrub.start);
+            onChange(scrubNumericEntry(numeric, scrub.start, dx, { shift: event.shiftKey, ctrl: event.ctrlKey, alt: event.altKey }, snapStepMm, workspace).modelValue);
           }}
           onPointerUp={endScrub}
           onPointerCancel={endScrub}

@@ -73,6 +73,7 @@ describe("engine parity with the golden React Inspector", () => {
         // Which engine row is this control?
         let row: RowDescriptor | undefined;
         let request: Partial<InvokeRequest> | null = null;
+        let scrub: { pixels: number; modifiers: { shift: boolean; alt: boolean } } | null = null;
         if (it.type === "name") { row = rows.find((r) => r.id === "name"); request = { op: "setValue", text: "Renamed", openedWith: String(sc.shape.name) }; }
         else if (it.type === "color") { row = rows.find((r) => r.id === "shapeColor"); request = { op: "setValue", text: "#123456" }; }
         else if (it.type === "button" && /^Solid/.test(label)) { row = rows.find((r) => r.id === "solidHole"); request = { op: "choose", value: "solid" }; }
@@ -92,6 +93,11 @@ describe("engine parity with the golden React Inspector", () => {
           if (row) {
             const typed = /^type (.*) (\+ leave|\+ Enter)$/.exec(it.input);
             if (typed) request = { op: "setValue", text: typed[1], openedWith: row.editText ?? null };
+            else if (/^(Shift\+|Alt\+)?scrub -?\d+$/.test(it.input)) {
+              const m = /^(Shift\+|Alt\+)?scrub (-?\d+)$/.exec(it.input)!;
+              scrub = { pixels: Number(m[2]), modifiers: { shift: m[1] === "Shift+", alt: m[1] === "Alt+" } };
+              request = { op: "gesture" };
+            }
             else if (/^(Shift\+|Alt\+)?Arrow(Up|Down)$/.test(it.input)) {
               const m = /^(Shift\+|Alt\+)?Arrow(Up|Down)$/.exec(it.input)!;
               request = { op: "step", dir: m[2] === "Up" ? 1 : -1, modifiers: { shift: m[1] === "Shift+", alt: m[1] === "Alt+" }, text: row.editText ?? "", baseline: Number(row.value) };
@@ -104,7 +110,13 @@ describe("engine parity with the golden React Inspector", () => {
         // What the React Inspector's changes become once the viewport's wrapper has made them real (the same function the engine uses).
         const expected = it.calls.filter((c: any) => c.patch).map((c: any) => clean(inspectorPatchFor(sc.shape, c.patch, c.options ?? undefined, { proportionLock: false, resizeAnchor: null })));
         const expectedActions = it.calls.filter((c: any) => c.action).map((c: any) => c.action);
-        if (request) {
+        if (scrub && Math.abs(scrub.pixels) >= 3) {
+          // as the host sends it: a drag below the threshold is a click and sends nothing
+          const base = { objectIds: [sc.shape.id], rowId: row.id, op: "gesture" as const };
+          await engine.invoke({ ...base, opId: "p1", seq: 1, gesture: { id: "g", phase: "begin" } });
+          await engine.invoke({ ...base, opId: "p2", seq: 2, gesture: { id: "g", phase: "change" }, pixels: scrub.pixels, modifiers: scrub.modifiers });
+          await engine.invoke({ ...base, opId: "p3", seq: 3, gesture: { id: "g", phase: "end" } });
+        } else if (request && !scrub) {
           await engine.invoke({ opId: "p", seq: 1, objectIds: [sc.shape.id], rowId: row.id, ...request } as InvokeRequest);
         }
         const got = editor.updates.map((u) => u.patch);

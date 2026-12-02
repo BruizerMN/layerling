@@ -26,6 +26,21 @@ export function corpus(): Scenario[] {
   const a = makeShape("box"), b = makeShape("cylinder");
   out.push({ id: "group:two", shape: makeShape("box", { groupedShapes: [a, b] } as any), canSeparateParts: true, group: true });
   out.push({ id: "group:keepParts", shape: makeShape("box", { groupedShapes: [a, b], groupResize: "keepParts" } as any), canSeparateParts: true, group: true });
+  // Conditional rows (Build 0149): one state per Tier 1 kind and per distinct set of rows its settings can reveal or hide; found by driving every setting once.
+  out.push({ id: "roundedBox:cornerSeparate=true", shape: makeShape("roundedBox", {"cornerFillets": [5, 5, 5, 5]} as any) });
+  out.push({ id: "roundedBox:endsSeparate=true", shape: makeShape("roundedBox", {"bottomFillet": 0} as any) });
+  out.push({ id: "polygon:sides=24", shape: makeShape("polygon", {"width": 20, "sides": 24} as any) });
+  out.push({ id: "tube:topLength=480", shape: makeShape("tube", {"taperTopDepth": 480, "taperTopWidth": 20} as any) });
+  out.push({ id: "spring:springForm=flat", shape: makeShape("spring", {"size": 60, "width": 60, "depth": 16, "height": 4, "springTurns": 4, "springWire": 2, "springForm": "flat"} as any) });
+  out.push({ id: "hirth:hirthProfile=saw", shape: makeShape("hirth", {"hirthSteepFlank": 90} as any) });
+  out.push({ id: "pulley:pulleyFlange=0", shape: makeShape("pulley", {"size": 12.224395447351629, "width": 12.224395447351629, "depth": 12.224395447351629, "height": 13, "pulleyFlange": 0} as any) });
+  out.push({ id: "pulley:pulleyHubHeight=0", shape: makeShape("pulley", {"height": 9, "pulleyHubHeight": 0} as any) });
+  out.push({ id: "knurl:knurlPattern=diamond", shape: makeShape("knurl", {"knurlPattern": "diamond"} as any) });
+  out.push({ id: "screwBoss:screwBossFastener=custom", shape: makeShape("screwBoss", {"screwBossFastener": "custom"} as any) });
+  out.push({ id: "screwBoss:screwBossGussets=6", shape: makeShape("screwBoss", {"width": 14, "depth": 14, "screwBossGussets": 6} as any) });
+  out.push({ id: "rib:ribStyle=gusset", shape: makeShape("rib", {"width": 10, "height": 10, "ribStyle": "gusset"} as any) });
+  out.push({ id: "rib:ribFoot=true", shape: makeShape("rib", {"depth": 4.8, "ribFoot": true, "ribThickness": 1.6} as any) });
+  out.push({ id: "ring:topLength=480", shape: makeShape("ring", {"taperTopWidth": 22, "taperTopDepth": 480} as any) });
   return out;
 }
 

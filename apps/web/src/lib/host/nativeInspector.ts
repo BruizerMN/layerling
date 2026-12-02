@@ -6,7 +6,8 @@ import { t } from "@/lib/i18n";
 import { nativeObjectSupported, objectNotices } from "@/lib/inspector/nativeCoverage";
 import { getSessionSectionOpen, setSessionSectionOpen, subscribeSessionSections } from "@/lib/inspectorCards";
 
-const SECTION_NAMES = ["project.general", "object.general", "object.info", "object.group"];
+// The one object's own sections use the very names the page's panels use, so opening or closing one is the same session state in both (Build 0149).
+const SECTION_NAMES = ["project.general", "object.general", "object.info", "object.group", "properties", "position", "rotation", "taper", "twist", "slope", "narrow"];
 import type { WorkplaneShape } from "@/types/layerling";
 import type { NestedFocusCardData } from "@/lib/objectsFocus";
 
@@ -175,7 +176,7 @@ export class NativeInspector {
       ...(payload.text !== undefined ? { text: payload.text } : {}), ...(payload.value !== undefined ? { value: payload.value } : {}),
       ...(payload.dir !== undefined ? { dir: payload.dir } : {}), ...(payload.modifiers ? { modifiers: payload.modifiers } : {}),
       ...(payload.openedWith !== undefined ? { openedWith: payload.openedWith } : {}), ...(payload.baseline !== undefined ? { baseline: payload.baseline } : {}),
-      ...(payload.gesture ? { gesture: payload.gesture } : {}),
+      ...(payload.gesture ? { gesture: payload.gesture } : {}), ...(payload.pixels !== undefined ? { pixels: payload.pixels } : {}),
     };
     return this.engine.invoke(request).then((ack) => {
       this.sendAck(ack);

@@ -35,7 +35,8 @@
         "modifiers": "object?",
         "openedWith": "string?",
         "baseline": "number?",
-        "gesture": "object?"
+        "gesture": "object?",
+        "pixels": "number?"
       }
     },
     "inspector.flush": {
@@ -255,6 +256,13 @@
     "project.general",
     "object.general",
     "object.info",
-    "object.group"
+    "object.group",
+    "properties",
+    "position",
+    "rotation",
+    "taper",
+    "twist",
+    "slope",
+    "narrow"
   ]
 }

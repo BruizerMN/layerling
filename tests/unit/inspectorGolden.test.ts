@@ -25,6 +25,9 @@ import type { WorkplaneShape } from "@/types/layerling";
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 (Element.prototype as any).scrollTo = () => {};
 (Element.prototype as any).scrollIntoView = () => {};
+(Element.prototype as any).setPointerCapture = () => {};
+(Element.prototype as any).hasPointerCapture = () => false;
+(Element.prototype as any).releasePointerCapture = () => {};
 
 const GOLDEN = path.resolve(__dirname, "../golden/inspector/react-9916f9f8f.json");
 const TYPED = ["7", "0", "-3", "1000000", "abc", "2*3", "12.345"];
@@ -100,6 +103,19 @@ async function capture(sc: Scenario): Promise<Capture> {
       for (const v of TYPED) variants.push({ label: `type ${v} + leave`, run: async (c) => { await act(async () => { typeInto(c.el as HTMLInputElement, v); }); await act(async () => { (c.el as HTMLInputElement).blur(); }); } });
       variants.push({ label: "type 9 + Enter", run: async (c) => { await act(async () => { typeInto(c.el as HTMLInputElement, "9"); }); await act(async () => { c.el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); }); } });
       variants.push({ label: "type 8 + Escape", run: async (c) => { await act(async () => { typeInto(c.el as HTMLInputElement, "8"); }); await act(async () => { c.el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); }); await act(async () => { (c.el as HTMLInputElement).blur(); }); } });
+      // Dragging the field's name (Build 0149): one press, one move, one release, as a person's drag reaches the component.
+      for (const spec of ["scrub 20", "scrub -12", "scrub 1", "Shift+scrub 20", "Alt+scrub -20"]) {
+        const [mods, drag] = spec.includes("+") ? spec.split("+") : ["", spec];
+        const dx = Number(drag.slice("scrub ".length));
+        const at = (type: string, x: number) => new MouseEvent(type, { bubbles: true, button: 0, clientX: x, shiftKey: mods === "Shift", altKey: mods === "Alt" });
+        variants.push({ label: spec, run: async (c) => {
+          const name = (c.el as HTMLElement).closest("label.range-property")?.querySelector<HTMLElement>(".range-property-name");
+          if (!name) return;
+          await act(async () => { name.dispatchEvent(at("pointerdown", 100)); });
+          await act(async () => { name.dispatchEvent(at("pointermove", 100 + dx)); });
+          await act(async () => { name.dispatchEvent(at("pointerup", 100 + dx)); });
+        } });
+      }
       for (const spec of ["ArrowUp", "ArrowDown", "Shift+ArrowUp", "Alt+ArrowUp"]) {
         const [mods, arrow] = spec.includes("+") ? spec.split("+") : ["", spec];
         variants.push({ label: spec, run: async (c) => { await act(async () => { (c.el as HTMLInputElement).focus(); }); await act(async () => { c.el.dispatchEvent(new KeyboardEvent("keydown", { key: arrow, shiftKey: mods === "Shift", altKey: mods === "Alt", bubbles: true })); }); await act(async () => { (c.el as HTMLInputElement).blur(); }); } });

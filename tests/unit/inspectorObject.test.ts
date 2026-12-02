@@ -41,6 +41,22 @@ function rig(selected: string[]) {
 }
 
 describe("the object context (Build 0147, the development gate)", () => {
+  it("a drag of a field's name is worked out by the page, is one history step, and Escape takes it back (Build 0149)", async () => {
+    const { transport, editor } = rig(["A"]);
+    transport.deliver("inspector.watch", { watching: true, handles: ["tabs", "project", "empty", "tool", "nested", "multi", "object"] });
+    const height = () => editor.shapes.find((sh) => sh.id === "A")!.height;
+    const send = (n: number, phase: string, extra: Record<string, unknown> = {}, id = "g1") => transport.deliver("inspector.invoke", { opId: `s${n}`, seq: n, objectIds: ["A"], rowId: "height", op: "gesture", gesture: { id, phase }, ...extra });
+    const start = height()!; const steps = editor.history.length;
+    send(1, "begin"); send(2, "change", { pixels: 9 }); send(3, "change", { pixels: 41 }); send(4, "end");
+    await settle(editor);
+    expect(height()).toBe(start + 10);                       // ten notches of one unit (4 points each), measured from where the drag began
+    expect(editor.history.length).toBe(steps + 1);           // one Undo step for the whole drag
+    send(5, "begin", {}, "g2"); send(6, "change", { pixels: -20 }, "g2"); send(7, "cancel", {}, "g2");
+    await settle(editor);
+    expect(height()).toBe(start + 10);
+    expect(editor.history.length).toBe(steps + 1);
+  });
+
   it("color rows carry the page's palette as options; values and acks state resettable and formula (Build 0148)", async () => {
     const { transport, editor } = rig(["A"]);
     transport.deliver("inspector.watch", { watching: true, handles: ["tabs", "project", "empty", "tool", "nested", "multi", "object"] });

@@ -449,6 +449,8 @@ export interface InspectorInvokePayload {
   modifiers?: { shift?: boolean; ctrl?: boolean; alt?: boolean };
   openedWith?: string | null;
   baseline?: number;
+  /** A drag of a field's name, sideways points from where it began (a gesture change). */
+  pixels?: number;
   gesture?: { id: string; phase: "begin" | "change" | "end" | "cancel" };
 }
 
@@ -771,6 +773,10 @@ export function parseInspectorInvoke(payload: Record<string, unknown>): Inspecto
   if (payload.baseline !== undefined) {
     if (!isFiniteNumber(payload.baseline)) return { invalid: "inspector.invoke baseline must be a finite number" };
     out.baseline = payload.baseline;
+  }
+  if (payload.pixels !== undefined) {
+    if (!isFiniteNumber(payload.pixels)) return { invalid: "inspector.invoke pixels must be a finite number" };
+    out.pixels = payload.pixels;
   }
   if (payload.gesture !== undefined) {
     const g = payload.gesture;
