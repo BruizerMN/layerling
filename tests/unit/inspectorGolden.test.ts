@@ -4,7 +4,10 @@ import path from "node:path";
 import { createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { act } from "react-dom/test-utils";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+
+// The docked Inspector is the NATIVE app's panel (layerling:// pages): its sections are session state and start open, as in the real app.
+vi.mock("@/lib/appTheme", async (original) => ({ ...(await original<typeof import("@/lib/appTheme")>()), isNativeAppearance: () => true }));
 import { ShapeInspector } from "@/components/workplane/ShapeInspector";
 import { libraryShapeAssets, makeShapeFromAsset, sceneShape, shapeAssetDefaultDimensions } from "@/lib/shapeCatalog";
 import { DEFAULT_WORKPLANE_WORKSPACE } from "@/lib/workplaneSettings";
