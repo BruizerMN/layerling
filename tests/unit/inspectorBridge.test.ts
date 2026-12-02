@@ -55,7 +55,7 @@ describe("inspector.v1 registry and parsing (Build 0142)", () => {
     expect("invalid" in parseHostEvent({ ...base, type: "inspector.watch", payload: { documentId: "d" } })).toBe(true);
     expect("invalid" in parseHostEvent({ ...base, type: "inspector.flush", payload: { documentId: "d", token: "t" } })).toBe(false);
     expect("invalid" in parseHostEvent({ ...base, type: "inspector.flush", payload: { documentId: "d" } })).toBe(true);
-    expect(Object.keys(registry.hostToPage["inspector.invoke"].fields).sort()).toEqual(["baseline", "dir", "documentId", "gesture", "modifiers", "objectIds", "op", "openedWith", "opId", "pixels", "rowId", "seq", "text", "value"].sort());
+    expect(Object.keys(registry.hostToPage["inspector.invoke"].fields).sort()).toEqual(["baseline", "dir", "documentId", "follows", "gesture", "modifiers", "objectIds", "op", "openedWith", "opId", "pixels", "rowId", "seq", "text", "value"].sort());
   });
 
   it("parseInspectorInvoke is what the page uses: the same function is exported for the contract walker", () => {

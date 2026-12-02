@@ -451,6 +451,8 @@ export interface InspectorInvokePayload {
   baseline?: number;
   /** A drag of a field's name, sideways points from where it began (a gesture change). */
   pixels?: number;
+  /** A step: the seq of the previous edit of this row it was made on top of. */
+  follows?: number;
   gesture?: { id: string; phase: "begin" | "change" | "end" | "cancel" };
 }
 
@@ -777,6 +779,10 @@ export function parseInspectorInvoke(payload: Record<string, unknown>): Inspecto
   if (payload.pixels !== undefined) {
     if (!isFiniteNumber(payload.pixels)) return { invalid: "inspector.invoke pixels must be a finite number" };
     out.pixels = payload.pixels;
+  }
+  if (payload.follows !== undefined) {
+    if (!Number.isInteger(payload.follows) || (payload.follows as number) < 0) return { invalid: "inspector.invoke follows must be a seq" };
+    out.follows = payload.follows as number;
   }
   if (payload.gesture !== undefined) {
     const g = payload.gesture;

@@ -122,6 +122,8 @@ export interface InvokeRequest {
   gesture?: { id: string; phase: GesturePhase };
   /** A drag of a field's name, as the host measured it (points sideways from where it began); the page turns it into a value. */
   pixels?: number;
+  /** A step: the seq of the host's previous edit of this row that it was made on top of, sent while that edit is unanswered. */
+  follows?: number;
 }
 
 export type AckStatus = "applied" | "unchanged" | "refused" | "stale" | "gone" | "unsupported";
@@ -157,9 +159,12 @@ interface EngineRow {
   noFormula?: boolean;
 }
 
+const editKey = (objectId: string, rowId: string) => `${objectId}\u0000${rowId}`;
 export class InspectorEngine {
   private readonly env: InspectorEnv;
   private queue: Promise<unknown> = Promise.resolve();
+  /** What the last number edit of each object row produced, by the host's seq: a step made before its answer arrived may continue from exactly that (and only that). */
+  private lastEdits = new Map<string, { seq: number; model: number; shown: string }>();
   private gesture: { id: string; objectId: string; rowId: string; timer: unknown; start: number | null } | null = null;
   private disposed = false;
 
@@ -375,25 +380,31 @@ export class InspectorEngine {
       const range = config as RangePropertyConfig;
       const numeric = row.numeric as NumericRow;
       if (request.op === "step") {
-        if (request.baseline !== undefined && Math.abs(request.baseline - range.value) > Math.max(1e-6, Math.abs(range.value) * 1e-9)) {
+        const same = (a: number, b: number) => Math.abs(a - b) <= Math.max(1e-6, Math.abs(b) * 1e-9);
+        // Build 0149: a step pressed before the previous one was answered cannot know the new value. It continues from that edit only if it names it AND the object still holds exactly
+        // what it produced; anything else that changed the value in between (Undo, the Workspace, another window) leaves the stale check below to refuse it, as before.
+        const prior = request.follows === undefined ? undefined : this.lastEdits.get(editKey(objectId, request.rowId));
+        const continues = prior !== undefined && prior.seq === request.follows && same(prior.model, range.value);
+        if (!continues && request.baseline !== undefined && !same(request.baseline, range.value)) {
           return this.ack(request, objectId, "stale", { row: this.state(shape, request.rowId) });
         }
-        const stepped = stepNumericEntry(numeric, request.text ?? "", request.dir ?? 1, { shift: false, ctrl: false, alt: false, ...request.modifiers }, this.env.snapStepMm(), this.env.getWorkspace());
+        // The text is the person's own typed figure when there is one; a continuation without one starts from the figure the previous edit showed, as the page's own field does.
+        const stepped = stepNumericEntry(numeric, request.text ?? (continues ? prior.shown : ""), request.dir ?? 1, { shift: false, ctrl: false, alt: false, ...request.modifiers }, this.env.snapStepMm(), this.env.getWorkspace());
         range.onChange(stepped.modelValue);
-        return finish();
+        return this.remember(finish(), stepped.shown);
       }
       if (request.op !== "setValue") return this.ack(request, objectId, "unsupported");
       if (request.text !== undefined) {
         const entry = interpretNumericEntry(row.id, numeric, request.text, request.openedWith ?? null);
-        if (entry.kind === "unchanged") return this.ack(request, objectId, "unchanged", { row: this.state(shape, request.rowId) });
+        if (entry.kind === "unchanged") return this.remember(this.ack(request, objectId, "unchanged", { row: this.state(shape, request.rowId) }));
         if (!row.noFormula) sink.formula = { id: row.id, text: entry.formula };
         range.onChange(entry.modelValue);
         sink.formula = null;
-        return finish();
+        return this.remember(finish());
       }
       if (typeof request.value === "number" && Number.isFinite(request.value)) {
         range.onChange(numeric.clampModel(request.value));
-        return finish();
+        return this.remember(finish());
       }
       return this.ack(request, objectId, "refused", { message: "no value" });
     }
@@ -425,6 +436,14 @@ export class InspectorEngine {
     (config as { onChange: (v: string) => void }).onChange(color);
     if (sink.outcome && sink.outcome.status !== "refused") this.env.rememberColor?.(color);
     return finish();
+  }
+
+  /** Note what an accepted number edit left, so a step already pressed on top of it can continue. A refused edit is not noted. */
+  private remember(ack: InvokeAck, shown?: string): InvokeAck {
+    if ((ack.status === "applied" || ack.status === "unchanged") && ack.row && typeof ack.row.value === "number") {
+      this.lastEdits.set(editKey(ack.objectId, ack.rowId), { seq: ack.seq, model: ack.row.value, shown: shown ?? ack.row.shown ?? "" });
+    }
+    return ack;
   }
 
   /** The rows with the update sink shared, so the caller sees the outcome of the closure it runs. */
