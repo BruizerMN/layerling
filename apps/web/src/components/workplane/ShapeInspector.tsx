@@ -334,6 +334,7 @@ import { gridfinityLabelColor } from "@/lib/gridfinityLetterColor";
 import { hingeLargestConeSize, hingeLargestCornerRadius, MAX_HINGE_ANGLE, MIN_HINGE_ANGLE, MAX_HINGE_CLEARANCE, MAX_HINGE_KNUCKLES, MAX_HINGE_SCREW_DIAMETER, MAX_HINGE_SCREW_HOLES, MIN_HINGE_CLEARANCE, MIN_HINGE_KNUCKLES, MIN_HINGE_SCREW_DIAMETER, hingePlan, minimumHingeDepth, normalizeHingeAngle, normalizeHingeClearance, normalizeHingeKnuckles, normalizeHingeKnuckleWidth, normalizeHingeLeafThickness, normalizeHingePinDiameter, normalizeHingeScrewDiameter, normalizeHingeScrewHead, normalizeHingeScrewHoles, normalizeHingeSnapGrip, MAX_HINGE_NUT_WIDTH, MAX_HINGE_SNAP_GRIP, MIN_HINGE_SNAP_GRIP } from "@/lib/hingeGeometry";
 import { useLanguage } from "@/lib/useLanguage";
 import { deformationRows } from "@/lib/inspector/deformationRows";
+import { generalFacts, generalPatch } from "@/lib/inspector/generalRows";
 import { selectionState } from "@/lib/inspector/surface";
 import { type GroupHoleChange, groupRoundHoles } from "@/lib/groupHoles";
 import { useMovablePanel, type MovablePanelOptions } from "@/lib/useMovablePanel";
@@ -4603,13 +4604,8 @@ export function ShapeInspector({
   docked?: boolean;
 }) {
   useLanguage();
-  const solidColor = shape.color;
-  // Picking one colour for a group means one colour for all of it, as in similar tools.
-  const singleColorPatch: Partial<WorkplaneShape> = canToggleGroupColors(shape) ? { multicolor: false } : {};
-  const locked = Boolean(shape.locked);
-  // Lock shape (#1277): where the part stands and how it turns stay free; its size, settings and name do not.
-  const shapeLocked = Boolean(shape.shapeLocked);
-  const frozen = locked || holdsShapeLock(shape);
+  // Build 0147: the facts the General and Group sections derive, and the patches their controls make, are lib/inspector/generalRows.ts (the native Inspector's engine reads the same).
+  const { solidColor, singleColorPatch, locked, shapeLocked, frozen } = generalFacts(shape);
   // A baseplate larger than the chosen printer's bed is offered the split (#1388), unless a single cell does not fit it either.
   const splitPrinter = onGridfinitySplit ? printerPresetById(workspace.printer) : null;
   const gridfinitySplit = splitPrinter ? gridfinityPlateSplit({ ...shape, depth: shapeDepth(shape) }, splitPrinter) : null;
@@ -4767,7 +4763,7 @@ export function ShapeInspector({
 
   const isGroup = Boolean(shape.groupedShapes?.length);
   // One underlying property (shape.shapeLocked), shown in General and at the top of Properties, Taper and Twist & Lean (docked Inspector): every copy reads it from the shape, so they cannot disagree.
-  const lockPropertiesSwitch = <ToggleProperty label="Lock Properties" value={shapeLocked} disabled={locked} keys="Ctrl+Shift+L" onChange={(next) => onUpdate({ shapeLocked: next })} />;
+  const lockPropertiesSwitch = <ToggleProperty label="Lock Properties" value={shapeLocked} disabled={locked} keys="Ctrl+Shift+L" onChange={(next) => onUpdate(generalPatch.shapeLocked(next))} />;
   const showsState = shape.groupOperation === "bundle" || !isNonSolidShape(shape);
   // Docked: the name is always an editable field (Build 0031), committed on Enter or when it loses focus, Escape puts the old name back.
   const cancelNameRef = useRef(false);
@@ -4845,7 +4841,7 @@ export function ShapeInspector({
           onClick={() => {
             const wasHole = Boolean(shape.hole);
             // Sending the colour too would paint it onto every part of a group or bundle and lose their own colours.
-            onUpdate(shape.groupedShapes?.length ? { hole: false } : { hole: false, color: solidColor });
+            onUpdate(generalPatch.solid(shape));
             // Docked: the tile only selects Solid; the colour is chosen from the swatch (native picker) or the palette toggle. Floating (browser): as before.
             setColorOpen((open) => (wasHole ? false : docked ? open : !open));
           }}
@@ -4868,7 +4864,7 @@ export function ShapeInspector({
         title={t("inspector.customColor")}
         ariaLabel={t("inspector.shapeColor")}
         onCommit={(color) => {
-          onUpdate({ color, hole: false, ...singleColorPatch });
+          onUpdate(generalPatch.color(shape, color));
           rememberColor(color);
         }}
         onInteractionActiveChange={onInteractionActiveChange}
@@ -4880,7 +4876,7 @@ export function ShapeInspector({
         <button
           className={shape.hole ? "active hole-choice" : "hole-choice"}
           onClick={() => {
-            onUpdate({ hole: true });
+            onUpdate(generalPatch.hole());
             setColorOpen(false);
           }}
           disabled={frozen}
@@ -4899,7 +4895,7 @@ export function ShapeInspector({
           label={`${t("inspector.transparent")} (T)`}
           value={Boolean(shape.transparent) && !shape.hole}
           disabled={locked || Boolean(shape.hole)}
-          onChange={(transparent) => onUpdate({ transparent: transparent || undefined })}
+          onChange={(transparent) => onUpdate(generalPatch.transparent(transparent))}
         />
     </>
   );
@@ -4910,7 +4906,7 @@ export function ShapeInspector({
             label={`${t("inspector.multicolor")} (Shift+M)`}
             value={groupShowsPartColors(shape)}
             disabled={frozen}
-            onChange={(multicolor) => onUpdate({ multicolor })}
+            onChange={(multicolor) => onUpdate(generalPatch.multicolor(multicolor))}
           />
         ) : null}
     </>
@@ -4953,7 +4949,7 @@ export function ShapeInspector({
               color={solidColor}
               disabled={frozen}
               onCommit={(color) => {
-                onUpdate({ color, hole: false, ...singleColorPatch });
+                onUpdate(generalPatch.color(shape, color));
                 rememberColor(color);
               }}
               onInteractionActiveChange={onInteractionActiveChange}
@@ -4970,7 +4966,7 @@ export function ShapeInspector({
                 aria-label={t("aria.setColor", { color })}
                 disabled={frozen}
                 onClick={() => {
-                  onUpdate({ color, hole: false, ...singleColorPatch });
+                  onUpdate(generalPatch.color(shape, color));
                   setColorOpen(false);
                 }}
               />
@@ -4980,7 +4976,7 @@ export function ShapeInspector({
                 color={solidColor}
                 disabled={frozen}
                 onCommit={(color) => {
-                  onUpdate({ color, hole: false, ...singleColorPatch });
+                  onUpdate(generalPatch.color(shape, color));
                   rememberColor(color);
                 }}
                 onInteractionActiveChange={onInteractionActiveChange}
@@ -4996,7 +4992,7 @@ export function ShapeInspector({
             disabled={frozen}
             isSelected={(color) => solidColor.toLowerCase() === color && !shape.hole}
             onPick={(color) => {
-              onUpdate({ color, hole: false, ...singleColorPatch });
+              onUpdate(generalPatch.color(shape, color));
               if (!keptColors.includes(color)) rememberColor(color);
               setColorOpen(false);
             }}
@@ -5088,7 +5084,7 @@ export function ShapeInspector({
                   aria-checked={(shape.groupResize ?? "stretch") === mode}
                   className={(shape.groupResize ?? "stretch") === mode ? "active" : ""}
                   disabled={frozen}
-                  onClick={() => onUpdate({ groupResize: normalizeGroupResize(mode) })}
+                  onClick={() => onUpdate(generalPatch.groupResize(mode))}
                 >
                   {t(mode === "keepParts" ? "inspector.groupResizeKeepParts" : "inspector.groupResizeStretch")}
                 </button>
@@ -5192,8 +5188,8 @@ export function ShapeInspector({
             {showsState ? <PaletteToggle open={colorOpen} onToggle={() => setColorOpen((open) => !open)} /> : null}
             {pieceColor}
             <div className="shape-state-card inspector-switch-card">
-              <ToggleProperty label="Hidden" value={Boolean(shape.hidden)} keys="Ctrl+H" onChange={(hidden) => onUpdate({ hidden })} />
-              <ToggleProperty label="Lock Object" value={locked} gapBefore keys="Ctrl+L" onChange={(next) => onUpdate({ locked: next })} />
+              <ToggleProperty label="Hidden" value={Boolean(shape.hidden)} keys="Ctrl+H" onChange={(hidden) => onUpdate(generalPatch.hidden(hidden))} />
+              <ToggleProperty label="Lock Object" value={locked} gapBefore keys="Ctrl+L" onChange={(next) => onUpdate(generalPatch.locked(next))} />
               {lockPropertiesSwitch}
               {showsState ? transparentSwitch : null}
               {showsState ? multicolorSwitch : null}
