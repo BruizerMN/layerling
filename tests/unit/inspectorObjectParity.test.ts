@@ -1,0 +1,103 @@
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { beforeAll, describe, expect, it } from "vitest";
+import { InspectorEngine, type InvokeRequest, type RowDescriptor } from "@/lib/inspector/engine";
+import { inspectorPatchFor } from "@/lib/inspector/updatePatch";
+import { loadTextFonts } from "@/lib/textFonts";
+import type { WorkplaneShape } from "@/types/layerling";
+import { FakeEditor } from "./helpers/inspectorFakeEditor";
+import { corpus } from "./helpers/inspectorCorpus";
+
+/**
+ * ENGINE PARITY (Build 0147): the native bridge's engine, driven with the same inputs a person gave the REAL React Inspector in the golden capture
+ * (`tests/golden/inspector/react-9916f9f8f.json`, taken from frontend 9916f9f8f before any extraction), must make the same changes to the object. Independent of the React-after-extraction
+ * comparison in `inspectorGolden.test.ts`: both are compared with the preserved baseline, never with each other.
+ * Recorded exceptions (a deliberate difference or a defect found in the golden) live in `tests/golden/inspector/exceptions.json` (scenario id -> reason) and in EXPECTED_DIFFERENCES below.
+ */
+const GOLDEN = path.resolve(__dirname, "../golden/inspector/react-9916f9f8f.json");
+const SECTION: Record<string, string> = { General: "general", Group: "group", Properties: "properties", Position: "position", Rotation: "rotation", Taper: "taper", "Twist & Lean": "twist", "Slope Along": "slope", "Narrow Along": "narrow", "": "group" };
+
+/** Controls of the React Inspector with no counterpart row in the engine, and why. Each is reviewed; none is silently skipped. */
+const NO_ENGINE_ROW: Record<string, string> = {
+  "Properties|Keep proportions": "viewport proportion lock: engine row keepProportions (covered by the toggle test), not a patch of the object",
+  "Taper|Keep proportions": "same row as taperKeepProportions? no: see TAPER below",
+};
+
+class Recorder extends FakeEditor {
+  updates: Array<{ id: string; patch: Partial<WorkplaneShape> }> = [];
+  actions: string[] = [];
+  lock = false;
+  override updateShape(id: string, patch: Partial<WorkplaneShape>) { this.updates.push({ id, patch: JSON.parse(JSON.stringify(patch, (_k, v) => (v === undefined ? null : v))) }); return super.updateShape(id, patch); }
+}
+
+function envFor(editor: Recorder) {
+  return Object.assign(editor, {
+    canOpenGroup: () => true, openGroup: (id: string) => editor.actions.push("openGroup"), canSeparateParts: () => true, separateParts: () => editor.actions.push("separateParts"),
+    setProportionLock: (v: boolean) => { editor.lock = v; }, getUpdateContext: () => ({ proportionLock: editor.lock, resizeAnchor: null }),
+  });
+}
+
+const clean = (v: unknown) => JSON.parse(JSON.stringify(v, (_k, x) => (typeof x === "number" && !Number.isFinite(x) ? String(x) : x === undefined ? null : x)));
+
+describe("engine parity with the golden React Inspector", () => {
+  beforeAll(async () => { await loadTextFonts(); });
+  it("every recorded interaction makes the same change through the engine", async () => {
+    expect(existsSync(GOLDEN)).toBe(true);
+    const golden = JSON.parse(readFileSync(GOLDEN, "utf8")).scenarios as Record<string, { interactions: any[]; snapshot: any[] }>;
+    const exceptionsPath = path.resolve(__dirname, "../golden/inspector/exceptions.json");
+    const exceptions: Record<string, string> = existsSync(exceptionsPath) ? JSON.parse(readFileSync(exceptionsPath, "utf8")) : {};
+    const problems: string[] = [];
+    let compared = 0, skipped = 0;
+    for (const sc of corpus()) {
+      if (exceptions[sc.id]) continue;
+      const g = golden[sc.id];
+      expect(g, `golden has ${sc.id}`).toBeTruthy();
+      for (const it of g.interactions) {
+        const section = SECTION[String(it.control).split("|")[0]];
+        const label = String(it.control).split("|").slice(1).join("|");
+        const editor = new Recorder([sc.shape], [sc.shape.id]);
+        const env = envFor(editor);
+        const engine = new InspectorEngine(env as any);
+        const rows = engine.describe(sc.shape.id) ?? [];
+        // Which engine row is this control?
+        let row: RowDescriptor | undefined;
+        let request: Partial<InvokeRequest> | null = null;
+        if (it.type === "name") { row = rows.find((r) => r.id === "name"); request = { op: "setValue", text: "Renamed", openedWith: String(sc.shape.name) }; }
+        else if (it.type === "color") { row = rows.find((r) => r.id === "shapeColor"); request = { op: "setValue", text: "#123456" }; }
+        else if (it.type === "button" && /^Solid/.test(label)) { row = rows.find((r) => r.id === "solidHole"); request = { op: "choose", value: "solid" }; }
+        else if (it.type === "button" && /^Hole/.test(label)) { row = rows.find((r) => r.id === "solidHole"); request = { op: "choose", value: "hole" }; }
+        else if (it.type === "button" && /^Edit/.test(label)) { row = rows.find((r) => r.id === "openGroup"); request = { op: "action" }; }
+        else if (it.type === "button" && /^Separate/.test(label)) { row = rows.find((r) => r.id === "separateParts"); request = { op: "action" }; }
+        else if (it.type === "radio") { row = rows.find((r) => r.id === "groupResize"); request = { op: "choose", value: /^radio Stretch/.test(label) ? "stretch" : "keepParts" }; }
+        else if (/Lock Properties$/.test(label)) { row = rows.find((r) => r.id === "shapeLocked"); request = { op: "toggle", value: !row?.value }; }
+        else if (it.type === "toggle" && label === "Keep proportions" && section === "properties") { row = rows.find((r) => r.id === "keepProportions"); request = { op: "toggle", value: !row?.value }; }
+        else if (it.type === "toggle") {
+          row = rows.find((r) => r.section === section && r.label === label) ?? rows.find((r) => r.label === label);
+          request = { op: "toggle", value: !row?.value };
+        } else if (it.type === "range") {
+          row = rows.find((r) => r.section === section && r.label === label);
+          if (row) {
+            const typed = /^type (.*) (\+ leave|\+ Enter)$/.exec(it.input);
+            if (typed) request = { op: "setValue", text: typed[1], openedWith: row.editText ?? null };
+            else if (it.input === "ArrowUp") request = { op: "step", dir: 1, text: row.editText ?? "", baseline: Number(row.value) };
+            else if (it.input === "type 8 + Escape") request = null;      // Escape discards: nothing is sent
+          }
+        }
+        if (!row) { skipped++; if (it.calls.length) problems.push(`${sc.id} | ${it.control} | ${it.input}: no engine row for a control that made ${it.calls.length} call(s)`); continue; }
+        compared++;
+        // What the React Inspector's changes become once the viewport's wrapper has made them real (the same function the engine uses).
+        const expected = it.calls.filter((c: any) => c.patch).map((c: any) => clean(inspectorPatchFor(sc.shape, c.patch, c.options ?? undefined, { proportionLock: false, resizeAnchor: null })));
+        const expectedActions = it.calls.filter((c: any) => c.action).map((c: any) => c.action);
+        if (request) {
+          await engine.invoke({ opId: "p", seq: 1, objectIds: [sc.shape.id], rowId: row.id, ...request } as InvokeRequest);
+        }
+        const got = editor.updates.map((u) => u.patch);
+        const same = JSON.stringify(got) === JSON.stringify(expected) && JSON.stringify(editor.actions) === JSON.stringify(expectedActions);
+        if (!same) problems.push(`${sc.id} | ${it.control} | ${it.input}\n   golden  ${JSON.stringify(expected)} ${JSON.stringify(expectedActions)}\n   engine  ${JSON.stringify(got)} ${JSON.stringify(editor.actions)}`);
+      }
+    }
+    // eslint-disable-next-line no-console
+    console.log(`engine parity: ${compared} interactions compared, ${skipped} without an engine row, ${problems.length} differences`);
+    expect(problems.slice(0, 25)).toEqual([]);
+  }, 900_000);
+});

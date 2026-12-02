@@ -176,8 +176,8 @@ import { NativeInspector, type SurfaceEnv } from "@/lib/host/nativeInspector";
 import { getInspectorTab, subscribeInspectorTab } from "@/lib/inspectorTabs";
 import { readKeptColors, readRecentColors, rememberRecentColor, toggleKeptColor } from "@/lib/recentColors";
 import { SOLID_COLORS } from "@/components/workplane/ShapeInspector";
-import { readInspectorUpdateContext } from "@/lib/inspector/updateContext";
-import { readInspectorCards } from "@/lib/inspectorCards";
+import { readInspectorUpdateContext, writeInspectorProportionLock } from "@/lib/inspector/updateContext";
+import { readInspectorCards, writeInspectorCard } from "@/lib/inspectorCards";
 import { snapGridStep } from "@/lib/workplaneSettings";
 import { nativeDocumentId } from "@/lib/host/nativeUi";
 import type { HostEvent } from "@/lib/host/hostProtocol";
@@ -20131,6 +20131,11 @@ export function LayerlingEditor({
       canSeparateParts: (id) => objectEnvRef.current?.canSeparateParts(id) ?? false,
       separateParts: (id) => objectEnvRef.current?.separateParts(id),
       rememberColor: (hex) => rememberRecentColor(hex, SOLID_COLORS),
+      setProportionLock: (locked) => writeInspectorProportionLock(locked),
+      setPositionAtEdge: (atEdge) => {
+        writeInspectorCard(typeof window === "undefined" ? null : window.localStorage, "positionAtEdge", atEdge);
+        nativeInspectorRef.current?.notify();
+      },
     }, {
       supports: () => Boolean(getHostBridge()?.supportsInspector()),
       documentId: () => nativeDocumentId(),

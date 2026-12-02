@@ -1,5 +1,6 @@
 import { getShapeProperties, propertyDefaultsForShape, type RangePropertyConfig, type SelectPropertyConfig, type ShapeInspectorUpdate, type ShapePropertyConfig, type TextPropertyConfig, type TogglePropertyConfig } from "@/components/workplane/ShapeInspector";
 import { withFieldFormula } from "@/lib/fieldFormulas";
+import { t } from "@/lib/i18n";
 import { interpretNumericEntry, numericRow, stepNumericEntry, type NumericRow, type StepModifiers } from "@/lib/inspector/numeric";
 import { placementRows } from "@/lib/inspector/placementRows";
 import { deformationRows } from "@/lib/inspector/deformationRows";
@@ -52,6 +53,10 @@ export interface InspectorEnv {
   openGroup?(id: string): void;
   canSeparateParts?(id: string): boolean;
   separateParts?(id: string): void;
+  /** Build 0147: where X and Y measure from (the Inspector's card preference). */
+  setPositionAtEdge?(atEdge: boolean): void;
+  /** Build 0147: the Keep Proportions switch (the viewport's proportion lock). */
+  setProportionLock?(locked: boolean): void;
   /** A color the person applied: remember it in the recent colors (the editor's own function). */
   rememberColor?(hex: string): void;
   /** Timers, injectable for tests. */
@@ -249,7 +254,12 @@ export class InspectorEngine {
       canOpenGroup: this.env.canOpenGroup?.(id) ?? false, canSeparateParts: this.env.canSeparateParts?.(id) ?? false,
       onOpenGroup: () => this.env.openGroup?.(id), onSeparateParts: () => this.env.separateParts?.(id),
     })) push(config, section, false);
-    for (const config of getShapeProperties(shape, onUpdate, workspace)) push(config, "properties", frozen);
+    const kindRows = getShapeProperties(shape, onUpdate, workspace);
+    for (const config of kindRows) push(config, "properties", frozen);
+    // Keep Proportions (the viewport's proportion lock) goes with the size rows it governs, as in the React Inspector.
+    if (this.env.setProportionLock && kindRows.some((r) => r.id === "height") && kindRows.some((r) => ["width", "length", "diameter", "outerDiameter", "screwHoleLengthBelowHead"].includes(r.id))) {
+      push({ type: "toggle", id: "keepProportions", label: t("inspector.keepProportions"), value: this.env.getUpdateContext().proportionLock, onChange: (locked: boolean) => { this.env.setProportionLock?.(locked); box.outcome = { status: "applied" }; } } as ShapePropertyConfig, "properties", false);
+    }
     // Taper, Twist & Lean, Slope Along, Narrow Along: lib/inspector/deformationRows.ts (moved out of the React Inspector unchanged).
     const deform = deformationRows(shape, workspace, onUpdate);
     slopeDefaults = deform.slopeDefaults; narrowDefaults = deform.narrowDefaults;
@@ -258,6 +268,13 @@ export class InspectorEngine {
     for (const config of deform.slopeProperties) push(config, "slope", frozen);
     for (const config of deform.narrowProperties) push(config, "narrow", frozen);
     const placement = placementRows(shape, workspace, onUpdate, { positionAtEdge: this.env.getPositionAtEdge(), positionOpen: true });
+    if (this.env.setPositionAtEdge) {
+      // Where X and Y measure from (#973): the middle of the body, or its left and front edges. A preference of the Inspector, kept with its cards.
+      const atEdge = this.env.getPositionAtEdge();
+      push({ type: "select", id: "positionFrom", label: t("inspector.positionFrom"), value: atEdge ? "edge" : "centre",
+        options: [{ value: "centre", label: t("inspector.positionCentre") }, { value: "edge", label: t("inspector.positionEdge") }],
+        onChange: (value: string) => { this.env.setPositionAtEdge?.(value === "edge"); box.outcome = { status: "applied" }; } } as ShapePropertyConfig, "position", false);
+    }
     for (const config of placement.position) push(config, "position", locked);
     for (const config of placement.rotation) push(config, "rotation", locked);
     for (const config of placement.pivot) push(config, "pivot", locked);

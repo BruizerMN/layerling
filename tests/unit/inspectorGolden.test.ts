@@ -9,10 +9,10 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 // The docked Inspector is the NATIVE app's panel (layerling:// pages): its sections are session state and start open, as in the real app.
 vi.mock("@/lib/appTheme", async (original) => ({ ...(await original<typeof import("@/lib/appTheme")>()), isNativeAppearance: () => true }));
 import { ShapeInspector } from "@/components/workplane/ShapeInspector";
-import { libraryShapeAssets, makeShapeFromAsset, sceneShape, shapeAssetDefaultDimensions } from "@/lib/shapeCatalog";
+import { corpus, type Scenario } from "./helpers/inspectorCorpus";
 import { DEFAULT_WORKPLANE_WORKSPACE } from "@/lib/workplaneSettings";
 import { loadTextFonts } from "@/lib/textFonts";
-import { setSessionSectionOpen } from "@/lib/inspectorCards";
+import { setSessionSectionOpen, writeInspectorCard } from "@/lib/inspectorCards";
 import type { WorkplaneShape } from "@/types/layerling";
 
 /**
@@ -27,37 +27,16 @@ import type { WorkplaneShape } from "@/types/layerling";
 (Element.prototype as any).scrollIntoView = () => {};
 
 const GOLDEN = path.resolve(__dirname, "../golden/inspector/react-9916f9f8f.json");
-const TIER1 = ["box", "roundedBox", "cylinder", "slot", "ellipse", "polygon", "sphere", "cone", "pyramid", "wedge", "roundRoof", "halfSphere", "paraboloid", "curvedCone", "torus", "sector", "tube", "teardrop", "port", "finishingWasher", "spring", "hirth", "pulley", "knurl", "dovetail", "screwBoss", "rib", "star", "heart", "crescent", "ruler", "roof", "ring", "mesh"];
 const TYPED = ["7", "0", "-3", "1000000", "abc", "2*3", "12.345"];
-
-interface Scenario { id: string; shape: WorkplaneShape; canSeparateParts?: boolean; group?: boolean }
-
-function makeShape(kind: string, over: Partial<WorkplaneShape> = {}): WorkplaneShape {
-  const asset: any = libraryShapeAssets.find((a: any) => a.kind === kind);
-  let shape: any;
-  try { shape = asset ? makeShapeFromAsset({ ...asset }) : sceneShape({ name: kind, kind, color: "#888888", ...shapeAssetDefaultDimensions(kind as any) } as any); } catch { shape = sceneShape({ name: kind, kind, color: "#888888", ...shapeAssetDefaultDimensions(kind as any) } as any); }
-  return { ...shape, id: `gold-${kind}`, ...over } as WorkplaneShape;
-}
-
-function corpus(): Scenario[] {
-  const out: Scenario[] = TIER1.map((kind) => ({ id: kind, shape: makeShape(kind) }));
-  for (const kind of ["box", "cylinder", "roundedBox", "cone", "ring", "star"]) out.push({ id: `${kind}:hole`, shape: makeShape(kind, { hole: true }) });
-  out.push({ id: "box:locked", shape: makeShape("box", { locked: true }) });
-  out.push({ id: "box:shapeLocked", shape: makeShape("box", { shapeLocked: true }) });
-  out.push({ id: "box:hidden-transparent", shape: makeShape("box", { hidden: true, transparent: true }) });
-  out.push({ id: "box:taper", shape: makeShape("box", { taperTopWidth: 10, taperTopDepth: 12 } as any) });
-  out.push({ id: "box:slope", shape: makeShape("box", { slopeEnd: 5, slopeSide: "right" } as any) });
-  const a = makeShape("box"), b = makeShape("cylinder");
-  out.push({ id: "group:two", shape: makeShape("box", { groupedShapes: [a, b] } as any), canSeparateParts: true, group: true });
-  out.push({ id: "group:keepParts", shape: makeShape("box", { groupedShapes: [a, b], groupResize: "keepParts" } as any), canSeparateParts: true, group: true });
-  return out;
-}
 
 interface Capture { snapshot: unknown[]; interactions: unknown[] }
 const noop = () => undefined;
 const clean = (v: unknown): unknown => JSON.parse(JSON.stringify(v, (_k, x) => (typeof x === "number" && !Number.isFinite(x) ? String(x) : x === undefined ? null : x)));
 
 async function mount(sc: Scenario, calls: unknown[]): Promise<{ host: HTMLElement; root: Root }> {
+  // Every scenario starts from a clean page: no saved cards, no leftovers of a click in an earlier scenario (the first capture leaked the "measure from the edges" choice).
+  window.localStorage.clear();
+  for (const [card, open] of Object.entries(sc.cards ?? {})) writeInspectorCard(window.localStorage, card, open);
   // The sections that start closed (Position, Rotation, Taper, Twist & Lean, Slope Along, Narrow Along) are opened, so their rows are in the DOM and in the golden.
   for (const name of ["position", "rotation", "taper", "twist", "slope", "narrow"]) setSessionSectionOpen(name, true);
   const host = document.createElement("div");

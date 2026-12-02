@@ -2096,7 +2096,9 @@ export function WorkplaneViewport({
   const [proportionLock, setProportionLock] = useState(false);
   const proportionLockRef = useRef(false);
   // Build 0142: the native Inspector bridge reads the proportion lock and the last resize anchor from here when an edit runs.
-  useEffect(() => registerInspectorUpdateContext(() => ({ proportionLock: proportionLockRef.current, resizeAnchor: lastResizeAnchorRef.current })), []);
+  // (the writer is declared below with changeProportionLock; the ref keeps this registration stable)
+  const writeProportionLockRef = useRef<(locked: boolean) => void>(() => undefined);
+  useEffect(() => registerInspectorUpdateContext(() => ({ proportionLock: proportionLockRef.current, resizeAnchor: lastResizeAnchorRef.current }), (locked) => writeProportionLockRef.current(locked)), []);
   useEffect(() => {
     setPointCardOffset(readPointCardOffset());
     setPointCardOffsets(readPointCardOffsets());
@@ -2115,6 +2117,7 @@ export function WorkplaneViewport({
       // The lock still applies to this editor session when storage is unavailable.
     }
   }, []);
+  writeProportionLockRef.current = changeProportionLock;
   const suppressNextLiftEditRef = useRef(false);
   const suppressNextCornerEditRef = useRef(false);
   const snapRef = useRef(snap);
