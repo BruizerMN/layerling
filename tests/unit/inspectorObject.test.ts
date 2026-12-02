@@ -41,6 +41,24 @@ function rig(selected: string[]) {
 }
 
 describe("the object context (Build 0147, the development gate)", () => {
+  it("a kind the native Inspector does not cover (Tier 2) keeps the page's own Inspector with the gate on: surface fallback, no rows, no notices", async () => {
+    const editor = new FakeEditor([make("text", "T")], ["T"]);
+    const transport = new FakeTransport();
+    const env = Object.assign(editor, { getSelectedIds: () => editor.selected, canOpenGroup: () => false, canSeparateParts: () => false });
+    const surface: SurfaceEnv = {
+      getTab: () => "object", setTab: () => undefined, getNested: () => null, getHidden: () => ({ count: 0, unhideAll: () => undefined }),
+      multi: { canUpdateShapes: true, canFitOutline: true, setHole: () => undefined, setColor: () => undefined, updateShapes: () => undefined, fitOutline: () => undefined, toggleLocked: () => undefined, toggleHidden: () => undefined } as any,
+      colors: { palette: ["#d41721"], recent: () => [], kept: () => [], remember: () => undefined, toggleKept: () => undefined },
+    } as any;
+    const inspector = new NativeInspector(env as any, transport, { coalesceMs: 10 }, () => surface);
+    inspector.start();
+    transport.deliver("inspector.watch", { watching: true, handles: ["tabs", "project", "empty", "tool", "nested", "multi", "object"] });
+    expect(transport.of("inspector.surface").at(-1)?.payload).toMatchObject({ kind: "fallback" });
+    const context = transport.of("inspector.context").at(-1)!.payload;
+    expect(context.rows).toEqual([]);
+    expect(context.notices).toBeUndefined();
+    expect(NATIVE_TIER1_KINDS.includes("text")).toBe(false);
+  });
   it("with the object handle one object's rows are published with notices, the surface says object, and the page's own panel is told to step aside", async () => {
     const { transport } = rig(["A"]);
     transport.deliver("inspector.watch", { watching: true, handles: ["tabs", "project", "empty", "tool", "nested", "multi", "object"] });

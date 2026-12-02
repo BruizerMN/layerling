@@ -9,6 +9,11 @@ import type { WorkplaneShape } from "@/types/layerling";
 export const NATIVE_TIER1_KINDS: readonly string[] = ["box", "roundedBox", "cylinder", "slot", "ellipse", "polygon", "sphere", "cone", "pyramid", "wedge", "roundRoof", "halfSphere", "paraboloid", "curvedCone", "torus", "sector", "tube", "teardrop", "port", "finishingWasher", "spring", "hirth", "pulley", "knurl", "dovetail", "screwBoss", "rib", "star", "heart", "crescent", "ruler", "roof", "ring", "mesh"];
 export const UNIVERSAL_CARDS: readonly string[] = ["Surface texture", "Wrap around a cylinder", "Text block"];
 
+/** Whether the native Inspector presents this object while the gate is on. Anything else (Tier 2 kinds, groups, bundles, kinds the census did not cover) KEEPS the page's own Inspector: one owner per context, no hybrid hosting. */
+export function nativeObjectSupported(shape: WorkplaneShape | undefined): boolean {
+  return Boolean(shape) && NATIVE_TIER1_KINDS.includes(shape!.kind) && !shape!.groupedShapes?.length;
+}
+
 /** What this object has that the native Inspector does not show yet (engineering placeholders; English). */
 export function objectNotices(shape: WorkplaneShape): string[] {
   const out: string[] = [];

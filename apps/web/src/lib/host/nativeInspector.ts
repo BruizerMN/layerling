@@ -3,7 +3,7 @@ import type { HostEvent, InspectorActPayload, InspectorInvokePayload } from "@/l
 import { emptyModel, gearFitChanges, gearKeepChanges, multiModel, nestedModel, projectModel, selectionState, surfaceKindFor, type InspectorTab, type SurfaceKind } from "@/lib/inspector/surface";
 import { getDockRect, getToolBlocked, setSurfaceHandles, SURFACE_HANDLES, subscribeSurface, type DockRect, type SurfaceHandle } from "@/lib/inspector/surfaceStore";
 import { t } from "@/lib/i18n";
-import { objectNotices } from "@/lib/inspector/nativeCoverage";
+import { nativeObjectSupported, objectNotices } from "@/lib/inspector/nativeCoverage";
 import { getSessionSectionOpen, setSessionSectionOpen, subscribeSessionSections } from "@/lib/inspectorCards";
 
 const SECTION_NAMES = ["project.general", "object.general", "object.info", "object.group"];
@@ -205,9 +205,11 @@ export class NativeInspector {
     const kind: "none" | "single" | "multi" = ids.length === 0 ? "none" : ids.length === 1 ? "single" : "multi";
     // With `handles` (the visible native Inspector) one object's rows stay with the page's own Inspector until the native one takes the single-object context over.
     const blocked = Boolean(this.handles) && getToolBlocked();
-    const rows = kind === "single" && !blocked ? this.engine.describe(ids[0]) ?? [] : [];
     const shape = kind === "single" ? this.env.getShapes().find((s) => s.id === ids[0]) : undefined;
-    const notices = this.handles && shape && !blocked ? objectNotices(shape) : [];
+    // With the gate on, only kinds the native Inspector covers publish rows; the others keep the page's own Inspector (kind fallback).
+    const native = !this.handles || nativeObjectSupported(shape);
+    const rows = kind === "single" && !blocked && native ? this.engine.describe(ids[0]) ?? [] : [];
+    const notices = this.handles && shape && !blocked && native ? objectNotices(shape) : [];
     const structureKey = JSON.stringify([kind, ids, rows.map(rowStructure), notices]);
     if (whole || structureKey !== this.structureKey) {
       const objectsChanged = JSON.stringify([kind, ids]) !== JSON.stringify([this.publishedKind, this.lastIds]);
@@ -244,7 +246,9 @@ export class NativeInspector {
     const count = this.env.getSelectedIds().length;
     const kind = surfaceKindFor({ tab: this.tab(), selectedCount: count, blocked: getToolBlocked(), nested: Boolean(surface?.getNested()) });
     // One object, and the host presents the object context (the development gate): the native Inspector shows it.
-    return kind === "fallback" && this.handles?.has("object") ? "object" : kind;
+    if (kind !== "fallback" || !this.handles?.has("object")) return kind;
+    const id = this.env.getSelectedIds()[0];
+    return nativeObjectSupported(this.env.getShapes().find((s) => s.id === id)) ? "object" : kind;
   }
 
   private selectedShapes(): WorkplaneShape[] {
