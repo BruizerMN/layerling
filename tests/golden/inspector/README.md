@@ -1,0 +1,4 @@
+# Inspector golden files
+
+react-9916f9f8f.json: the REAL React Inspector (frontend commit 9916f9f8f, before any extraction in Build 0147) rendered docked in jsdom for a fixed corpus and driven through its DOM: what it displays and every onUpdate(patch, options) it makes. Produced by tests/unit/inspectorGolden.test.ts. Later implementations (React after extraction; the native bridge engine) are compared with it independently. Never regenerate to make a test pass: a deliberate change or a defect found in the golden is recorded in exceptions.json (scenario id -> reason, reviewed). GOLDEN_UPDATE=1 writes the file and is only for deliberate, reviewed recapture.
+Corpus: 34 Tier 1 kinds, hole/locked/shape-locked/hidden/taper/slope variants, two group shapes. NOT covered (Step 0 census limits): bundles, name tag / icon tag / QR / SBC / reference-image shapes, cards, Tier 2 kinds.
