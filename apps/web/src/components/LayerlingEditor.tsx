@@ -4253,8 +4253,10 @@ export function LayerlingEditor({
 
   /** The Inspector bridge's edits wait for the render of the one before (see `afterRender` there): who is waiting for which shapes. */
   const renderWaitersRef = useRef<Array<{ target: unknown; done: () => void }>>([]);
+  const renderedShapesRef = useRef<unknown>(shapes);
   useEffect(() => {
     shapesRef.current = shapes;
+    renderedShapesRef.current = shapes;
     const waiting = renderWaitersRef.current;
     if (waiting.length === 0) return;
     renderWaitersRef.current = waiting.filter((entry) => entry.target !== shapes);
@@ -20128,6 +20130,8 @@ export function LayerlingEditor({
       updateShape: (id, patch) => applyShapeUpdateRef.current(id, patch),
       // The timer is the way out when no render of exactly these shapes comes (something else replaced them first).
       afterRender: () => new Promise<void>((resolve) => {
+        // Nothing unrendered (an edit that changed nothing, the start of a drag): no wait.
+        if (shapesRef.current === renderedShapesRef.current) { resolve(); return; }
         const entry = { target: shapesRef.current as unknown, done: () => { window.clearTimeout(timer); resolve(); } };
         const timer = window.setTimeout(() => { renderWaitersRef.current = renderWaitersRef.current.filter((other) => other !== entry); resolve(); }, 250);
         renderWaitersRef.current.push(entry);
