@@ -96,7 +96,7 @@ export interface RowDescriptor {
   resettable?: boolean;
 }
 
-export type RowState = Pick<RowDescriptor, "value" | "enabled" | "shown" | "editText">;
+export type RowState = Pick<RowDescriptor, "value" | "enabled" | "shown" | "editText" | "resettable" | "formula">;
 
 export type InvokeOp = "setValue" | "step" | "choose" | "toggle" | "reset" | "action" | "gesture";
 export type GesturePhase = "begin" | "change" | "end" | "cancel";
@@ -321,7 +321,7 @@ export class InspectorEngine {
     const row = this.rows(shape, undefined).find((entry) => entry.id === rowId);
     if (!row) return undefined;
     const d = this.descriptor(shape, row);
-    return { value: d.value, enabled: d.enabled, shown: d.shown, editText: d.editText };
+    return { value: d.value, enabled: d.enabled, shown: d.shown, editText: d.editText, ...(d.resettable !== undefined ? { resettable: d.resettable } : {}), ...(d.formula !== undefined ? { formula: d.formula } : {}) };
   }
 
   private ack(request: InvokeRequest, objectId: string, status: AckStatus, extra: { message?: string; row?: RowState } = {}): InvokeAck {

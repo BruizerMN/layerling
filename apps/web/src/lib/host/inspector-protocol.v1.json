@@ -196,7 +196,9 @@
     "optional": [
       "id",
       "shown",
-      "editText"
+      "editText",
+      "resettable",
+      "formula"
     ],
     "notes": "inspector.values rows must carry id; the row of an inspector.ack does not (rowId is in the ack)."
   },

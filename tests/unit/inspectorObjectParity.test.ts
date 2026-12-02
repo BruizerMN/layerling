@@ -40,7 +40,7 @@ function envFor(editor: Recorder, sc: { group?: boolean; canSeparateParts?: bool
   let atEdge = sc.cards?.positionAtEdge ?? false;
   return Object.assign(editor, {
     canOpenGroup: () => Boolean(sc.group), openGroup: () => editor.actions.push("openGroup"), canSeparateParts: () => Boolean(sc.canSeparateParts), separateParts: () => editor.actions.push("separateParts"),
-    setProportionLock: (v: boolean) => { editor.lock = v; }, getUpdateContext: () => ({ proportionLock: editor.lock, resizeAnchor: null }),
+    snapStepMm: () => 1, /* the golden mounts the React Inspector with snap 1 */ setProportionLock: (v: boolean) => { editor.lock = v; }, getUpdateContext: () => ({ proportionLock: editor.lock, resizeAnchor: null }),
     getPositionAtEdge: () => atEdge, setPositionAtEdge: (v: boolean) => { atEdge = v; },
   });
 }
@@ -92,7 +92,10 @@ describe("engine parity with the golden React Inspector", () => {
           if (row) {
             const typed = /^type (.*) (\+ leave|\+ Enter)$/.exec(it.input);
             if (typed) request = { op: "setValue", text: typed[1], openedWith: row.editText ?? null };
-            else if (it.input === "ArrowUp") request = { op: "step", dir: 1, text: row.editText ?? "", baseline: Number(row.value) };
+            else if (/^(Shift\+|Alt\+)?Arrow(Up|Down)$/.test(it.input)) {
+              const m = /^(Shift\+|Alt\+)?Arrow(Up|Down)$/.exec(it.input)!;
+              request = { op: "step", dir: m[2] === "Up" ? 1 : -1, modifiers: { shift: m[1] === "Shift+", alt: m[1] === "Alt+" }, text: row.editText ?? "", baseline: Number(row.value) };
+            }
             else if (it.input === "type 8 + Escape") request = null;      // Escape discards: nothing is sent
           }
         }
@@ -113,6 +116,7 @@ describe("engine parity with the golden React Inspector", () => {
     console.log(`SKIPPED (no engine row, no call made): ${JSON.stringify([...skippedControls])}`);
     // eslint-disable-next-line no-console
     console.log(`engine parity: ${compared} interactions compared, ${skipped} without an engine row, ${problems.length} differences`);
+    if (process.env.PARITY_ALL) { const by: Record<string, number> = {}; for (const p of problems) { const k = p.split("\n")[0].split(" | ").slice(2).join(" | ").replace(/:.*/, ""); by[k] = (by[k] ?? 0) + 1; } console.log("BYINPUT", JSON.stringify(by)); }
     expect(problems.slice(0, 25)).toEqual([]);
   }, 900_000);
 });

@@ -41,6 +41,34 @@ function rig(selected: string[]) {
 }
 
 describe("the object context (Build 0147, the development gate)", () => {
+  it("color rows carry the page's palette as options; values and acks state resettable and formula (Build 0148)", async () => {
+    const { transport, editor } = rig(["A"]);
+    transport.deliver("inspector.watch", { watching: true, handles: ["tabs", "project", "empty", "tool", "nested", "multi", "object"] });
+    const rows = transport.of("inspector.context").at(-1)!.payload.rows as Array<{ id: string; type: string; options?: Array<{ value: string }> }>;
+    expect(rows.find((r) => r.id === "shapeColor")?.options?.map((o) => o.value)).toEqual(["#d41721"]);
+    expect(rows.filter((r) => r.type !== "color").every((r) => r.type === "select" || r.options === undefined)).toBe(true);
+    transport.deliver("inspector.invoke", { opId: "o1", seq: 1, objectIds: ["A"], rowId: "height", op: "setValue", text: "37" });
+    await settle(editor);
+    const ack = transport.of("inspector.ack").at(-1)!.payload;
+    expect(ack.status).toBe("applied");
+    expect((ack.row as { resettable?: boolean }).resettable).toBe(true);
+    // what the host last heard about the row, from whichever message carried it (a structure change republishes the context; a plain value change sends values)
+    const heard = () => {
+      let last: boolean | undefined;
+      for (const m of transport.sent) {
+        const rows = (m.type === "inspector.context" || m.type === "inspector.values" ? m.payload.rows : []) as Array<{ id: string; resettable?: boolean }>;
+        const row = rows.find((r) => r.id === "height");
+        if (row) last = row.resettable;
+      }
+      return last;
+    };
+    expect(heard()).toBe(true);
+    transport.deliver("inspector.invoke", { opId: "o2", seq: 2, objectIds: ["A"], rowId: "height", op: "reset" });
+    await settle(editor);
+    expect((transport.of("inspector.ack").at(-1)!.payload.row as { resettable?: boolean }).resettable).toBe(false);
+    expect(heard()).toBe(false);
+  });
+
   it("a kind the native Inspector does not cover (Tier 2) keeps the page's own Inspector with the gate on: surface fallback, no rows, no notices", async () => {
     const editor = new FakeEditor([make("text", "T")], ["T"]);
     const transport = new FakeTransport();

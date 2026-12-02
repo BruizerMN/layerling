@@ -100,7 +100,10 @@ async function capture(sc: Scenario): Promise<Capture> {
       for (const v of TYPED) variants.push({ label: `type ${v} + leave`, run: async (c) => { await act(async () => { typeInto(c.el as HTMLInputElement, v); }); await act(async () => { (c.el as HTMLInputElement).blur(); }); } });
       variants.push({ label: "type 9 + Enter", run: async (c) => { await act(async () => { typeInto(c.el as HTMLInputElement, "9"); }); await act(async () => { c.el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); }); } });
       variants.push({ label: "type 8 + Escape", run: async (c) => { await act(async () => { typeInto(c.el as HTMLInputElement, "8"); }); await act(async () => { c.el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); }); await act(async () => { (c.el as HTMLInputElement).blur(); }); } });
-      variants.push({ label: "ArrowUp", run: async (c) => { await act(async () => { (c.el as HTMLInputElement).focus(); }); await act(async () => { c.el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })); }); await act(async () => { (c.el as HTMLInputElement).blur(); }); } });
+      for (const spec of ["ArrowUp", "ArrowDown", "Shift+ArrowUp", "Alt+ArrowUp"]) {
+        const [mods, arrow] = spec.includes("+") ? spec.split("+") : ["", spec];
+        variants.push({ label: spec, run: async (c) => { await act(async () => { (c.el as HTMLInputElement).focus(); }); await act(async () => { c.el.dispatchEvent(new KeyboardEvent("keydown", { key: arrow, shiftKey: mods === "Shift", altKey: mods === "Alt", bubbles: true })); }); await act(async () => { (c.el as HTMLInputElement).blur(); }); } });
+      }
     } else if (k.type === "toggle" || k.type === "button" || k.type === "radio") {
       variants.push({ label: "click", run: async (c) => { await act(async () => { c.el.click(); }); } });
     } else if (k.type === "name") {

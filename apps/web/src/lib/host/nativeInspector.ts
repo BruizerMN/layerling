@@ -208,7 +208,8 @@ export class NativeInspector {
     const shape = kind === "single" ? this.env.getShapes().find((s) => s.id === ids[0]) : undefined;
     // With the gate on, only kinds the native Inspector covers publish rows; the others keep the page's own Inspector (kind fallback).
     const native = !this.handles || nativeObjectSupported(shape);
-    const rows = kind === "single" && !blocked && native ? this.engine.describe(ids[0]) ?? [] : [];
+    const palette = this.surface?.colors.palette ?? [];
+    const rows = (kind === "single" && !blocked && native ? this.engine.describe(ids[0]) ?? [] : []).map((row) => (row.type === "color" && palette.length ? { ...row, options: palette.map((value) => ({ value, label: value })) } : row));
     const notices = this.handles && shape && !blocked && native ? objectNotices(shape) : [];
     const structureKey = JSON.stringify([kind, ids, rows.map(rowStructure), notices]);
     if (whole || structureKey !== this.structureKey) {
@@ -225,7 +226,7 @@ export class NativeInspector {
     const changed = rows.filter((row) => this.volatile.get(row.id) !== rowVolatile(row));
     if (changed.length === 0) return;
     for (const row of changed) this.volatile.set(row.id, rowVolatile(row));
-    this.send("inspector.values", { ctxId: this.ctxId, rev: this.rev, rows: changed.map((row) => ({ id: row.id, value: row.value, enabled: row.enabled, ...(row.shown !== undefined ? { shown: row.shown } : {}), ...(row.editText !== undefined ? { editText: row.editText } : {}) })) });
+    this.send("inspector.values", { ctxId: this.ctxId, rev: this.rev, rows: changed.map((row) => ({ id: row.id, value: row.value, enabled: row.enabled, ...(row.shown !== undefined ? { shown: row.shown } : {}), ...(row.editText !== undefined ? { editText: row.editText } : {}), ...(row.resettable !== undefined ? { resettable: row.resettable } : {}), ...(row.formula !== undefined ? { formula: row.formula } : {}) })) });
   }
 
   private lastIds: string[] = [];
