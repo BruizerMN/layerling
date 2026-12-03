@@ -1,4 +1,4 @@
-import { InspectorEngine, type InspectorEnv, type UpdateOutcome } from "@/lib/inspector/engine";
+import { InspectorEngine, sameData, type InspectorEnv, type UpdateOutcome } from "@/lib/inspector/engine";
 import { libraryShapeAssets, makeShapeFromAsset } from "@/lib/shapeCatalog";
 import { DEFAULT_WORKPLANE_WORKSPACE } from "@/lib/workplaneSettings";
 import { canonicalizeShape } from "@/lib/workplaneShapes";
@@ -11,7 +11,9 @@ export class FakeEditor implements InspectorEnv {
   history: number[] = [];
   holdDepth = 0;
   holdStart: WorkplaneShape[] | null = null;
-  holdChanged = false;
+  /** What a drag is begun in (the selection, open groups ...). */
+  context = "";
+  cancelNotices = 0;
   proportionLock = false;
   timers: Array<{ at: number; fn: () => void; handle: number }> = [];
   now = 0;
@@ -30,15 +32,27 @@ export class FakeEditor implements InspectorEnv {
     const canonical = canonicalizeShape({ ...shape, ...patch } as WorkplaneShape);
     if (JSON.stringify(canonical) === JSON.stringify(shape)) return { status: "unchanged" };
     this.shapes = this.shapes.map((s) => (s.id === id ? canonical : s));
-    if (this.holdDepth > 0) this.holdChanged = true; else this.history.push(this.history.length + 1);
+    if (this.holdDepth === 0) this.history.push(this.history.length + 1);
     return { status: "applied" };
   }
   holdInteraction(active: boolean) {
-    if (active) { if (this.holdDepth === 0) { this.holdStart = this.shapes; this.holdChanged = false; } this.holdDepth = 1; return; }
-    if (this.holdDepth === 1 && this.holdChanged) this.history.push(this.history.length + 1);
-    this.holdDepth = 0; this.holdChanged = false;
+    if (active) { if (this.holdDepth === 0) this.holdStart = this.shapes; this.holdDepth = 1; return; }
+    // as the editor: one step when the design differs from what it was when the hold began
+    if (this.holdDepth === 1 && !sameData(this.holdStart, this.shapes)) this.history.push(this.history.length + 1);
+    this.holdDepth = 0;
   }
-  cancelInteraction() { if (this.holdStart) this.shapes = this.holdStart; this.holdChanged = false; }
+  previewShape(base: WorkplaneShape, patch: Partial<WorkplaneShape>): { shape: WorkplaneShape } | { refused: string } {
+    if (base.locked && Object.keys(patch).some((k) => k !== "locked" && k !== "name" && k !== "hidden")) return { refused: "object locked" };
+    const canonical = canonicalizeShape({ ...base, ...patch } as WorkplaneShape);
+    return { shape: JSON.stringify(canonical) === JSON.stringify(base) ? base : canonical };
+  }
+  writeShape(shape: WorkplaneShape) {
+    if (this.holdDepth === 0 || !this.shapes.some((s) => s.id === shape.id)) return false;
+    this.shapes = this.shapes.map((s) => (s.id === shape.id ? shape : s));
+    return true;
+  }
+  gestureContext() { return this.context; }
+  noteGestureCancelled() { this.cancelNotices += 1; }
   setTimeout(fn: () => void, ms: number) { const handle = this.next++; this.timers.push({ at: this.now + ms, fn, handle }); return handle; }
   clearTimeout(handle: unknown) { this.timers = this.timers.filter((t) => t.handle !== handle); }
   advance(ms: number) { this.now += ms; const due = this.timers.filter((t) => t.at <= this.now); this.timers = this.timers.filter((t) => t.at > this.now); due.forEach((t) => t.fn()); }

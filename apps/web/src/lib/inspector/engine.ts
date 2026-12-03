@@ -42,10 +42,16 @@ export interface InspectorEnv {
   getPrinterPlay?(): number | null;
   /** Apply `patch` to the object `id`, as `updateShape` does (lock refusals, canonicalization, one history step), against the current state. */
   updateShape(id: string, patch: Partial<WorkplaneShape>): UpdateOutcome;
-  /** The continuous-edit hold (Undo, Redo and Save wait; one history step at the end). */
+  /** The continuous-edit hold (Undo, Redo and Save wait). Releasing it makes ONE history step, at once, when the design differs from what it was when the hold began; none otherwise. */
   holdInteraction(active: boolean): void;
-  /** A drag that is taken back: restore what the hold started from, no history step. */
-  cancelInteraction(): void;
+  /** Build 0150: what `patch` would make of `base`, with the editor's lock refusals and canonicalization, changing NOTHING. */
+  previewShape(base: WorkplaneShape, patch: Partial<WorkplaneShape>): { shape: WorkplaneShape } | { refused: string };
+  /** Build 0150: put `shape` in the place of the object with its id, inside the hold: no other object is touched, no history step of its own. False when there is no hold or no such object. */
+  writeShape(shape: WorkplaneShape): boolean;
+  /** Build 0150: what a drag was begun in (selection, open groups, history view). A different answer ends the drag. */
+  gestureContext?(): string;
+  /** Build 0150: a drag was taken back (Escape); the editor says so. */
+  noteGestureCancelled?(): void;
   /** The snap grid in millimetres (0 when off), for Shift-stepping a length. */
   snapStepMm(): number;
   /** Build 0147: what the group actions need from the editor (all optional: without them the rows are disabled). `canOpenGroup`/`canSeparateParts` say whether the action is available for this object now. */
@@ -128,7 +134,11 @@ export interface InvokeRequest {
   follows?: number;
 }
 
-export type AckStatus = "applied" | "unchanged" | "refused" | "stale" | "gone" | "unsupported";
+/**
+ * `superseded` (Build 0150): a drag value replaced by a newer one before it ran, or one that arrived after its drag was over. Not a failed edit.
+ * `interrupted` (Build 0150): the page ended the drag (the object or the context changed under it, or it was abandoned). What had been applied stays; nothing more is.
+ */
+export type AckStatus = "applied" | "unchanged" | "refused" | "stale" | "gone" | "unsupported" | "superseded" | "interrupted";
 export interface InvokeAck {
   opId: string;
   seq: number;
@@ -141,6 +151,57 @@ export interface InvokeAck {
 }
 
 const GESTURE_WATCHDOG_MS = 8000;
+/** How many finished drags are remembered, to answer what arrives late for them. */
+const FINISHED_GESTURES_KEPT = 8;
+
+/** Why the page ended a drag. Only the first two are worth telling the person: the others are things they did, or the host is gone. */
+export type InterruptReason = "changed" | "gone" | "context" | "edit" | "abandoned";
+const INTERRUPT_MESSAGES: Partial<Record<InterruptReason, string>> = {
+  changed: "The drag stopped: the object was changed meanwhile.",
+  gone: "The drag stopped: the object is no longer there.",
+};
+
+/** Structural equality of model data; shared parts (meshes) are recognized by identity. A property that is `undefined` counts as absent. */
+export function sameData(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (ArrayBuffer.isView(a) || ArrayBuffer.isView(b) || Array.isArray(a) || Array.isArray(b)) {
+    const x = a as ArrayLike<unknown>; const y = b as ArrayLike<unknown>;
+    if (x.length !== y.length) return false;
+    for (let i = 0; i < x.length; i += 1) if (!sameData(x[i], y[i])) return false;
+    return true;
+  }
+  const x = a as Record<string, unknown>; const y = b as Record<string, unknown>;
+  for (const key in x) if (!sameData(x[key], y[key])) return false;
+  for (const key in y) if (!(key in x) && y[key] !== undefined) return false;
+  return true;
+}
+
+interface Gesture {
+  id: string;
+  objectId: string;
+  rowId: string;
+  timer: unknown;
+  /** The object as it was when the drag began: every absolute value is applied to THIS (approved departure BD1). */
+  base: WorkplaneShape;
+  /** The object as this drag last left it; anything else found there was put there by someone else. */
+  last: WorkplaneShape;
+  /** Every state this drag has written: the editor can briefly show an older one again (architectural debt L1). */
+  own: WeakSet<WorkplaneShape>;
+  context: string;
+  /** The row's number in the field's units when the drag began. */
+  start: number;
+}
+
+/** A drag value that may be replaced by a newer one while it waits: an absolute input (pointer distance or value), never a step. */
+function replaceable(request: InvokeRequest): boolean {
+  return request.op === "gesture" && request.gesture?.phase === "change" && request.dir === undefined && request.text === undefined
+    && ((typeof request.pixels === "number" && Number.isFinite(request.pixels)) || (typeof request.value === "number" && Number.isFinite(request.value)));
+}
+
+function sameDrag(a: InvokeRequest, b: InvokeRequest): boolean {
+  return a.gesture?.id === b.gesture?.id && a.rowId === b.rowId && a.objectIds[0] === b.objectIds[0];
+}
 /** Rows that are axes of one measure (Build 0147). Size is the Properties section's length, width and height. */
 const CLUSTERS: Record<string, [string, number]> = {
   positionX: ["position", 0], positionY: ["position", 1], positionZ: ["position", 2],
@@ -167,7 +228,10 @@ export class InspectorEngine {
   private queue: Promise<unknown> = Promise.resolve();
   /** What the last number edit of each object row produced, by the host's seq: a step made before its answer arrived may continue from exactly that (and only that). */
   private lastEdits = new Map<string, { seq: number; model: number; shown: string }>();
-  private gesture: { id: string; objectId: string; rowId: string; timer: unknown; start: number | null } | null = null;
+  private gesture: Gesture | null = null;
+  private finished = new Map<string, InterruptReason | "closed">();
+  /** The drag value waiting in the queue that a newer one may replace; any other queued work ends the run, so order is kept. */
+  private waiting: { request: InvokeRequest; superseded: boolean } | null = null;
   private disposed = false;
 
   constructor(env: InspectorEnv) {
@@ -183,7 +247,17 @@ export class InspectorEngine {
 
   /** Process one edit after every edit before it. Resolves with its acknowledgement. */
   invoke(request: InvokeRequest): Promise<InvokeAck> {
-    const run = this.queue.then(() => this.apply(request));
+    // Traffic for the open drag, even while it waits its turn, shows the host is there.
+    if (this.gesture && request.gesture?.id === this.gesture.id) this.arm(this.gesture);
+    const slot = { request, superseded: false };
+    if (replaceable(request)) {
+      if (this.waiting && sameDrag(this.waiting.request, request)) this.waiting.superseded = true;
+      this.waiting = slot;
+    } else this.waiting = null;
+    const run = this.queue.then(() => {
+      if (this.waiting === slot) this.waiting = null;
+      return slot.superseded ? this.ack(request, request.objectIds[0] ?? "", "superseded") : this.apply(request);
+    });
     // the answer goes out at once; only the NEXT queued edit (and a flush) waits for the render
     this.queue = run.then((ack) => (ack.status === "applied" ? this.env.afterRender?.() : undefined)).catch(() => undefined);
     return run;
@@ -192,12 +266,14 @@ export class InspectorEngine {
   /** A barrier: resolves once every edit sent before it has been applied (Save, close and group operations wait for it). */
   /** Runs `work` in the queue's order, after every earlier edit and before any later one (surface actions: rename a nested object, Hole, Unhide All...). */
   enqueue<T>(work: () => T): Promise<T> {
+    this.waiting = null;
     const run = this.queue.then(() => work());
     this.queue = run.catch(() => undefined);
     return run;
   }
 
   flush(): Promise<void> {
+    this.waiting = null;
     const run = this.queue.then(() => undefined);
     this.queue = run;
     return run;
@@ -205,7 +281,18 @@ export class InspectorEngine {
 
   dispose() {
     this.disposed = true;
-    this.endGesture(false);
+    this.finish("closed");
+  }
+
+  /** End the drag where it is: what has been applied stays (its own history step), nothing is restored and nothing more is applied. Synchronous: the editor calls it just before another change. */
+  interrupt(reason: InterruptReason = "edit") {
+    this.finish(reason);
+  }
+
+  /** The editor changed: end the drag if its object or its context is no longer what it was. */
+  checkGesture() {
+    const why = this.gesture ? this.conflict(this.gesture) : null;
+    if (why) this.finish(why);
   }
 
   /** True while a continuous edit holds the document. */
@@ -233,10 +320,10 @@ export class InspectorEngine {
     };
   }
 
-  private rows(shape: WorkplaneShape, sink: { outcome: UpdateOutcome | null; formula: { id: string; text: string | null } | null } | undefined): EngineRow[] {
+  private rows(shape: WorkplaneShape, sink: { outcome: UpdateOutcome | null; formula: { id: string; text: string | null } | null } | undefined, apply?: ShapeInspectorUpdate): EngineRow[] {
     const workspace = this.env.getWorkspace();
     const box = sink ?? { outcome: null, formula: null };
-    const onUpdate = this.makeOnUpdate(shape, box);
+    const onUpdate = apply ?? this.makeOnUpdate(shape, box);
     const locked = Boolean(shape.locked);
     const frozen = locked || holdsShapeLock(shape);
     const defaults = propertyDefaultsForShape(shape, workspace, this.env.getPrinterPlay?.() ?? null)?.main;
@@ -342,6 +429,8 @@ export class InspectorEngine {
     const objectId = request.objectIds[0] ?? "";
     if (this.disposed) return this.ack(request, objectId, "refused", { message: "disposed" });
     if (request.op === "gesture") return this.applyGesture(request, objectId);
+    // Any other edit while a drag is open ends the drag first: the drag's work is one history step, this edit makes its own.
+    this.interrupt("edit");
     const shape = this.shape(objectId);
     if (!shape) return this.ack(request, objectId, "gone");
     const sink: { outcome: UpdateOutcome | null; formula: { id: string; text: string | null } | null } = { outcome: null, formula: null };
@@ -459,62 +548,139 @@ export class InspectorEngine {
   private applyGesture(request: InvokeRequest, objectId: string): InvokeAck {
     const gesture = request.gesture;
     if (!gesture) return this.ack(request, objectId, "refused", { message: "gesture needs a phase" });
-    const shape = this.shape(objectId);
-    if (gesture.phase === "begin") {
-      if (!shape) return this.ack(request, objectId, "gone");
-      if (this.gesture) this.endGesture(true);
-      this.env.holdInteraction(true);
-      const begun = this.rows(shape, undefined).find((entry) => entry.id === request.rowId);
-      this.gesture = { id: gesture.id, objectId, rowId: request.rowId, timer: this.armWatchdog(), start: begun?.numeric?.controlValue ?? null };
-      return this.ack(request, objectId, "applied", { row: this.state(shape, request.rowId) });
+    if (gesture.phase === "begin") return this.beginGesture(request, objectId, gesture.id);
+    const open = this.gesture;
+    if (!open || open.id !== gesture.id) return this.late(request, objectId, gesture.id);
+    if (objectId !== open.objectId || request.rowId !== open.rowId) return this.ack(request, objectId, "refused", { message: "that drag is for another property" });
+    this.arm(open);
+    const why = this.conflict(open);
+    if (why) {
+      this.finish(why);
+      return this.late(request, objectId, open.id);
     }
-    if (!this.gesture || this.gesture.id !== gesture.id) return this.ack(request, objectId, "refused", { message: "no such gesture" });
-    this.rearm();
-    if (gesture.phase === "change") {
-      if (typeof request.pixels === "number") {
-        const row = shape ? this.rows(shape, undefined).find((entry) => entry.id === request.rowId) : undefined;
-        if (!shape || !row?.numeric || this.gesture.start === null || !Number.isFinite(request.pixels)) return this.ack(request, objectId, "refused", { message: "not a draggable field" });
-        const next = scrubNumericEntry(row.numeric, this.gesture.start, request.pixels, { shift: false, ctrl: false, alt: false, ...request.modifiers }, this.env.snapStepMm(), this.env.getWorkspace());
-        return this.applyInner({ ...request, op: "setValue", value: next.modelValue, text: undefined, pixels: undefined }, objectId);
+    if (gesture.phase === "change") return this.changeGesture(open, request);
+    if (gesture.phase === "cancel") {
+      // Only the dragged object goes back, and only because nothing else has touched it (checked above).
+      if (!sameData(this.shape(objectId), open.base)) {
+        if (!this.env.writeShape(open.base)) {
+          this.finish("changed");
+          return this.late(request, objectId, open.id);
+        }
+        this.env.noteGestureCancelled?.();
       }
-      const inner = this.applyInner({ ...request, op: request.text !== undefined || typeof request.value === "number" ? "setValue" : "step" }, objectId);
-      return inner;
     }
-    if (gesture.phase === "end") {
-      this.endGesture(true);
-      const after = this.shape(objectId);
-      return this.ack(request, objectId, "applied", { row: after ? this.state(after, request.rowId) : undefined });
+    this.finish("closed");
+    return this.ack(request, objectId, "applied", { row: this.stateOf(objectId, request.rowId) });
+  }
+
+  private beginGesture(request: InvokeRequest, objectId: string, id: string): InvokeAck {
+    const shape = this.shape(objectId);
+    if (!shape) return this.ack(request, objectId, "gone");
+    const row = this.rows(shape, undefined).find((entry) => entry.id === request.rowId);
+    if (!row) return this.ack(request, objectId, "gone");
+    if (!row.enabled) return this.ack(request, objectId, "refused", { message: "disabled", row: this.state(shape, request.rowId) });
+    if (!row.numeric) return this.ack(request, objectId, "refused", { message: "not a draggable field" });
+    this.interrupt("edit");   // one drag at a time
+    this.env.holdInteraction(true);
+    const base = this.shape(objectId) ?? shape;
+    const open: Gesture = { id, objectId, rowId: request.rowId, timer: null, base, last: base, own: new WeakSet([base]), context: this.env.gestureContext?.() ?? "", start: row.numeric.controlValue };
+    this.gesture = open;
+    this.arm(open);
+    return this.ack(request, objectId, "applied", { row: this.state(base, request.rowId) });
+  }
+
+  /** Something for a drag that is not open: after the page ended it, say so; after it was finished, it is merely late. */
+  private late(request: InvokeRequest, objectId: string, id: string): InvokeAck {
+    const how = this.finished.get(id);
+    if (!how) return this.ack(request, objectId, "refused", { message: "no such gesture" });
+    const row = this.stateOf(objectId, request.rowId);
+    if (how === "closed") return this.ack(request, objectId, "superseded", { row });
+    const message = request.gesture?.phase === "cancel" && how === "changed" ? "Not restored: the object was changed meanwhile." : INTERRUPT_MESSAGES[how];
+    return this.ack(request, objectId, "interrupted", { message, row });
+  }
+
+  private conflict(open: Gesture): InterruptReason | null {
+    const current = this.shape(open.objectId);
+    if (!current) return "gone";
+    if (current !== open.last && !open.own.has(current) && !sameData(current, open.last)) return "changed";
+    if ((this.env.gestureContext?.() ?? "") !== open.context) return "context";
+    return null;
+  }
+
+  /**
+   * One value of a drag. An absolute value (pointer distance, value) is applied to the object AS IT WAS WHEN THE DRAG BEGAN, so the result depends on where the drag is, not on where it has been
+   * (BD1). A step is relative by nature and applies to the object as it is now.
+   */
+  private changeGesture(open: Gesture, request: InvokeRequest): InvokeAck {
+    const objectId = open.objectId;
+    const current = this.shape(objectId) as WorkplaneShape;
+    const relative = request.dir !== undefined && request.text === undefined && request.value === undefined && request.pixels === undefined;
+    const source = relative ? current : open.base;
+    let working = source;
+    let refusal: string | null = null;
+    let formula: { id: string; text: string | null } | null = null;
+    const onUpdate: ShapeInspectorUpdate = (patch, options) => {
+      const pending = formula;
+      formula = null;
+      const full = pending ? { ...patch, formulas: withFieldFormula(working.formulas, pending.id, pending.text) } : patch;
+      const result = this.env.previewShape(working, inspectorPatchFor(working, full, options, this.env.getUpdateContext()));
+      if ("refused" in result) refusal = result.refused;
+      else working = result.shape;
+    };
+    const row = this.rows(source, undefined, onUpdate).find((entry) => entry.id === request.rowId);
+    if (!row?.numeric || !row.enabled) return this.ack(request, objectId, "refused", { message: "disabled", row: this.state(current, request.rowId) });
+    const range = row.config as RangePropertyConfig;
+    const numeric = row.numeric;
+    const modifiers = { shift: false, ctrl: false, alt: false, ...request.modifiers };
+    let model: number;
+    if (typeof request.pixels === "number") {
+      if (!Number.isFinite(request.pixels)) return this.ack(request, objectId, "refused", { message: "not a draggable field" });
+      model = scrubNumericEntry(numeric, open.start, request.pixels, modifiers, this.env.snapStepMm(), this.env.getWorkspace()).modelValue;
+    } else if (relative) {
+      model = stepNumericEntry(numeric, "", request.dir ?? 1, modifiers, this.env.snapStepMm(), this.env.getWorkspace()).modelValue;
+    } else if (request.text !== undefined) {
+      const entry = interpretNumericEntry(row.id, numeric, request.text, request.openedWith ?? null);
+      if (entry.kind === "unchanged") model = range.value;
+      else {
+        model = entry.modelValue;
+        if (!row.noFormula) formula = { id: row.id, text: entry.formula };
+      }
+    } else if (typeof request.value === "number" && Number.isFinite(request.value)) model = numeric.clampModel(request.value);
+    else return this.ack(request, objectId, "refused", { message: "no value" });
+    range.onChange(model);
+    if (refusal !== null) return this.ack(request, objectId, "refused", { message: refusal, row: this.state(current, request.rowId) });
+    // Back at the value the drag started from: the object exactly as it was, dependent values included.
+    const back = !relative && Math.abs(model - range.value) <= Math.max(5e-5, Math.abs(range.value) * 1e-9);
+    const next = back || sameData(working, open.base) ? open.base : working;
+    if (sameData(next, current)) return this.ack(request, objectId, "unchanged", { row: this.state(current, request.rowId) });
+    if (!this.env.writeShape(next)) {
+      this.finish("changed");
+      return this.late(request, objectId, open.id);
     }
-    // cancel
-    this.endGesture(false);
-    const after = this.shape(objectId);
-    return this.ack(request, objectId, "applied", { row: after ? this.state(after, request.rowId) : undefined });
+    open.last = next;
+    open.own.add(next);
+    return this.ack(request, objectId, "applied", { row: this.stateOf(objectId, request.rowId) });
   }
 
-  private applyInner(request: InvokeRequest, objectId: string): InvokeAck {
-    return this.apply({ ...request, gesture: undefined });
+  private stateOf(objectId: string, rowId: string): RowState | undefined {
+    const shape = this.shape(objectId);
+    return shape ? this.state(shape, rowId) : undefined;
   }
 
-  private armWatchdog(): unknown {
-    return this.env.setTimeout(() => {
-      // A hold that nobody ended (the host failed, the window went away): the page ends it, so Undo, Redo and Save are never blocked for good.
-      this.endGesture(true);
-    }, this.env.gestureWatchdogMs ?? GESTURE_WATCHDOG_MS);
+  /** (Re)start the watchdog: a hold nobody ends (the host failed, the window went away) is ended by the page, so Undo, Redo and Save are never blocked for good. */
+  private arm(open: Gesture) {
+    if (open.timer !== null) this.env.clearTimeout(open.timer);
+    open.timer = this.env.setTimeout(() => this.finish("abandoned"), this.env.gestureWatchdogMs ?? GESTURE_WATCHDOG_MS);
   }
 
-  private rearm() {
-    if (!this.gesture) return;
-    this.env.clearTimeout(this.gesture.timer);
-    this.gesture.timer = this.armWatchdog();
-  }
-
-  /** End the hold: `keep` true finishes it (one history step), false takes it back (no step). */
-  private endGesture(keep: boolean) {
-    const gesture = this.gesture;
-    if (!gesture) return;
+  /** Close the drag and release the hold: what is in the design stays, as one history step when it differs from the start. */
+  private finish(how: InterruptReason | "closed") {
+    const open = this.gesture;
+    if (!open) return;
     this.gesture = null;
-    this.env.clearTimeout(gesture.timer);
-    if (!keep) this.env.cancelInteraction();
+    if (open.timer !== null) this.env.clearTimeout(open.timer);
+    this.finished.set(open.id, how);
+    if (this.finished.size > FINISHED_GESTURES_KEPT) this.finished.delete(this.finished.keys().next().value as string);
     this.env.holdInteraction(false);
   }
 }

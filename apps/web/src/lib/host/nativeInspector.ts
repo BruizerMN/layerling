@@ -124,6 +124,8 @@ export class NativeInspector {
 
   /** The editor changed (objects, selection or settings): publish, if anyone is looking. */
   notify() {
+    // Build 0150: whatever changed may have ended an open drag (its object or context is not what it was).
+    this.engine.checkGesture();
     if (!this.watching || this.pending !== null) return;
     this.pending = this.env.setTimeout(() => {
       this.pending = null;
@@ -152,6 +154,8 @@ export class NativeInspector {
       this.handles = this.watching && event.payload.handles ? new Set(event.payload.handles.filter((h): h is SurfaceHandle => (SURFACE_HANDLES as readonly string[]).includes(h))) : null;
       setSurfaceHandles(this.handles ? [...this.handles] : []);
       this.surfaceKey = "";
+      // Build 0150: nobody is looking any more: an open drag ends, after the values already sent have been applied.
+      if (!this.watching) void this.engine.enqueue(() => this.engine.interrupt("context"));
       // Turning it on makes the page publish the whole context again.
       if (this.watching) this.publish(true);
       return;

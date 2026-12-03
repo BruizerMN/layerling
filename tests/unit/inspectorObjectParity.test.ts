@@ -33,7 +33,10 @@ class Recorder extends FakeEditor {
   updates: Array<{ id: string; patch: Partial<WorkplaneShape> }> = [];
   actions: string[] = [];
   lock = false;
-  override updateShape(id: string, patch: Partial<WorkplaneShape>) { this.updates.push({ id, patch: JSON.parse(JSON.stringify(patch, (_k, v) => (v === undefined ? null : v))) }); return super.updateShape(id, patch); }
+  private record(id: string, patch: Partial<WorkplaneShape>) { this.updates.push({ id, patch: JSON.parse(JSON.stringify(patch, (_k, v) => (v === undefined ? null : v))) }); }
+  override updateShape(id: string, patch: Partial<WorkplaneShape>) { this.record(id, patch); return super.updateShape(id, patch); }
+  // Build 0150: a drag's patch goes through the preview, from the object as it was when the drag began.
+  override previewShape(base: WorkplaneShape, patch: Partial<WorkplaneShape>) { this.record(base.id, patch); return super.previewShape(base, patch); }
 }
 
 function envFor(editor: Recorder, sc: { group?: boolean; canSeparateParts?: boolean; cards?: Record<string, boolean> }) {

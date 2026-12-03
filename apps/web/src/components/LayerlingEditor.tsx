@@ -1361,7 +1361,7 @@ function selectedIdsAfter(current: string[], id: string | string[] | null, mode:
 }
 
 /** A change from the settings panel on one shape, as `updateShape` makes it - and the two gears of "Fit module" (#645). */
-function shapeWithInspectorPatch(shape: WorkplaneShape, cleanedPatch: Partial<WorkplaneShape>, bakeTransform = false) {
+export function shapeWithInspectorPatch(shape: WorkplaneShape, cleanedPatch: Partial<WorkplaneShape>, bakeTransform = false) {
   // Ein Bauwert an einem gedrehten Koerper heisst: neu bauen, nicht
   // das Netz verbiegen. Ein Zug am Anfasser trifft dagegen nur den
   // Rahmen und laesst das gebackene Netz in Ruhe.
@@ -3775,6 +3775,12 @@ export function LayerlingEditor({
   // Build 0142: why the last commit was refused (the Inspector bridge reports it); the notice itself cannot be read synchronously.
   const lastCommitRefusalRef = useRef("");
   const updateProjectInteractionActiveRef = useRef<(active: boolean) => void>(() => undefined);
+  /** Build 0150: set exactly while a native Inspector drag holds the interaction; calling it ends that drag where it is (its work becomes its own history step). Null otherwise, so nothing changes without one. */
+  const inspectorDragRef = useRef<(() => void) | null>(null);
+  const flushInteractionHistoryRef = useRef<() => void>(() => undefined);
+  const previewShapeUpdateRef = useRef<(base: WorkplaneShape, patch: ShapeUpdatePatch) => { shape: WorkplaneShape } | { refused: string }>(() => ({ refused: "" }));
+  const writeHeldShapeRef = useRef<(shape: WorkplaneShape) => boolean>(() => false);
+  const noteDragCancelledRef = useRef<() => void>(() => undefined);
   const cancelInteractionRef = useRef<() => void>(() => undefined);
   const applyShapeUpdateRef = useRef<(id: string, patch: ShapeUpdatePatch) => InspectorUpdateOutcome>(() => ({ status: "refused" }));
   const projectInfoRef = useRef({ projectId: projectId ?? null, projectName, projectCreatedAt });
@@ -5605,6 +5611,14 @@ export function LayerlingEditor({
     appendHistoryEntry(entry);
   }, [appendHistoryEntry]);
 
+  /** Build 0150: write the step a released hold still owes, now instead of on the next turn of the event loop. */
+  const flushInteractionHistory = useCallback(() => {
+    if (interactionHistoryTimerRef.current === null) return;
+    window.clearTimeout(interactionHistoryTimerRef.current);
+    interactionHistoryTimerRef.current = null;
+    finalizeInteractionHistory();
+  }, [finalizeInteractionHistory]);
+
   useEffect(() => {
     if (projectInteractionActive || !pendingProjectShapesRef.current) {
       return;
@@ -5622,7 +5636,8 @@ export function LayerlingEditor({
   const interactionStartShapesRef = useRef<WorkplaneShape[] | null>(null);
   const cancelInteraction = useCallback(() => {
     const start = interactionStartShapesRef.current;
-    if (!start || !projectInteractionActiveRef.current) return;
+    // Build 0150: this restores EVERY object; a native Inspector drag takes back its own object only, through its own cancel.
+    if (inspectorDragRef.current || !start || !projectInteractionActiveRef.current) return;
     shapesRef.current = start;
     setShapes(start);
     syncProjectShapes(start);
@@ -5633,6 +5648,9 @@ export function LayerlingEditor({
 
   const updateProjectInteractionActive = useCallback(
     (active: boolean) => {
+      // Build 0150: another drag taking the hold ends the Inspector's first; and while the Inspector's drag holds, nobody else's release ends it.
+      if (active) inspectorDragRef.current?.();
+      else if (inspectorDragRef.current) return;
       if (active) {
         if (interactionHistoryTimerRef.current !== null) {
           window.clearTimeout(interactionHistoryTimerRef.current);
@@ -5664,6 +5682,8 @@ export function LayerlingEditor({
 
   updateProjectInteractionActiveRef.current = updateProjectInteractionActive;
   cancelInteractionRef.current = cancelInteraction;
+  flushInteractionHistoryRef.current = flushInteractionHistory;
+  noteDragCancelledRef.current = () => setNotice(t("status.dragCancelled"));
 
   const updateProjectWorkspaceSettings = useCallback(
     (settings: { workspace: WorkplaneWorkspaceSettings; snap: GridSize }) => {
@@ -5832,6 +5852,8 @@ export function LayerlingEditor({
         const selectionAfter = validSelection;
         setViewIsolation((current) => isolationAfterCommit(withIsolationPause(current), { before: idsBefore, after: idsAfter, selectionBefore, selectionAfter }));
       }
+      // Build 0150: a change about to be committed while a native Inspector drag is open ends the drag first: the drag's work is one step, this change another.
+      if (inspectorDragRef.current && (nextNotes !== notesRef.current || canonicalNext.length !== shapesRef.current.length || canonicalNext.some((shape, index) => shape !== shapesRef.current[index]))) inspectorDragRef.current();
       shapesRef.current = canonicalNext;
       selectedIdsRef.current = validSelection;
       notesRef.current = nextNotes;
@@ -7475,6 +7497,8 @@ export function LayerlingEditor({
         setNotice(t("status.shapeLockRefused"));
         return { status: "refused", message: t("status.shapeLockRefused") };
       }
+      // Build 0150: any other update ends an open Inspector drag first (the drag itself writes through `writeHeldShape`).
+      inspectorDragRef.current?.();
       const bakeTransform = Boolean(patch.bakeTransform);
       const cleanedPatch = cleanShapePatch(patch);
       if (cleanedPatch.sketchRevolve) {
@@ -7526,6 +7550,28 @@ export function LayerlingEditor({
     [commitShapes, scheduleRevolveShapeUpdate, scheduleSketchFillUpdate, setNotice],
   );
   applyShapeUpdateRef.current = applyShapeUpdate;
+  /** Build 0150: what a patch would make of an object, with the refusals of `applyShapeUpdate`, changing nothing: a drag computes each value from the object as it was when it began. */
+  previewShapeUpdateRef.current = (base, patch) => {
+    if (base.locked && patch.locked !== false && Object.keys(patch).some((key) => !LOCKED_SHAPE_PATCH_KEYS.has(key))) return { refused: t("status.objectLocked") };
+    if (base.shapeLocked && !patchFitsShapeLock(patch)) return { refused: t("status.shapeLockRefused") };
+    const cleaned = cleanShapePatch(patch);
+    // A body that is built again in the background cannot be dragged.
+    if ((cleaned.sketchRevolve || cleaned.sketchProfile) && base.sketchProfile && base.sketchOperation !== "sweep") return { refused: "That value cannot be changed by dragging." };
+    const next = shapeWithInspectorPatch(base, cleaned, Boolean(patch.bakeTransform));
+    return { shape: workplaneShapesEqual(base, next) ? base : next };
+  };
+  /** Build 0150: put one object in its place inside the Inspector drag's hold. No other object is touched. */
+  writeHeldShapeRef.current = (shape) => {
+    if (!inspectorDragRef.current || !projectInteractionActiveRef.current) return false;
+    const index = shapesRef.current.findIndex((candidate) => candidate.id === shape.id);
+    if (index < 0) return false;
+    const next = shapesRef.current.slice();
+    next[index] = shape;
+    interactionHistoryChangedRef.current = true;
+    shapesRef.current = next;
+    setShapes(next);
+    return true;
+  };
   const updateShape = useCallback(
     (id: string, patch: ShapeUpdatePatch) => {
       applyShapeUpdate(id, patch);
@@ -20136,8 +20182,21 @@ export function LayerlingEditor({
         const timer = window.setTimeout(() => { renderWaitersRef.current = renderWaitersRef.current.filter((other) => other !== entry); resolve(); }, 250);
         renderWaitersRef.current.push(entry);
       }),
-      holdInteraction: (active) => updateProjectInteractionActiveRef.current(active),
-      cancelInteraction: () => cancelInteractionRef.current(),
+      holdInteraction: (active) => {
+        if (active) {
+          updateProjectInteractionActiveRef.current(true);
+          inspectorDragRef.current = () => nativeInspectorRef.current?.inspectorEngine.interrupt("edit");
+          return;
+        }
+        inspectorDragRef.current = null;
+        updateProjectInteractionActiveRef.current(false);
+        // The drag's history step is written now, so an Undo that follows at once takes exactly it.
+        flushInteractionHistoryRef.current();
+      },
+      previewShape: (base, patch) => previewShapeUpdateRef.current(base, patch),
+      writeShape: (shape) => writeHeldShapeRef.current(shape),
+      gestureContext: () => JSON.stringify([selectedIdsRef.current, openGroupsRef.current.map((level) => level.original.id), historyViewStateRef.current !== null]),
+      noteGestureCancelled: () => noteDragCancelledRef.current(),
       snapStepMm: () => snapGridStep(snapGridRef.current),
       setTimeout: (fn, ms) => window.setTimeout(fn, ms),
       clearTimeout: (handle) => window.clearTimeout(handle as number),
@@ -20179,7 +20238,7 @@ export function LayerlingEditor({
   }, [hasNativeDocument]);
   useEffect(() => {
     nativeInspectorRef.current?.notify();
-  }, [shapes, selectedIds, workspaceSettings]);
+  }, [shapes, selectedIds, workspaceSettings, openGroups, historyViewState]);
   useEffect(() => {
     if (!nativeDocument) return;
     return onNativeObjectsInvoke((command) => {
