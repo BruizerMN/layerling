@@ -170,7 +170,13 @@ export class NativeInspector {
     }
     if (event.type === "inspector.flush" && this.documentId(event)) {
       const token = event.payload.token;
-      void this.engine.flush().then(() => this.send("inspector.flushed", { token }));
+      void this.engine.flush().then(() => {
+        const reply = () => this.send("inspector.flushed", { token });
+        if (!this.env.reportDocumentState) return void reply();
+        // Build 0150: on hearing this the host may close or quit, and asks about saving only if it has been told the document is modified: say that first.
+        this.env.reportDocumentState();
+        this.env.setTimeout(reply, 0);
+      });
     }
   }
 

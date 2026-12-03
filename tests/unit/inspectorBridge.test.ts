@@ -95,6 +95,22 @@ function rig(selected: string[] = ["A"]) {
   return { editor, transport, inspector };
 }
 
+describe("NativeInspector page bridge (Build 0150)", () => {
+  it("a flush says what the document now is BEFORE it answers, so that closing right after a drag still asks about saving", async () => {
+    const { editor, transport } = rig();
+    const order: string[] = [];
+    // As the editor does it: the report is itself sent on a timer.
+    Object.assign(editor, { reportDocumentState: () => { editor.setTimeout(() => order.push("document.changed"), 0); } });
+    const send = transport.send.bind(transport);
+    transport.send = (type: string, payload: Record<string, unknown>) => { if (type === "inspector.flushed") order.push(type); return send(type as never, payload as never); };
+    transport.deliver("inspector.flush", { token: "t1" });
+    await flushMicrotasks();
+    expect(order).toEqual([]);                       // not answered yet
+    editor.advance(0);
+    expect(order).toEqual(["document.changed", "inspector.flushed"]);
+  });
+});
+
 describe("NativeInspector page bridge (Build 0142)", () => {
   it("publishes nothing until the host watches, then the whole context; a hidden Inspector costs nothing", async () => {
     const { editor, transport, inspector } = rig();

@@ -52,6 +52,8 @@ export interface InspectorEnv {
   gestureContext?(): string;
   /** Build 0150: a drag was taken back (Escape); the editor says so. */
   noteGestureCancelled?(): void;
+  /** Build 0150: tell the host now what the document is (modified or not), instead of after the next render. */
+  reportDocumentState?(): void;
   /** The snap grid in millimetres (0 when off), for Shift-stepping a length. */
   snapStepMm(): number;
   /** Build 0147: what the group actions need from the editor (all optional: without them the rows are disabled). `canOpenGroup`/`canSeparateParts` say whether the action is available for this object now. */

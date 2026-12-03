@@ -20197,6 +20197,7 @@ export function LayerlingEditor({
       writeShape: (shape) => writeHeldShapeRef.current(shape),
       gestureContext: () => JSON.stringify([selectedIdsRef.current, openGroupsRef.current.map((level) => level.original.id), historyViewStateRef.current !== null]),
       noteGestureCancelled: () => noteDragCancelledRef.current(),
+      reportDocumentState: () => { nativeTrackerRef.current?.update(nativeSignature()); },
       snapStepMm: () => snapGridStep(snapGridRef.current),
       setTimeout: (fn, ms) => window.setTimeout(fn, ms),
       clearTimeout: (handle) => window.clearTimeout(handle as number),
