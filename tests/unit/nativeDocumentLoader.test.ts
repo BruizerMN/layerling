@@ -144,3 +144,36 @@ describe("the native open path stays out of the browser library", () => {
     });
   }
 });
+
+describe("what a handed-over file may be (Build 0152)", () => {
+  const load = async (intent: FileDocumentDescriptor["intent"], over: Partial<LylRestoredProject> = {}, fail?: Error) => {
+    const importLyl = vi.fn(async () => {
+      if (fail) throw fail;
+      return restored(over);
+    });
+    const state = await loadNativeDocument(
+      { ...file, ...(intent ? { intent } : {}) },
+      { importLyl, relieve: async (project) => ({ project, relieved: 0 }), fetchBytes: async () => new Uint8Array(4), createId: () => "fresh-id", appPrefs: () => ({}) as never },
+    );
+    return { state, importLyl };
+  };
+
+  it("opens only a Hundchen document, imports only a Layerling file, recovers either", async () => {
+    expect((await load(undefined)).importLyl).toHaveBeenCalledWith(expect.anything(), { accept: "native" });
+    expect((await load("open")).importLyl).toHaveBeenCalledWith(expect.anything(), { accept: "native" });
+    expect((await load("recovery")).importLyl).toHaveBeenCalledWith(expect.anything(), { accept: "any" });
+    expect((await load("layerling-import")).importLyl).toHaveBeenCalledWith(expect.anything(), { accept: "layerling", currentStateOnly: true });
+  });
+
+  it("gives an imported design an identity of its own and passes on what was left out", async () => {
+    const imported = (await load("layerling-import", { omitted: ["named selections"] })).state;
+    expect(imported.documentProjectId).toBe("fresh-id");
+    expect(imported.omitted).toEqual(["named selections"]);
+    expect((await load("open")).state.documentProjectId).toBe("project-original-id");
+  });
+
+  it("does not call a damaged Hundchen document a .lyl file", async () => {
+    await expect(load("open", {}, new Error(".lyl package is missing its ZIP directory"))).rejects.toThrow("document package is missing its ZIP directory");
+    await expect(load("layerling-import", {}, new Error(".lyl package is missing its ZIP directory"))).rejects.toThrow(".lyl package is missing");
+  });
+});

@@ -160,7 +160,11 @@ async function openFileDocument(
   options.onPhase?.("unpack");
   // Open takes a Hundchen document and nothing else; a Layerling file comes in only through Import, checked strictly.
   const importing = descriptor.intent === "layerling-import";
-  const parsed = await deps.importLyl(bytes, importing ? { accept: "layerling", currentStateOnly: true } : { accept: descriptor.intent === "recovery" ? "any" : "native" });
+  const parsed = await deps.importLyl(bytes, importing ? { accept: "layerling", currentStateOnly: true } : { accept: descriptor.intent === "recovery" ? "any" : "native" }).catch((error: unknown) => {
+    // The package reader names Layerling's extension; a Hundchen document that is damaged must not be called a `.lyl` file.
+    if (!importing && error instanceof Error) throw new Error(error.message.replace(/\.lyl (package|file)/g, "document $1"));
+    throw error;
+  });
   bytes = null; // the package is no longer needed; the parser copied what it keeps
   options.onPhase?.("build");
   const t2 = now();
