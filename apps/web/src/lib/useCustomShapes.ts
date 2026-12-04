@@ -80,6 +80,8 @@ export interface CustomShapesOptions {
   placementWorkplaneRef: { current: PlacementWorkplane };
   /** Where a shape put in without a spot lands: the middle of the active build plate (#1514). */
   newShapeOrigin?: (workplane: PlacementWorkplane) => PlacementPoint;
+  /** Build 0152 (native app): a file brought in from disk must be a Layerling file, checked strictly. */
+  layerlingFilesOnly?: boolean;
 }
 
 /**
@@ -254,7 +256,7 @@ export function useCustomShapes(options: CustomShapesOptions) {
     const sourceProjectId = projectInfoRef.current.projectId;
     setNotice(t("status.validatingFile", { name: file.name }), true);
     try {
-      const restored = await importLylProject(await file.arrayBuffer());
+      const restored = await importLylProject(await file.arrayBuffer(), options.layerlingFilesOnly ? { accept: "layerling" } : {});
       if (projectInfoRef.current.projectId !== sourceProjectId) {
         setNotice(t("status.importCancelled", { count: 1 }));
         return false;
@@ -265,6 +267,7 @@ export function useCustomShapes(options: CustomShapesOptions) {
       }
       const placed = placeInsertedDesign(restored, notesRef.current);
       addInsertedBodies(restored.assets, placed, t("status.insertedDesign", { count: placed.shapes.length, name: file.name }));
+      if (restored.omitted?.length) setNotice(`${file.name} was imported without ${restored.omitted.join(", ")}.`);
       return true;
     } catch (error) {
       setNotice(error instanceof Error ? localizedError(error.message) : t("status.insertDesignFailed", { name: file.name }));
@@ -281,7 +284,7 @@ export function useCustomShapes(options: CustomShapesOptions) {
   const insertDesignFiles = useCallback((sources: DesignInsertSource[]) => runDesignInsert({
     sources,
     existingNotes: () => notesRef.current,
-    parse: (bytes) => importLylProject(bytes),
+    parse: (bytes) => importLylProject(bytes, options.layerlingFilesOnly ? { accept: "layerling" } : {}),
     projectId: () => projectInfoRef.current.projectId,
     historyViewActive: () => Boolean(historyViewStateRef.current),
     commit: (batch, label) => {

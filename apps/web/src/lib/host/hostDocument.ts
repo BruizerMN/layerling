@@ -12,7 +12,12 @@ export const DOCUMENT_URL_PATTERN = /^layerling:\/\/app\/__host__\/doc\/[A-Za-z0
 export const DOCUMENT_MAX_BYTES = 2 * 1024 * 1024 * 1024;
 
 export type NewDocumentDescriptor = { kind: "new"; documentId: string; displayName: string };
-export type FileDocumentDescriptor = { kind: "file"; documentId: string; fileName: string; byteLength: number; modifiedAt: number; url: string };
+/**
+ * Why the host hands over a file (Build 0152). Absent or "open": a Hundchen document being opened. "layerling-import": a
+ * Layerling file to become a new, unsaved Hundchen document. "recovery": a crash-recovery snapshot (either identity).
+ */
+export type DocumentIntent = "open" | "layerling-import" | "recovery";
+export type FileDocumentDescriptor = { kind: "file"; documentId: string; fileName: string; byteLength: number; modifiedAt: number; url: string; intent?: DocumentIntent };
 export type DocumentDescriptor = NewDocumentDescriptor | FileDocumentDescriptor;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -30,7 +35,9 @@ export function parseDocumentDescriptor(value: unknown): DocumentDescriptor | { 
     if (typeof byteLength !== "number" || !Number.isInteger(byteLength) || byteLength <= 0 || byteLength > DOCUMENT_MAX_BYTES) return { invalid: "file document byteLength is out of range" };
     if (typeof modifiedAt !== "number" || !Number.isFinite(modifiedAt)) return { invalid: "file document needs modifiedAt" };
     if (!isText(url) || !DOCUMENT_URL_PATTERN.test(url)) return { invalid: "file document url is not a host document url" };
-    return { kind: "file", documentId: value.documentId, fileName, byteLength, modifiedAt, url };
+    const { intent } = value;
+    if (intent !== undefined && intent !== "open" && intent !== "layerling-import" && intent !== "recovery") return { invalid: "file document intent is unknown" };
+    return { kind: "file", documentId: value.documentId, fileName, byteLength, modifiedAt, url, ...(intent ? { intent } : {}) };
   }
   return { invalid: `unknown document kind "${String(value.kind)}"` };
 }

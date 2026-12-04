@@ -3,7 +3,7 @@ import type { DocumentDescriptor, FileDocumentDescriptor } from "@/lib/host/host
 import type { DocumentFailureCode, DocumentPhase } from "@/lib/host/hostProtocol";
 import { transientProjectId } from "@/lib/host/transientProject";
 import type { EditorHistoryEntry } from "@/lib/editorHistory";
-import type { LylRestoredProject } from "@/lib/lylProject";
+import type { ImportLylOptions, LylRestoredProject } from "@/lib/lylProject";
 import type { VisualGroupsRegistry } from "@/lib/visualGroups";
 import { horizontalPlacementWorkplane, type PlacementWorkplane } from "@/lib/placementWorkplane";
 import { DEFAULT_SNAP_GRID, DEFAULT_WORKPLANE_WORKSPACE, readWorkspaceDefault } from "@/lib/workplaneSettings";
@@ -44,6 +44,8 @@ export interface NativeDocumentState {
   stats: DocumentStats;
   timings: { transferMs: number; importMs: number; hydrateMs: number };
   meshRelief: { bodies: number };
+  /** Kinds of non-geometric information an imported newer Layerling file carried that were left out (Build 0152). */
+  omitted?: string[];
 }
 
 /** What the editor reports about the document it opened, so a test can compare it with the file's own contents (fidelity). */
@@ -85,7 +87,7 @@ export function summarizeDocument(restored: LylRestoredProject): DocumentStats {
 
 export interface NativeDocumentDeps {
   /** The existing parser: importLylProject. */
-  importLyl(bytes: Uint8Array): Promise<LylRestoredProject>;
+  importLyl(bytes: Uint8Array, options?: ImportLylOptions): Promise<LylRestoredProject>;
   /** The existing relief: relieveOverFineCadMeshes with the kernel's remesh. */
   relieve(project: LylRestoredProject): Promise<{ project: LylRestoredProject; relieved: number }>;
   fetchBytes?: typeof fetchDocumentBytes;
@@ -156,7 +158,9 @@ async function openFileDocument(
   const t1 = now();
   if (options.signal?.aborted) throw new DOMException("cancelled", "AbortError");
   options.onPhase?.("unpack");
-  const parsed = await deps.importLyl(bytes);
+  // Open takes a Hundchen document and nothing else; a Layerling file comes in only through Import, checked strictly.
+  const importing = descriptor.intent === "layerling-import";
+  const parsed = await deps.importLyl(bytes, importing ? { accept: "layerling", currentStateOnly: true } : { accept: descriptor.intent === "recovery" ? "any" : "native" });
   bytes = null; // the package is no longer needed; the parser copied what it keeps
   options.onPhase?.("build");
   const t2 = now();
@@ -173,7 +177,8 @@ async function openFileDocument(
   return {
     documentId: descriptor.documentId,
     runtimeProjectId,
-    documentProjectId: restored.sourceProjectId ?? null,
+    // An imported design is a new document: it does not carry the Layerling file's identity.
+    documentProjectId: importing ? (deps.createId ?? (() => crypto.randomUUID()))() : restored.sourceProjectId ?? null,
     projectName: restored.projectName,
     createdAt: restored.createdAt,
     modifiedAt: restored.modifiedAt,
@@ -193,6 +198,7 @@ async function openFileDocument(
     stats: summarizeDocument(restored),
     timings: { transferMs: Math.round(t1 - t0), importMs: Math.round(t2 - t1), hydrateMs: Math.round(t3 - t2) },
     meshRelief: { bodies: relieved },
+    ...(restored.omitted?.length ? { omitted: restored.omitted } : {}),
   };
 }
 
@@ -202,6 +208,6 @@ export function classifyOpenError(error: unknown): DocumentFailureCode {
   if (error instanceof DocumentTransferError) return "transfer-failed";
   const message = error instanceof Error ? error.message : String(error);
   if (error instanceof RangeError || /out of memory|allocation|memory/i.test(message)) return "out-of-memory";
-  if (/newer layerling|requires a newer layerling|newer than this/i.test(message)) return "unsupported-version";
+  if (/newer layerling|requires a newer layerling|newer than this|requires a newer Hundchen/i.test(message)) return "unsupported-version";
   return "invalid-package";
 }

@@ -20,6 +20,8 @@ export interface RestoredDesign {
   shapes: WorkplaneShape[];
   notes?: WorkplaneNote[];
   assets: ProjectAsset[];
+  /** Non-geometric information left out while reading (Build 0152). */
+  omitted?: string[];
 }
 
 export interface DesignInsertBatch {
@@ -30,7 +32,7 @@ export interface DesignInsertBatch {
   assets: ProjectAsset[];
   /** Notes that did not fit under the notes limit. */
   dropped: number;
-  imported: Array<{ fileName: string; objectCount: number }>;
+  imported: Array<{ fileName: string; objectCount: number; omitted?: string[] }>;
   failures: Array<{ fileName: string; reason: string }>;
   /** `cancelled()` turned true while reading: the rest was not read; the caller must not use `shapes`. */
   cancelled: boolean;
@@ -70,7 +72,7 @@ export async function buildDesignInsertBatch(
       batch.notes.push(...placed.notes);
       batch.dropped += placed.dropped;
       batch.assets.push(...restored.assets);
-      batch.imported.push({ fileName: source.fileName, objectCount: placed.shapes.length });
+      batch.imported.push({ fileName: source.fileName, objectCount: placed.shapes.length, ...(restored.omitted?.length ? { omitted: restored.omitted } : {}) });
     } catch (error) {
       batch.failures.push({ fileName: source.fileName, reason: reasonFrom(error) });
     }
@@ -96,7 +98,7 @@ export interface DesignInsertRun {
 }
 
 export interface DesignInsertOutcome {
-  imported: Array<{ fileName: string; objectCount: number }>;
+  imported: Array<{ fileName: string; objectCount: number; omitted?: string[] }>;
   failures: Array<{ fileName: string; reason: string }>;
 }
 

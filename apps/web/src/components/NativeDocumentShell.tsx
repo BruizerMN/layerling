@@ -201,7 +201,7 @@ export function NativeDocumentShell() {
         setLoadingName(name);
         const state = await loadNativeDocument(
           descriptor,
-          { importLyl: (bytes) => importLylProject(bytes), relieve: (project) => relieveOverFineCadMeshes(project, remeshCadBrepLater) },
+          { importLyl: (bytes, importOptions) => importLylProject(bytes, importOptions), relieve: (project) => relieveOverFineCadMeshes(project, remeshCadBrepLater) },
           {
             signal: controller.signal,
             onPhase: (step, loaded, total) => {
@@ -216,11 +216,12 @@ export function NativeDocumentShell() {
         documentIdRef.current = state.documentId;
         setDisplayName(descriptor.kind === "file" ? name.replace(/\.[^./]+$/, "") : name);
         setLoadingState({ stage: "editor" });
-        setPhase({ kind: "ready", document: state, fileName: descriptor.kind === "file" ? name : null });
+        // An imported design has no file of its own yet: to the editor it is a new document.
+        setPhase({ kind: "ready", document: state, fileName: descriptor.kind === "file" && descriptor.intent !== "layerling-import" ? name : null });
         // Reported when the editor is on screen (reportOpened below), not now: "open" means ready to edit.
         pendingReportRef.current = {
           shownAt: performance.now(),
-          payload: { documentId: state.documentId, projectId: state.documentProjectId, projectName: state.projectName, stats: state.stats, timings: state.timings, meshRelief: state.meshRelief, repack: false },
+          payload: { documentId: state.documentId, projectId: state.documentProjectId, projectName: state.projectName, stats: state.stats, timings: state.timings, meshRelief: state.meshRelief, repack: false, ...(state.omitted ? { omitted: state.omitted } : {}) },
         };
       } catch (error) {
         fail(bridge, documentId, error);

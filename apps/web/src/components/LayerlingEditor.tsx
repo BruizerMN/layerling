@@ -246,6 +246,7 @@ import { readStartView } from "@/lib/designView";
 import { documentSettingsView, effectiveWorkspace, splitWorkspace } from "@/lib/settingsScope";
 import { useFileAccept } from "@/lib/fileAccept";
 import { NATIVE_SAVE_UNAVAILABLE } from "@/lib/host/nativeStrings";
+import { exportForLayerling } from "@/lib/layerlingExport";
 import { exportLylProject, LYL_CREATED_WITH_VERSION, LYL_MEDIA_TYPE, lylThumbnailFiles } from "@/lib/lylProject";
 import { saveWithLessHistoryIfNeeded } from "@/lib/historyTrim";
 import { projectThumbnailPngBytes } from "@/lib/backupDownload";
@@ -3130,6 +3131,12 @@ function translateSelectedShapes(shapes: WorkplaneShape[], selected: Set<string>
   );
 }
 
+/** The version a native document says it was written by: the host's own (Build 0152). */
+function nativeWriterVersion() {
+  const connection = getHostBridge()?.getConnection();
+  return connection && (connection.state === "ready" || connection.state === "connected") ? `Hundchen Layers ${connection.host.version}` : undefined;
+}
+
 export function LayerlingEditor({
   initialAssets = [],
   initialAttachments,
@@ -5199,11 +5206,11 @@ export function LayerlingEditor({
   useEffect(() => {
     if (!nativeDocument || !nativeApiRef) return;
     const api: NativeSaveApi = {
-      createPackage: async ({ fileName, signal, onPhase, recovery }): Promise<NativePackage> => {
+      createPackage: async ({ fileName, signal, onPhase, recovery, layerling }): Promise<NativePackage> => {
         const tracker = nativeTrackerRef.current;
         if (!tracker) throw new NativeSaveError("internal", "The editor is not ready to save.");
         // Build 0121: an open group is an unresolved editing transaction; its parts are loose objects, so a package taken now would lose the group.
-        if (openGroupsRef.current.length > 0) throw new NativeSaveError("group-editing", groupEditingMessage("save"));
+        if (openGroupsRef.current.length > 0) throw new NativeSaveError("group-editing", groupEditingMessage(layerling ? "export" : "save"));
         const t0 = performance.now();
         onPhase("wait");
         // As exportLylDesign: not in the middle of a drag or while typing.
@@ -5257,7 +5264,10 @@ export function LayerlingEditor({
         const stats = summarizeShapes(shapesRef.current);
         const t2 = performance.now();
         onPhase("serialize");
-        const bytes = await exportLylProject(input);
+        // Build 0152: the document is written in Hundchen's own identity; Export writes a Layerling file instead (the document is not touched).
+        const bytes = layerling
+          ? await exportForLayerling(input)
+          : await exportLylProject({ ...input, identity: "hundchen", writerVersion: nativeWriterVersion() });
         const t3 = performance.now();
         return { bytes, revision, signature, stats, thumbnail: png !== null, waitMs: t1 - t0, snapshotMs: t2 - t1, serializeMs: t3 - t2 };
       },
@@ -14755,6 +14765,7 @@ export function LayerlingEditor({
     sharedProjectsEnabled, setNotice, commitShapes, setProjectAssets, downloadBlob: downloadBlobFile,
     shapesRef, selectedIdsRef, notesRef, historyViewStateRef, projectAssetsRef, workspaceSettingsRef, snapGridRef, projectInfoRef, placementWorkplaneRef,
     newShapeOrigin: buildPlates.newShapeOrigin,
+    layerlingFilesOnly: Boolean(nativeDocument),
   });
   const noticeError = (error: unknown) => setNotice(error instanceof Error ? localizedError(error.message) : String(error));
   // Import Layerling Files (Build 0070, host protocol `designInsert.v1`): the host chose the files and hands over one-file resource urls; the bodies go into

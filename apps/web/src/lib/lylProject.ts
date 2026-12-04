@@ -38,6 +38,7 @@ import { GRIDFINITY_LABEL_FONTS, GRIDFINITY_LABEL_TEXT_KEYS, MAX_GRIDFINITY_LABE
 import type { PortProfile } from "@/types/layerling";
 import { hasVisualGroups, liveObjectIds, normalizeVisualGroups, serializableVisualGroups, type VisualGroupsRegistry } from "@/lib/visualGroups";
 import { normalizeSnapGrid, normalizeWorkspaceSettings } from "@/lib/workplaneSettings";
+import { layerlingSchemaProblems, omitNonGeometric } from "@/lib/layerlingCompat";
 import type { CadDisplayEdge, GridSize, ProjectAsset, ProjectAssetSourceFormat, ProjectAttachment, SketchOperation, SketchRevolveSettings, WorkplaneNote, WorkplaneShape, WorkplaneWorkspaceSettings } from "@/types/layerling";
 
 export const LYL_SCHEMA_ID = "com.layerling.project";
@@ -45,8 +46,26 @@ export const LYL_SCHEMA_ID = "com.layerling.project";
  *  as a .lyl file with the current identifier. */
 export const LEGACY_LYL_SCHEMA_ID = "com.sketchforge.project";
 
-function knownSchema(schema: unknown) {
+function layerlingSchema(schema: unknown) {
   return schema === LYL_SCHEMA_ID || schema === LEGACY_LYL_SCHEMA_ID;
+}
+function knownSchema(schema: unknown) {
+  return layerlingSchema(schema) || schema === HLY_SCHEMA_ID;
+}
+
+// Build 0152: Hundchen Layers' own document identity (`.hly`). The package is laid out exactly as a Layerling package; what
+// differs is the schema id and a version sequence of its own. A HUNDCHEN VERSION NUMBER IS NOT A LAYERLING VERSION NUMBER: it
+// is never compared with the LYL_* numbers below. Version 1 means "everything this reader understands" (attachments of every
+// type, Visual Groups, fonts, views); a new number is only for content an older Hundchen would get wrong.
+export const HLY_SCHEMA_ID = "com.ironpaw.hundchenlayers.document";
+export const HLY_FORMAT_VERSION = 1;
+export const HLY_MINIMUM_READER_VERSION = 1;
+export const HLY_NEWEST_READABLE_FORMAT_VERSION = 1;
+export const HLY_MEDIA_TYPE = "application/vnd.ironpaw.hundchenlayers+zip";
+
+/** The Layerling feature level a document is read at: its own number for a Layerling file, everything for a Hundchen document. */
+function featureLevel(document: { schema: string; formatVersion: number }) {
+  return document.schema === HLY_SCHEMA_ID ? LYL_NEWEST_READABLE_FORMAT_VERSION : document.formatVersion;
 }
 // Version 2 stores display edges as deduplicated archive assets instead of repeating
 // them inside every undo state. Version 1 packages are still read and migrated.
@@ -216,7 +235,7 @@ function validateFonts(fonts: unknown) {
 }
 
 export type LylProjectDocumentV1 = {
-  schema: typeof LYL_SCHEMA_ID | typeof LEGACY_LYL_SCHEMA_ID;
+  schema: typeof LYL_SCHEMA_ID | typeof LEGACY_LYL_SCHEMA_ID | typeof HLY_SCHEMA_ID;
   formatVersion: 1 | 2 | 3 | 4 | 5;
   minimumReaderVersion: number;
   createdWithVersion: string;
@@ -301,6 +320,10 @@ export type LylProjectExportInput = {
   /** The tape measure's measurements; when left out, the ones the browser keeps for this design go in (#881). */
   tapeMeasurements?: SavedTape | null;
   compressionLevel?: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+  /** Build 0152: "hundchen" writes the native `.hly` identity; the default writes a Layerling package. */
+  identity?: "layerling" | "hundchen";
+  /** The Hundchen version written into a native document (`createdWithVersion`). */
+  writerVersion?: string;
   /** Weitere Dateien im Paket, etwa der Fehlerbericht; ein Leser uebergeht sie. */
   extraFiles?: Record<string, Uint8Array>;
 };
@@ -319,6 +342,8 @@ export type LylRestoredProject = {
   attachments?: ProjectAttachment[];
   /** The design's Visual Groups, when the file has any. */
   visualGroups?: VisualGroupsRegistry;
+  /** Build 0152: kinds of non-geometric information a newer Layerling file carried that were left out. */
+  omitted?: string[];
   workspace: WorkplaneWorkspaceSettings;
   snapGrid: GridSize;
   placementElevation: number;
@@ -355,6 +380,12 @@ export type ImportLylOptions = {
    * opens again; it comes back with a history of one entry, as after "Delete history".
    */
   currentStateOnly?: boolean;
+  /**
+   * Build 0152: what the caller is prepared to take. "native": a Hundchen document only (File > Open). "layerling": a
+   * Layerling file being brought in (a Hundchen document is refused, and a file from a newer Layerling is checked in full).
+   * "any" (the default): internal tools and recovery.
+   */
+  accept?: "native" | "layerling" | "any";
 };
 
 type ArchiveFiles = Record<string, Uint8Array>;
@@ -1204,15 +1235,16 @@ export async function exportLylProject(input: LylProjectExportInput) {
   // Only a design with a Visual Group is a version 5 package (see LYL_VISUAL_GROUPS_FORMAT_VERSION); the version is the highest any feature needs.
   const visualGroups = input.visualGroups ? serializableVisualGroups(input.visualGroups, liveObjectIds(input.shapes)) : undefined;
   const neededVersion = (visualGroups ? Math.max(attachmentsFormatVersion(attachments) ?? 0, LYL_VISUAL_GROUPS_FORMAT_VERSION) : attachmentsFormatVersion(attachments)) as LylProjectDocumentV1["formatVersion"] | undefined;
+  const hundchen = input.identity === "hundchen";
   const document: Omit<LylProjectDocumentV1, "states"> & { states: typeof STATES_PLACEHOLDER } = {
-    schema: LYL_SCHEMA_ID,
+    schema: hundchen ? HLY_SCHEMA_ID : LYL_SCHEMA_ID,
     // Only a design that has attachments is a version 3 package, or version 4 when one of them is of a
     // type that came with version 4: a layerling that does not know them refuses it (see
     // LYL_ATTACHMENTS_FORMAT_VERSION and LYL_FILE_TYPES_FORMAT_VERSION) instead of dropping the files
     // at its next save. Every other design is written exactly as before.
-    formatVersion: neededVersion ?? LYL_FORMAT_VERSION,
-    minimumReaderVersion: neededVersion ?? LYL_MINIMUM_READER_VERSION,
-    createdWithVersion: LYL_CREATED_WITH_VERSION,
+    formatVersion: hundchen ? HLY_FORMAT_VERSION : neededVersion ?? LYL_FORMAT_VERSION,
+    minimumReaderVersion: hundchen ? HLY_MINIMUM_READER_VERSION : neededVersion ?? LYL_MINIMUM_READER_VERSION,
+    createdWithVersion: hundchen ? input.writerVersion || "Hundchen Layers" : LYL_CREATED_WITH_VERSION,
     metadata: {
       ...(input.projectId ? { projectId: input.projectId } : {}),
       projectName: input.projectName.trim() || "layerling design",
@@ -2115,13 +2147,19 @@ async function validateDocumentAndAssets(raw: unknown, files: ArchiveFiles) {
   const document = objectRecord(raw, "project.json") as unknown as LylProjectDocumentV1;
   if (!knownSchema(document.schema)) throw new Error("This file is not a layerling project");
   if (!Number.isInteger(document.formatVersion)) throw new Error("layerling formatVersion is missing");
-  if (document.formatVersion > LYL_NEWEST_READABLE_FORMAT_VERSION) {
+  if (document.schema === HLY_SCHEMA_ID) {
+    // Hundchen's own sequence: an unknown number is refused whole, never opened in part.
+    if (document.formatVersion > HLY_NEWEST_READABLE_FORMAT_VERSION || !Number.isInteger(document.minimumReaderVersion) || document.minimumReaderVersion > HLY_NEWEST_READABLE_FORMAT_VERSION) {
+      throw new Error(`This document uses Hundchen format ${document.formatVersion}, which requires a newer Hundchen Layers. It was not opened.`);
+    }
+    if (document.formatVersion < 1 || document.minimumReaderVersion < 1) throw new Error("This Hundchen document has an invalid format version");
+  } else if (document.formatVersion > LYL_NEWEST_READABLE_FORMAT_VERSION) {
     throw new Error(`This project uses project format ${document.formatVersion}, which requires a newer layerling version`);
   }
-  if (document.formatVersion < LYL_OLDEST_READABLE_FORMAT_VERSION) {
+  if (document.schema !== HLY_SCHEMA_ID && document.formatVersion < LYL_OLDEST_READABLE_FORMAT_VERSION) {
     throw new Error(`Packaged project format ${document.formatVersion} requires migration support that is not available`);
   }
-  if (!Number.isInteger(document.minimumReaderVersion) || document.minimumReaderVersion > LYL_NEWEST_READABLE_FORMAT_VERSION) {
+  if (document.schema !== HLY_SCHEMA_ID && (!Number.isInteger(document.minimumReaderVersion) || document.minimumReaderVersion > LYL_NEWEST_READABLE_FORMAT_VERSION)) {
     throw new Error("This project requires a newer layerling reader and was not opened");
   }
   const metadata = objectRecord(document.metadata, "metadata");
@@ -2247,7 +2285,8 @@ async function validateDocumentAndAssets(raw: unknown, files: ArchiveFiles) {
 /** The list of files a package carries, checked: each has its file, a name that suits its type, and the whole is within the limits. */
 function validateAttachments(document: LylProjectDocumentV1, assetById: Map<string, LylAssetRecordV1>) {
   if (document.attachments === undefined) return [];
-  if (document.formatVersion < LYL_ATTACHMENTS_FORMAT_VERSION) throw new Error(`Project format ${document.formatVersion} does not carry attachments`);
+  const level = featureLevel(document);
+  if (level < LYL_ATTACHMENTS_FORMAT_VERSION) throw new Error(`Project format ${document.formatVersion} does not carry attachments`);
   if (!Array.isArray(document.attachments)) throw new Error("project.json attachments must be a list");
   const ids = new Set<string>();
   const records = document.attachments.map((entry, index): LylAttachmentV3 => {
@@ -2262,14 +2301,14 @@ function validateAttachments(document: LylProjectDocumentV1, assetById: Map<stri
     const type = attachmentTypeForFileName(fileName);
     if (type?.mediaType !== asset.mediaType) throw new Error(`Attachment '${fileName}' does not match the type of its file`);
     // A package that says it is older than its files: a hand-made one, or one changed by hand.
-    if (type.formatVersion > document.formatVersion) throw new Error(`Project format ${document.formatVersion} does not carry ${type.label} attachments`);
+    if (type.formatVersion > level) throw new Error(`Project format ${document.formatVersion} does not carry ${type.label} attachments`);
     return { id, fileName, assetId };
   });
   const problem = attachmentListProblem(records.map((record) => ({ name: record.fileName, byteLength: assetById.get(record.assetId)?.byteLength ?? 0 })));
   if (problem) throw new Error(attachmentProblemText(problem.problem, problem.fileName));
   // More files, or more bytes, than version 3 allowed: such a list is written as version 4 only.
   const needed = attachmentsFormatVersion(records.map((record) => assetById.get(record.assetId)!));
-  if (needed !== undefined && needed > document.formatVersion) throw new Error(`Project format ${document.formatVersion} does not carry this many attachments`);
+  if (needed !== undefined && needed > level) throw new Error(`Project format ${document.formatVersion} does not carry this many attachments`);
   return records;
 }
 
@@ -2514,7 +2553,7 @@ async function restoreV1(document: LylProjectDocumentV1, assetById: Map<string, 
     ...(restoredCornerRulers ? { cornerRulers: restoredCornerRulers } : {}),
     ...(restoredTape ? { tapeMeasurements: restoredTape } : {}),
     ...(hasVisualGroups(restoredVisualGroups) ? { visualGroups: restoredVisualGroups } : {}),
-    ...(document.formatVersion < LYL_FORMAT_VERSION ? { migratedFromVersion: document.formatVersion } : {}),
+    ...(document.schema !== HLY_SCHEMA_ID && document.formatVersion < LYL_FORMAT_VERSION ? { migratedFromVersion: document.formatVersion } : {}),
   } satisfies LylRestoredProject;
 }
 
@@ -2644,7 +2683,34 @@ function unzipOnly(bytes: Uint8Array, paths: Set<string>): Promise<ArchiveFiles>
   return unzipBounded(bytes, { filter: (entry) => paths.has(entry.name), onEvent: reportUnzipFallback });
 }
 
-async function readPackagedLyl(bytes: Uint8Array, currentStateOnly = false) {
+/** A refusal made on purpose: it already says why, and is not reworded. */
+class PackageRefused extends Error {}
+
+/** Applies `accept` to a package's project.json (changing it only by leaving out what may be left out). Returns what was left out. */
+function screenPackage(raw: unknown, accept: NonNullable<ImportLylOptions["accept"]>): string[] {
+  const document = (raw ?? {}) as { schema?: unknown; createdWithVersion?: unknown; formatVersion?: unknown };
+  const hundchen = document.schema === HLY_SCHEMA_ID;
+  if (accept === "native" && !hundchen) {
+    throw new PackageRefused(layerlingSchema(document.schema)
+      ? "This is a Layerling file, not a Hundchen Layers document. Bring it in with File > Import."
+      : "This is not a Hundchen Layers document.");
+  }
+  if (accept !== "layerling") return [];
+  if (hundchen) throw new PackageRefused("This is a Hundchen Layers document, not a Layerling file. Open it with File > Open.");
+  if (!isNewerLayerlingVersion(document.createdWithVersion, LYL_CREATED_WITH_VERSION)) return [];
+  const saved = String(document.createdWithVersion);
+  if (typeof document.formatVersion === "number" && document.formatVersion >= LYL_VISUAL_GROUPS_FORMAT_VERSION) {
+    throw new PackageRefused(`Layerling ${saved} saved this design with content stored in a newer way (project format ${document.formatVersion}, such as a picture of your own on a texture or vase). Hundchen Layers cannot reproduce it, so nothing was imported.`);
+  }
+  const omitted = omitNonGeometric(raw);
+  const problems = layerlingSchemaProblems(raw);
+  if (problems.length) {
+    throw new PackageRefused(`Layerling ${saved} saved this design with something Hundchen Layers does not know, so it could come out wrong. Nothing was imported. (${problems.slice(0, 3).map((problem) => `${problem.path} ${problem.detail}`).join("; ")}${problems.length > 3 ? "; and more" : ""})`);
+  }
+  return omitted;
+}
+
+async function readPackagedLyl(bytes: Uint8Array, currentStateOnly = false, accept: NonNullable<ImportLylOptions["accept"]> = "any") {
   inspectZipBeforeExpansion(bytes);
   let files: ArchiveFiles;
   let raw: unknown;
@@ -2672,8 +2738,9 @@ async function readPackagedLyl(bytes: Uint8Array, currentStateOnly = false) {
     }
     if (cut) raw = cut.document;
   }
+  const omitted = screenPackage(raw, accept);
   try {
-    return { files, validated: await validateDocumentAndAssets(raw, files) };
+    return { files, omitted, validated: await validateDocumentAndAssets(raw, files) };
   } catch (error) {
     throw newerDesignError((raw as { createdWithVersion?: unknown } | null)?.createdWithVersion, error);
   }
@@ -2750,7 +2817,8 @@ export async function importLylProject(input: ArrayBuffer | Uint8Array, options:
       throw new Error("Legacy JSON project is malformed");
     }
     const document = objectRecord(raw, "Legacy .lyl project");
-    if (!knownSchema(document.schema)) throw new Error("This file is not a layerling project");
+    if (!layerlingSchema(document.schema)) throw new Error("This file is not a layerling project");
+    if (options.accept === "native") screenPackage(document, "native");
     if (document.formatVersion === 0) return migrateV0(document);
     if (typeof document.formatVersion === "number" && document.formatVersion > LYL_FORMAT_VERSION) {
       throw new Error(`This project uses project format ${document.formatVersion}, which requires a newer layerling version`);
@@ -2758,11 +2826,12 @@ export async function importLylProject(input: ArrayBuffer | Uint8Array, options:
     throw new Error("This legacy project version is not supported");
   }
 
-  const { files, validated } = await readPackagedLyl(bytes, options.currentStateOnly === true);
+  const { files, validated, omitted } = await readPackagedLyl(bytes, options.currentStateOnly === true, options.accept ?? "any");
   // The letters a design brought along: its texts draw in their own font, even where the font
   // is not installed. A complete font kept in this browser wins over them.
   validateFonts(validated.document.fonts).forEach((font) => registerCustomFont(font, false));
-  const savedWith = validated.document.createdWithVersion;
+  // A Hundchen document's writer version is not a Layerling version and is never compared with one.
+  const savedWith = validated.document.schema === HLY_SCHEMA_ID ? undefined : validated.document.createdWithVersion;
   let restored: LylRestoredProject;
   try {
     restored = await restoreV1(validated.document, validated.assetById, files, options);
@@ -2770,5 +2839,6 @@ export async function importLylProject(input: ArrayBuffer | Uint8Array, options:
     throw newerDesignError(savedWith, error);
   }
   // Opened, but saved by a newer layerling: what it added may look different here.
+  if (omitted.length) restored = { ...restored, omitted };
   return isNewerLayerlingVersion(savedWith, LYL_CREATED_WITH_VERSION) ? { ...restored, savedWithNewerVersion: savedWith } : restored;
 }

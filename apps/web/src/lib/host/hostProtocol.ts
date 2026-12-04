@@ -212,6 +212,8 @@ export interface DocumentOpenedRequest {
     meshRelief: { bodies: number };
     /** Always false: nothing was written to the browser library. */
     repack: false;
+    /** Build 0152: what an imported Layerling file carried that was left out; the host tells the person. */
+    omitted?: string[];
   };
 }
 export interface DocumentFailedRequest {
@@ -318,7 +320,7 @@ export interface DesignInsertResultRequest {
   session: string;
   type: "designInsert.result";
   protocol: number;
-  payload: { documentId: string; requestId: string; imported: Array<{ fileName: string; objectCount: number }>; failures: Array<{ fileName: string; reason: string }> };
+  payload: { documentId: string; requestId: string; imported: Array<{ fileName: string; objectCount: number; omitted?: string[] }>; failures: Array<{ fileName: string; reason: string }> };
 }
 /** Build 0007 (`ui.menu.v1`): show a native menu at a point of the page. Answered at once; the choice comes back as the event `menu.result`. */
 export interface MenuShowRequest {
