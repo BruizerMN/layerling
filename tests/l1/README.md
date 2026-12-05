@@ -15,7 +15,7 @@ host bridge and protocol, in jsdom, over a stand-in host (`harness.ts`). No prod
 | `invariants.l1.ts` | History, revisions, rendering, coherent packages, async, gestures and live runs |
 | `coverage.l1.ts` | Group Editing, Visual Groups, notes, sketch history, Save and reopen, information kept outside the scene |
 | `random.l1.ts` | 24 seeded sequences, settled (must match the model) and interleaved |
-| `ratchet.l1.ts`, `census.ts` | Static inventory of mirror effects and writes built from rendered state |
+| `ratchet.l1.ts`, `census.ts` | Static inventories: mirror effects, writes built from rendered state, and EVERY whole-scene writer (no new caller of `commitShapes`, `setShapes` or a direct shapes write) |
 | `violations.json` | **The ledger** |
 
 ## The ledger
