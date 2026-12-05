@@ -64,6 +64,83 @@
       "mechanism": "M2",
       "stage": "L1-4",
       "note": "Was M1: Undo threw (history and position out of step). L1-2b fixed that half; the crash had been hiding this one, which the earlier code also did."
+    },
+    {
+      "id": "L1-V22",
+      "title": "Sidebar shield",
+      "invariant": "I1",
+      "mechanism": "M2",
+      "stage": "L1-4 family 1"
+    },
+    {
+      "id": "L1-V23",
+      "title": "Visual Groups eye",
+      "invariant": "I1",
+      "mechanism": "M2",
+      "stage": "L1-4 family 1"
+    },
+    {
+      "id": "L1-V24",
+      "title": "Keyboard Lock",
+      "invariant": "I1",
+      "mechanism": "M2",
+      "stage": "L1-4 family 1"
+    },
+    {
+      "id": "L1-V25",
+      "title": "Keyboard Lock Properties",
+      "invariant": "I1",
+      "mechanism": "M2",
+      "stage": "L1-4 family 1"
+    },
+    {
+      "id": "L1-V26",
+      "title": "Keyboard Hide",
+      "invariant": "I1",
+      "mechanism": "M2",
+      "stage": "L1-4 family 1"
+    },
+    {
+      "id": "L1-V27",
+      "title": "Toolbar Hide selected",
+      "invariant": "I1",
+      "mechanism": "M2",
+      "stage": "L1-4 family 1"
+    },
+    {
+      "id": "L1-V28",
+      "title": "Menu Hide selected",
+      "invariant": "I1",
+      "mechanism": "M2",
+      "stage": "L1-4 family 1"
+    },
+    {
+      "id": "L1-V29",
+      "title": "Show hidden",
+      "invariant": "I1",
+      "mechanism": "M2",
+      "stage": "L1-4 family 1"
+    },
+    {
+      "id": "L1-V30",
+      "title": "A command acts on the selection as last drawn",
+      "invariant": "I1",
+      "mechanism": "M2",
+      "stage": "L1-4 family 1"
+    },
+    {
+      "id": "L1-V31",
+      "title": "A package after a command lacks an earlier edit",
+      "invariant": "I1",
+      "mechanism": "M2",
+      "stage": "L1-4 family 1"
+    },
+    {
+      "id": "L1-V32",
+      "title": "Family 1 random sequences diverge",
+      "invariant": "I1",
+      "mechanism": "M2",
+      "stage": "L1-4 family 1"
     }
   ],
   "randomInterleaved": {
