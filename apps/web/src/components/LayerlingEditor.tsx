@@ -302,6 +302,7 @@ import { useSketchNotes } from "@/lib/useSketchNotes";
 import { useEditorNotes } from "@/lib/useEditorNotes";
 import { DocumentStore, sameElements, type DocumentKey } from "@/lib/document/store";
 import { EditSessions } from "@/lib/document/editSessions";
+import { SketchStore } from "@/lib/document/sketchStore";
 import { canonicalizeChanged } from "@/lib/document/canonicalOnce";
 import { DOCUMENT_CHANGE_RULES, freezeDocuments, recordSelectionInHistory, useDocumentSetter, useDocumentSnapshot, useDocumentView } from "@/lib/document/useDocumentStore";
 import { separatesBySketch, sketchOutlineParts } from "@/lib/sketchOutlineParts";
@@ -3923,14 +3924,21 @@ export function LayerlingEditor({
   useEffect(() => {
     if (!sketchActive) setSketchFromMiddle(false);
   }, [sketchActive]);
-  const [sketchProfile, setSketchProfile] = useState<SketchProfile>(() => emptySketchProfile());
-  const [sketchHistory, setSketchHistory] = useState<SketchProfile[]>([emptySketchProfile()]);
-  const [sketchHistoryIndex, setSketchHistoryIndex] = useState(0);
+  // L1-3: the open sketch is held in a store of its own: current for the next action at once, rendered from, never written
+  // back by a render. The names below are what was rendered; `sketchStore.get()` is what is true now.
+  const [sketchStore] = useState(() => new SketchStore<SketchSelection>({ profile: emptySketchProfile(), history: [emptySketchProfile()], index: 0, activePointId: null, selection: null }));
+  const [renderedSketch, setRenderedSketch] = useState(sketchStore.get);
+  useEffect(() => {
+    const show = () => setRenderedSketch(sketchStore.get());
+    const stop = sketchStore.subscribe(show);
+    show();
+    return stop;
+  }, [sketchStore]);
+  const { profile: sketchProfile, history: sketchHistory, index: sketchHistoryIndex, activePointId: sketchActivePointId, selection: sketchSelection } = renderedSketch;
+  const setSketchProfile = useCallback((value: SketchProfile) => sketchStore.set("profile", value), [sketchStore]);
+  const setSketchActivePointId = useCallback((value: string | null | ((current: string | null) => string | null)) => sketchStore.set("activePointId", value), [sketchStore]);
+  const setSketchSelection = useCallback((value: SketchSelection | ((current: SketchSelection) => SketchSelection)) => sketchStore.set("selection", value), [sketchStore]);
   const [sketchClipboard, setSketchClipboard] = useState<SketchClipboard | null>(null);
-  const sketchHistoryRef = useRef(sketchHistory);
-  const sketchHistoryIndexRef = useRef(sketchHistoryIndex);
-  const [sketchActivePointId, setSketchActivePointId] = useState<string | null>(null);
-  const [sketchSelection, setSketchSelection] = useState<SketchSelection>(null);
   const [sketchMeasureStart, setSketchMeasureStart] = useState<SketchPoint | null>(null);
   const [sketchMeasurement, setSketchMeasurement] = useState<SketchMeasurement>(null);
   const [editingSketchShapeId, setEditingSketchShapeId] = useState<string | null>(null);
@@ -4335,14 +4343,6 @@ export function LayerlingEditor({
   useEffect(() => {
     onProjectNameChangeRef.current = onProjectNameChange;
   }, [onProjectNameChange]);
-
-  useEffect(() => {
-    sketchHistoryRef.current = sketchHistory;
-  }, [sketchHistory]);
-
-  useEffect(() => {
-    sketchHistoryIndexRef.current = sketchHistoryIndex;
-  }, [sketchHistoryIndex]);
 
   useEffect(() => {
     edgeModifierRef.current = edgeModifier;
@@ -6132,8 +6132,8 @@ export function LayerlingEditor({
 
   const commitSketchProfile = useCallback(
     (next: SketchProfile, message?: string, keyRunKey?: string) => {
-      const current = sketchHistoryRef.current;
-      const currentIndex = Math.min(sketchHistoryIndexRef.current, Math.max(0, current.length - 1));
+      const current = sketchStore.get().history;
+      const currentIndex = Math.min(sketchStore.get().index, Math.max(0, current.length - 1));
       const trimmed = current.slice(0, currentIndex + 1);
       const latest = trimmed.at(-1);
       // Most edits build a new profile from points and lines only; the stroke (#154) carries over
@@ -6162,10 +6162,7 @@ export function LayerlingEditor({
         ? JSON.stringify(trimmed[trimmed.length - 2]) === JSON.stringify(snapshot) ? trimmed.slice(0, -1) : [...trimmed.slice(0, -1), stored]
         : [...trimmed, stored].slice(-MAX_SKETCH_HISTORY_ENTRIES);
       sketchKeyRunRef.current = keyRunKey !== undefined && nextHistory[nextHistory.length - 1] === stored ? { key: keyRunKey, at: now, entry: stored } : null;
-      sketchHistoryRef.current = nextHistory;
-      sketchHistoryIndexRef.current = nextHistory.length - 1;
-      setSketchHistory(nextHistory);
-      setSketchHistoryIndex(sketchHistoryIndexRef.current);
+      sketchStore.change({ history: nextHistory, index: nextHistory.length - 1 });
       if (message) setNotice(message);
     },
     [],
@@ -6219,12 +6216,7 @@ export function LayerlingEditor({
     setSketchRevolveSettings(normalizeSketchRevolveSettings(revolveSettings));
     setSketchRevolvePreview(null);
     setSketchTool(profile?.segments.length ? "select" : "line");
-    setSketchProfile(initial);
-    const initialHistory = [cloneSketchProfile(initial)];
-    sketchHistoryRef.current = initialHistory;
-    sketchHistoryIndexRef.current = 0;
-    setSketchHistory(initialHistory);
-    setSketchHistoryIndex(0);
+    sketchStore.change({ profile: initial, history: [cloneSketchProfile(initial)], index: 0 });
     setSketchActivePointId(null);
     setSketchSelection(null);
     setSketchMeasureStart(null);
@@ -6315,7 +6307,7 @@ export function LayerlingEditor({
     setNotice(t("status.sketchCancelled"));
   }, []);
 
-  const sketchNotes = useSketchNotes({ profile: sketchProfile, commit: commitSketchProfile, notes, editedId: editingSketchShapeId, onPlaced: () => setNoteMode(false), setNotice });
+  const sketchNotes = useSketchNotes({ profile: sketchProfile, profileNow: () => sketchStore.get().profile, commit: commitSketchProfile, notes, editedId: editingSketchShapeId, onPlaced: () => setNoteMode(false), setNotice });
 
   /*
    * The sketch that is open is kept in this browser while it is drawn, and comes back after a reload, an update
@@ -6404,6 +6396,7 @@ export function LayerlingEditor({
    * is drawn from the front. Switching back to the body's own kind edits it as before.
    */
   const switchSketchOperation = useCallback((next: SketchOperation) => {
+      const { profile: sketchProfile } = sketchStore.get();
     if (next === sketchOperation) return;
     if (editingSketchShapeId) {
       const switched = sketchOperationSwitchRef.current ?? { operation: sketchOperation, workplane: activeSketchWorkplane };
@@ -6433,20 +6426,20 @@ export function LayerlingEditor({
 
   // Which edge of a swept section runs along the path; centre is what a sketch without the field has (#732).
   const setSketchSweepAnchor = useCallback((anchor: SweepAnchor) => {
+      const { profile: sketchProfile } = sketchStore.get();
     const { sweepAnchor: _previous, ...rest } = sketchProfile;
     commitSketchProfile(anchor === "center" ? { ...rest, sweepAnchor: undefined } : { ...rest, sweepAnchor: anchor }, t("status.sketchSweepAnchorChanged", { anchor: t(anchor === "left" ? "sketch.sweepAnchorLeft" : anchor === "right" ? "sketch.sweepAnchorRight" : "sketch.sweepAnchorCenter") }));
   }, [commitSketchProfile, sketchProfile]);
 
   const sketchUndo = useCallback(() => {
-    const currentHistory = sketchHistoryRef.current;
-    const currentIndex = sketchHistoryIndexRef.current;
+    const currentHistory = sketchStore.get().history;
+    const currentIndex = sketchStore.get().index;
     if (currentIndex <= 0) {
       setNotice(t("status.nothingToUndoSketch"));
       return;
     }
     const nextIndex = currentIndex - 1;
-    sketchHistoryIndexRef.current = nextIndex;
-    setSketchHistoryIndex(nextIndex);
+    sketchStore.change({ index: nextIndex });
     setSketchProfile(cloneSketchProfile(currentHistory[nextIndex] ?? emptySketchProfile()));
     setSketchActivePointId(null);
     setSketchSelection(null);
@@ -6454,15 +6447,14 @@ export function LayerlingEditor({
   }, []);
 
   const sketchRedo = useCallback(() => {
-    const currentHistory = sketchHistoryRef.current;
-    const currentIndex = sketchHistoryIndexRef.current;
+    const currentHistory = sketchStore.get().history;
+    const currentIndex = sketchStore.get().index;
     if (currentIndex >= currentHistory.length - 1) {
       setNotice(t("status.nothingToRedoSketch"));
       return;
     }
     const nextIndex = currentIndex + 1;
-    sketchHistoryIndexRef.current = nextIndex;
-    setSketchHistoryIndex(nextIndex);
+    sketchStore.change({ index: nextIndex });
     setSketchProfile(cloneSketchProfile(currentHistory[nextIndex] ?? emptySketchProfile()));
     setSketchActivePointId(null);
     setSketchSelection(null);
@@ -6526,7 +6518,8 @@ export function LayerlingEditor({
   }, []);
 
   const connectSketchPoint = useCallback(
-    (pointId: string, profile = sketchProfile) => {
+    (pointId: string, profile = sketchStore.get().profile) => {
+      const { activePointId: sketchActivePointId } = sketchStore.get();
       if (!["line", "bezier", "smooth"].includes(sketchTool)) return profile;
       const curveKind = sketchTool as NonNullable<SketchSegment["kind"]>;
       if (!sketchActivePointId) {
@@ -6559,6 +6552,7 @@ export function LayerlingEditor({
 
   const addSketchPlanePoint = useCallback(
     (position: { x: number; z: number }, handles?: { handleIn: { x: number; z: number }; handleOut: { x: number; z: number } }) => {
+      const { profile: sketchProfile, activePointId: sketchActivePointId } = sketchStore.get();
       if (sketchTool === "measure") {
         measureSketchPoint({ id: "measure", ...position });
         return;
@@ -6624,6 +6618,7 @@ export function LayerlingEditor({
   /** The three-point arc (#643): from start to end, through the third point clicked. */
   const addSketchArc = useCallback(
     (start: SketchArcEnd, through: { x: number; z: number }, end: SketchArcEnd) => {
+      const { profile: sketchProfile } = sketchStore.get();
       const result = sketchProfileWithArc(sketchProfile, start, through, end, { construction: sketchConstruction });
       if (!result) {
         setNotice(t("status.sketchArcStraight"));
@@ -6640,6 +6635,7 @@ export function LayerlingEditor({
   /** Freehand (#1280): a drawn stroke as sketch points - few, a corner where it turned sharply, closed when it ended at its start. */
   const addSketchFreehand = useCallback(
     (samples: Array<{ x: number; z: number }>, screenUnit: number) => {
+      const { profile: sketchProfile } = sketchStore.get();
       const stroke = freehandStroke(samples, {
         tolerance: FREEHAND_TOLERANCE_PX * screenUnit,
         closeReach: FREEHAND_CLOSE_PX * screenUnit,
@@ -6658,6 +6654,7 @@ export function LayerlingEditor({
 
   const addSketchPrimitive = useCallback(
     (primitive: SketchPrimitive, center: { x: number; z: number } = { x: 0, z: 0 }) => {
+      const { profile: sketchProfile } = sketchStore.get();
       // Rectangle, circle and ellipse start at the box's and the cylinder's size from the shape defaults (#1048).
       const start = sketchPrimitiveStartSize(primitive, workspaceSettings.shapeCustomizations);
       const { points, segments } = sketchPrimitiveGeometry(primitive, center, createLocalId, start.size, { ...sketchShapeOptions, depth: start.depth });
@@ -6677,6 +6674,7 @@ export function LayerlingEditor({
 
   const pressSketchPoint = useCallback(
     (id: string) => {
+      const { profile: sketchProfile } = sketchStore.get();
       const point = sketchProfile.points.find((entry) => entry.id === id);
       if (!point) return;
       if (sketchTool === "measure") {
@@ -6696,6 +6694,7 @@ export function LayerlingEditor({
 
   const deleteSketchPoint = useCallback(
     (id: string) => {
+      const { profile: sketchProfile, activePointId: sketchActivePointId } = sketchStore.get();
       // A point between two sides is bridged; at a crossing the sides that run on are joined (#641).
       const next = sketchProfileWithoutPoint(sketchProfile, id);
       commitSketchProfile(withSmoothHandlesAfterRemoval(sketchProfile, next, id), t("status.sketchPointRemoved"));
@@ -6707,6 +6706,7 @@ export function LayerlingEditor({
 
   const deleteSketchSegment = useCallback(
     (id: string) => {
+      const { profile: sketchProfile } = sketchStore.get();
       commitSketchProfile({ ...sketchProfile, segments: sketchProfile.segments.filter((segment) => segment.id !== id) }, t("status.sketchLineRemoved"));
       setSketchActivePointId(null);
       setSketchSelection(null);
@@ -6715,6 +6715,7 @@ export function LayerlingEditor({
   );
 
   const updateSketchImage = useCallback((id: string, patch: Partial<SketchImage>, message = "Sketch image updated", keyRunKey?: string) => {
+      const { profile: sketchProfile } = sketchStore.get();
     const image = (sketchProfile.images ?? []).find((entry) => entry.id === id);
     if (!image) return;
     if (image.locked && patch.locked !== false) {
@@ -6730,6 +6731,7 @@ export function LayerlingEditor({
   }, [commitSketchProfile, sketchProfile]);
 
   const deleteSketchImage = useCallback((id: string) => {
+      const { profile: sketchProfile } = sketchStore.get();
     const image = (sketchProfile.images ?? []).find((entry) => entry.id === id);
     if (!image) return;
     if (image.locked) {
@@ -6745,6 +6747,7 @@ export function LayerlingEditor({
 
   // Trace (#1060): the reference image's outlines become sketch points on the picture, one step to undo, and stay selected to move or scale them.
   const traceSketchImage = useCallback((id: string, trace: PictureTrace, size: TracedSize) => {
+      const { profile: sketchProfile } = sketchStore.get();
     const image = (sketchProfile.images ?? []).find((entry) => entry.id === id);
     if (!image || !trace.rings.length) return;
     const { points, segments } = sketchGeometryFromTrace(trace, image, size, createLocalId);
@@ -6758,6 +6761,7 @@ export function LayerlingEditor({
   }, [commitSketchProfile, sketchProfile]);
 
   const addSketchImageFile = useCallback(async (file: File) => {
+      const { profile: sketchProfile } = sketchStore.get();
     if (!sketchActive || sketchTool !== "select") {
       setNotice(t("status.chooseSelectFirst"));
       return;
@@ -6781,7 +6785,8 @@ export function LayerlingEditor({
         lockAspect: true,
         locked: false,
       };
-      commitSketchProfile({ ...sketchProfile, images: [...(sketchProfile.images ?? []), image] }, t("status.sketchImageAdded", { name: file.name }));
+      const arrivedAt = sketchStore.get().profile;
+      commitSketchProfile({ ...arrivedAt, images: [...(arrivedAt.images ?? []), image] }, t("status.sketchImageAdded", { name: file.name }));
       setSketchSelection({ kind: "image", id: image.id });
       setSketchActivePointId(null);
     } catch (error) {
@@ -6790,6 +6795,7 @@ export function LayerlingEditor({
   }, [commitSketchProfile, sketchActive, sketchProfile, sketchTool]);
 
   const toggleSelectedSketchImageLock = useCallback(() => {
+      const { profile: sketchProfile, selection: sketchSelection } = sketchStore.get();
     if (sketchSelection?.kind !== "image") {
       setNotice(t("status.selectSketchImageLock"));
       return;
@@ -6808,6 +6814,7 @@ export function LayerlingEditor({
 
   /** Locks the selected outline (#653), or unlocks it when all of it is locked. */
   const toggleSketchOutlineLock = useCallback(() => {
+      const { profile: sketchProfile, selection: sketchSelection } = sketchStore.get();
     const pointIds = sketchSelectedPointIds(sketchSelection);
     if (!pointIds.length) {
       setNotice(t("status.selectSketchOutlineLock"));
@@ -6818,6 +6825,7 @@ export function LayerlingEditor({
   }, [commitSketchProfile, sketchProfile, sketchSelection]);
 
   const deleteSelectedSketchEntity = useCallback(() => {
+      const { profile: sketchProfile, selection: sketchSelection } = sketchStore.get();
     if (!sketchSelection) {
       setNotice(t("status.selectSketchPoint"));
       return;
@@ -6842,6 +6850,7 @@ export function LayerlingEditor({
 
   /** What a window dragged with the Erase tool takes away: the points and lines inside it, as the Select tool's window would pick them (#519). */
   const eraseSketchMany = useCallback((pointIds: string[], segmentIds: string[]) => {
+      const { profile: sketchProfile } = sketchStore.get();
     if (pointIds.length === 0 && segmentIds.length === 0) return;
     const points = new Set(pointIds);
     const segments = new Set(segmentIds);
@@ -6856,6 +6865,7 @@ export function LayerlingEditor({
 
   /** The Erase button with something selected erases it, instead of only dropping the selection (#519). */
   const chooseSketchTool = useCallback((tool: SketchTool) => {
+      const { selection: sketchSelection } = sketchStore.get();
     const eraseSelection = tool === "erase" && sketchTool !== "erase" && Boolean(sketchSelection);
     setActiveSketchTool(tool);
     if (eraseSelection) deleteSelectedSketchEntity();
@@ -6869,6 +6879,7 @@ export function LayerlingEditor({
   }, [chooseSketchTool, sketchTool]);
 
   const copySketchSelectionToClipboard = useCallback(() => {
+      const { profile: sketchProfile, selection: sketchSelection } = sketchStore.get();
     const copied = copySketchSelection(sketchProfile, sketchSelection);
     if (!copied) {
       setNotice(t("status.selectSketchGeometry"));
@@ -6879,6 +6890,7 @@ export function LayerlingEditor({
   }, [sketchProfile, sketchSelection]);
 
   const cutSketchSelection = useCallback(() => {
+      const { profile: sketchProfile, selection: sketchSelection } = sketchStore.get();
     const copied = copySketchSelection(sketchProfile, sketchSelection);
     if (!copied) {
       setNotice(t("status.selectSketchGeometry"));
@@ -6895,6 +6907,7 @@ export function LayerlingEditor({
   }, [deleteSelectedSketchEntity, sketchProfile, sketchSelection]);
 
   const insertSketchCopy = useCallback((source: SketchClipboard, message: string) => {
+      const { profile: sketchProfile } = sketchStore.get();
     const { width, depth } = workspaceSettingsRef.current;
     const plate = { minX: -width / 2, maxX: width / 2, minZ: -depth / 2, maxZ: depth / 2 };
     const offset = freeSketchPasteOffset(sketchProfile, source, plate);
@@ -6915,6 +6928,7 @@ export function LayerlingEditor({
   // Like the 3D editor's duplicate, but moved clear of the original: a copy on
   // top of it would be invisible and welded to it where their lines cross.
   const duplicateSketchSelection = useCallback(() => {
+      const { profile: sketchProfile, selection: sketchSelection } = sketchStore.get();
     const copied = copySketchSelection(sketchProfile, sketchSelection);
     if (!copied) {
       setNotice(t("status.selectSketchGeometry"));
@@ -6925,6 +6939,7 @@ export function LayerlingEditor({
 
   // Mirror (#512): copies the selection to the other side of an axis; the originals stay.
   const mirrorSketchSelectionAction = useCallback((across: "vertical" | "horizontal" | { segmentId: string }) => {
+      const { profile: sketchProfile, selection: sketchSelection } = sketchStore.get();
     const axis = across === "vertical" ? SKETCH_MIRROR_VERTICAL : across === "horizontal" ? SKETCH_MIRROR_HORIZONTAL : sketchMirrorAxisThroughSegment(sketchProfile, across.segmentId);
     if (!axis) {
       setNotice(t("status.sketchMirrorNoAxis"));
@@ -6941,6 +6956,7 @@ export function LayerlingEditor({
   }, [commitSketchProfile, sketchProfile, sketchSelection]);
 
   const moveSketchPoint = useCallback((id: string, position: { x: number; z: number }) => {
+      const { profile: sketchProfile } = sketchStore.get();
     const current = sketchProfile.points.find((point) => point.id === id);
     if (!current) return;
     const deltaX = position.x - current.x;
@@ -6959,6 +6975,7 @@ export function LayerlingEditor({
   }, [commitSketchProfile, sketchProfile]);
 
   const transformSketchPoints = useCallback((points: SketchPoint[], message = "Sketch geometry transformed", keyRunKey?: string) => {
+      const { profile: sketchProfile } = sketchStore.get();
     if (!points.length) return;
     const byId = new Map(points.map((point) => [point.id, point]));
     commitSketchProfile({
@@ -6968,6 +6985,7 @@ export function LayerlingEditor({
   }, [commitSketchProfile, sketchProfile]);
 
   const rotateSelectedClosedSketch45 = useCallback(() => {
+      const { profile: sketchProfile, selection: sketchSelection } = sketchStore.get();
     if (sketchSelection?.kind !== "multiple") {
       setNotice(t("status.selectClosedSketch"));
       return;
@@ -6981,6 +6999,7 @@ export function LayerlingEditor({
   }, [sketchProfile, sketchSelection, transformSketchPoints]);
 
   const moveSketchHandle = useCallback((id: string, handle: "in" | "out", position: { x: number; z: number }, keyRunKey?: string) => {
+      const { profile: sketchProfile } = sketchStore.get();
     const next = cloneSketchProfile(sketchProfile);
     const point = next.points.find((entry) => entry.id === id);
     if (!point) return;
@@ -6995,6 +7014,7 @@ export function LayerlingEditor({
   }, [commitSketchProfile, sketchProfile]);
 
   const setSketchPointMode = useCallback((id: string, mode: "corner" | "smooth" | "split") => {
+      const { profile: sketchProfile } = sketchStore.get();
     const next = sketchWithPointMode(sketchProfile, id, mode);
     if (!next) return;
     commitSketchProfile(next, mode === "corner" ? t("status.sketchMadeCorner") : mode === "smooth" ? t("status.sketchMadeSmooth") : t("status.sketchHandlesSplit"));
@@ -7002,6 +7022,7 @@ export function LayerlingEditor({
 
   /** The keys 1 and 3 on a selection (#347): every selected point at once, one undo step. */
   const setSketchPointsMode = useCallback((ids: string[], mode: "corner" | "smooth") => {
+      const { profile: sketchProfile } = sketchStore.get();
     let next: SketchProfile | null = null;
     for (const id of ids) next = sketchWithPointMode(next ?? sketchProfile, id, mode) ?? next;
     if (next) commitSketchProfile(next, mode === "corner" ? t("status.sketchMadeCorner") : t("status.sketchMadeSmooth"));
@@ -7009,17 +7030,20 @@ export function LayerlingEditor({
 
   /** Curve through points: one flowing curve from the first selected point to the last, one undo step. */
   const curveSketchThroughPointsAction = useCallback((ids: string[]) => {
+      const { profile: sketchProfile } = sketchStore.get();
     const result = curveThroughPoints(sketchProfile, ids);
     if (result) commitSketchProfile(result.profile, t("status.sketchCurveThroughPoints", { count: result.count }));
   }, [commitSketchProfile, sketchProfile]);
 
   const curveSketchSegmentAction = useCallback((id: string) => {
+      const { profile: sketchProfile } = sketchStore.get();
     const next = curveSketchSegment(sketchProfile, id);
     if (next) commitSketchProfile(next, t("status.sketchLineCurved"));
   }, [commitSketchProfile, sketchProfile]);
 
   /** Curves every selected straight line at once, one undo step (#283). */
   const curveSketchSegmentsAction = useCallback((ids: string[]) => {
+      const { profile: sketchProfile } = sketchStore.get();
     let next = sketchProfile;
     let count = 0;
     for (const id of ids) {
@@ -7036,6 +7060,7 @@ export function LayerlingEditor({
 
   /** Makes every selected curved line straight again at once (#283). */
   const straightenSketchSegmentsAction = useCallback((ids: string[]) => {
+      const { profile: sketchProfile } = sketchStore.get();
     let next = sketchProfile;
     let count = 0;
     for (const id of ids) {
@@ -7049,11 +7074,13 @@ export function LayerlingEditor({
   }, [commitSketchProfile, sketchProfile]);
 
   const straightenSketchSegmentAction = useCallback((id: string) => {
+      const { profile: sketchProfile } = sketchStore.get();
     const next = straightenSketchSegment(sketchProfile, id);
     if (next) commitSketchProfile(next, t("status.sketchLineStraightened"));
   }, [commitSketchProfile, sketchProfile]);
 
   const setSketchSegmentConstruction = useCallback((id: string, construction: boolean) => {
+      const { profile: sketchProfile } = sketchStore.get();
     commitSketchProfile(withSegmentsConstruction(sketchProfile, new Set([id]), construction), t(construction ? "status.sketchMadeConstruction" : "status.sketchMadeSolid"));
   }, [commitSketchProfile, sketchProfile]);
 
@@ -7073,6 +7100,7 @@ export function LayerlingEditor({
   }, [setActiveSketchTool, sketchConstruction, sketchTool]);
 
   const insertSketchPoint = useCallback((segmentId: string, _position: { x: number; z: number }, amount: number) => {
+      const { profile: sketchProfile } = sketchStore.get();
     const result = splitSketchSegment(sketchProfile, segmentId, amount, createLocalId);
     if (!result.pointId) return;
     if (result.inserted) commitSketchProfile(result.profile, t("status.sketchPointInserted"));
@@ -7082,6 +7110,7 @@ export function LayerlingEditor({
 
   /** Rounds or chamfers one corner or several at once; the number of corners goes into the message. */
   const applySketchCornersHandler = useCallback((kind: "fillet" | "chamfer", ids: string[], size: number) => {
+      const { profile: sketchProfile } = sketchStore.get();
     const result = applySketchCorners(sketchProfile, ids, kind, size, createLocalId);
     if (!result) return;
     const one = result.applied === 1 && result.skipped === 0;
@@ -7125,12 +7154,13 @@ export function LayerlingEditor({
   }, [sketchActive, sketchOperation, sketchProfile]);
 
   const finishSketch = useCallback(async () => {
+      const { profile: sketchProfile } = sketchStore.get();
     const startedContext = contextActivation();
     // Drawn on the plate for a turned body: back into the body's frame, which it keeps.
     const turn = sketchEditTurnRef.current;
     // The notes are not part of the body's sketch: they become the body's own.
     const { notes: sketchNotes, ...drawnProfile } = turn ? turnedSketchProfile(sketchProfile, turn, "toBody") : sketchProfile;
-    const editedBody = editingSketchShapeId ? shapes.find((shape) => shape.id === editingSketchShapeId) ?? null : null;
+    const editedBody = editingSketchShapeId ? shapesRef.current.find((shape) => shape.id === editingSketchShapeId) ?? null : null;
     // A body baked by an edge treatment is built again where its sketch lay, turned as it was (#1006).
     const edited = editedBody ? sketchPoseOf(editedBody) : null;
     // Switched to another kind of body (#655): a new body of that kind takes the edited one's place.
@@ -7199,8 +7229,10 @@ export function LayerlingEditor({
       setNotice(t("status.closeProfile"), true);
       return;
     }
-    const nextShapes = edited ? shapes.map((shape) => (shape.id === edited.id ? resolved : shape)) : [...shapes, resolved];
-    if (contextChanged(startedContext)) { setNotice(t("status.contextChanged"), true); return; }
+    // The body whose sketch this is must still be what was opened: otherwise refused, and the newer work stands.
+    if (contextChanged(startedContext) || (editedBody && shapesRef.current.find((shape) => shape.id === editedBody.id) !== editedBody)) { setNotice(t("status.contextChanged"), true); return; }
+    const current = shapesRef.current;
+    const nextShapes = edited ? current.map((shape) => (shape.id === edited.id ? resolved : shape)) : [...current, resolved];
     documentStore.transact("finish sketch", () => {
       if (sketchNotes) setNotes(notesWithSketchNotes(notesRef.current, edited?.id ?? null, resolved, sketchNotes, sketchNoteFrame(resolved, sketchOperation, drawnProfile, sketchRevolveSettings)));
       const committed = commitShapes(
