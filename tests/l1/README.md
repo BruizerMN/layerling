@@ -15,7 +15,6 @@ host bridge and protocol, in jsdom, over a stand-in host (`harness.ts`). No prod
 | `invariants.l1.ts` | History, revisions, rendering, coherent packages, async, gestures and live runs |
 | `random.l1.ts` | 24 seeded sequences, settled (must match the model) and interleaved |
 | `ratchet.l1.ts`, `census.ts` | Static inventory of mirror effects and writes built from rendered state |
-| `guards.l1.ts` | Assertions that two failing baseline unit tests no longer check |
 | `violations.json` | **The ledger** |
 
 ## The ledger
