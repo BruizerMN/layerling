@@ -166,3 +166,92 @@ describe("a native Inspector gesture, then an edit from elsewhere", () => {
     expect(seen).toContain(31);
   });
 });
+
+/* P7 to P9: what a Save, a recovery package and the host see while something is still being held. */
+describe("persistence during a drag", () => {
+  const drag = (phase: string, extra: Record<string, unknown> = {}) => app.inspector("A", "width", "gesture", { gesture: { id: "g1", phase }, ...extra });
+  const dirty = () => changes().at(-1)?.dirty;
+  async function started() {
+    await opened();
+    app.send("inspector.watch", { watching: true, handles: ["object"] });
+    await app.settle(500);
+    await app.ack(drag("begin"));
+  }
+  async function change(value: number) {
+    await app.ack(drag("change", { value }));
+    await app.settle(300);
+  }
+
+  it("the document is modified as soon as the drag changes it, with the revision going up only", async () => {
+    await started();
+    await change(25);
+    expect(dirty()).toBe(true);
+    await change(30);
+    await app.ack(drag("end"));
+    await app.settle(400);
+    expect(dirty()).toBe(true);
+    const revisions = changes().map((entry) => entry.revision);
+    expect([...revisions].sort((a, b) => a - b)).toEqual(revisions);
+  });
+
+  // Unchanged safeguard: a package (Save, recovery, export) waits until a pointer drag or a focused field is let go.
+  it("a recovery package asked for during a drag waits for its end and holds the final value", async () => {
+    await started();
+    await change(25);
+    let taken = false;
+    const waiting = app.save("recovery").then((saved) => { taken = true; return saved; });
+    await app.settle(400);
+    expect(taken).toBe(false);
+    await change(30);
+    await app.ack(drag("end"));
+    expect((await waiting).scene.A.width).toBe(30);
+    expect((await app.undoChain()).map((scene) => scene.A.width)).toEqual([30, 20]);
+  });
+
+  it("a drag that ends where it began is clean again and leaves no step", async () => {
+    await started();
+    await change(25);
+    await change(20);
+    await app.ack(drag("end"));
+    await app.settle(400);
+    expect(dirty()).toBe(false);
+    expect(await app.undoChain()).toHaveLength(1);
+  });
+
+  // The app ends a drag before it sends Undo (its flush barrier); a page that gets Undo mid-drag refuses it, and the
+  // refusal must not cut the drag in two.
+  it("an Undo refused during the drag leaves it one step", async () => {
+    await started();
+    await change(25);
+    await app.undo();
+    await change(30);
+    await app.ack(drag("end"));
+    await app.settle(400);
+    expect((await app.undoChain()).map((scene) => scene.A.width)).toEqual([30, 20]);
+  });
+
+  it("selecting another object during a typed value commits it to its own object", async () => {
+    await opened();
+    app.inspectorShown();
+    await app.settle(500);
+    app.type(app.field("Height"), "37");
+    app.select("B");
+    await app.settle(600);
+    const scene = await app.scene();
+    expect([scene.A.height, scene.B.height]).toEqual([37, 20]);
+  });
+});
+
+describe("documents are separate", () => {
+  it("a session in one document leaves no trace in the next", async () => {
+    await opened();
+    key("keydown"); await app.settle(100);
+    await holdArrow(2);
+    app.close(); // closed while the key is still down
+    await opened();
+    key("keyup"); await app.settle(400);
+    expect((await app.scene()).A.x).toBe(-40);
+    expect(await app.undoChain()).toHaveLength(1);
+  });
+});
+

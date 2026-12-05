@@ -5,8 +5,9 @@
  *  - A session's writes go straight into the document store: every reader sees them at once. Only the history step waits.
  *  - A session knows what it owns (the objects it wrote, as they were before and as it left them), so cancelling takes
  *    back its own changes and nothing else.
- *  - An operation that is not part of the interaction ends the session FIRST (`independently`, `complete`), so it never
- *    joins the interaction's history step. The store tells us of a write that came past that rule (`foreignWrite`).
+ *  - An operation that is not part of the interaction ends the session before it WRITES (`complete`; `independently` marks
+ *    it as such), so it never joins the interaction's history step. The store tells us of a write that came past that
+ *    rule (`foreignWrite`).
  *  - Nothing here waits for a render or a timer.
  *
  * Plain TypeScript: no React, page or host. What a history step is, and how one is written, belongs to the editor.
@@ -180,11 +181,12 @@ export class EditSessions {
   }
 
   /**
-   * Runs an operation that is not part of whatever is held: the session is completed first and updates made inside are
-   * operations of their own. Gates that refuse during a hold still see `holding`.
+   * Runs an operation that is not part of whatever is held: updates made inside are operations of their own, and the
+   * first write of the document completes the session (the editor's commits do so; the store's guard does for the rest).
+   * An operation that is refused, or writes nothing, leaves the session whole. Gates that refuse during a hold still see
+   * `holding`.
    */
   independently<T>(operation: () => T): T {
-    this.complete();
     this.independent += 1;
     try {
       return operation();

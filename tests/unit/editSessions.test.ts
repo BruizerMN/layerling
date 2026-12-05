@@ -136,6 +136,16 @@ describe("independent operations", () => {
     expect(t.chain()).toEqual(["A:-39 B:0 C:40", "A:-40 B:0 C:40"]);
   });
 
+  it("an operation that writes nothing leaves the session whole", () => {
+    const t = setup();
+    t.drag();
+    t.move("A", -39);
+    t.sessions.independently(() => t.store.state.shapes.length);
+    t.move("A", -38);
+    t.sessions.release();
+    expect(t.chain()).toEqual(["A:-38 B:0 C:40", "A:-40 B:0 C:40"]);
+  });
+
   it("selection changes and reads do not end a session", () => {
     const t = setup();
     t.drag();
