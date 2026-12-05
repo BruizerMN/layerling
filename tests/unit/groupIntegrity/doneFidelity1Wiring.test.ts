@@ -12,8 +12,9 @@ describe("Group Editing refuses shape-locked groups at the engine, at every entr
   const open = slice("const openGroupForEditing = useCallback", "// A click on a part in the object list opens its group");
   it("every way into Group Editing goes through openGroupForEditing, which checks the lock before it opens anything", () => {
     const callers = (editor.match(/openGroupForEditing\(/g) ?? []).length;
-    // exactly the four known entry points (part click, selected group, MCP open_group, the Objects Sidebar path walker): a fifth must be reviewed against the lock rule
-    expect(callers).toBe(4);
+    // exactly the five known entry points (part click, selected group, MCP open_group, the Objects Sidebar path walker, and since Build 0147 the native Inspector's
+    // Edit Group): all are plain calls of the function below, which does the checking, so a sixth must be reviewed against the lock rule
+    expect(callers).toBe(5);
     expect(open.indexOf("groupHeld(group)")).toBeGreaterThan(-1);
     expect(open.indexOf("groupHeld(group)")).toBeLessThan(open.indexOf("beginGroupSession()"));
     expect(open.indexOf("groupHeld(group)")).toBeLessThan(open.indexOf("commitOpenGroupTransition("));
