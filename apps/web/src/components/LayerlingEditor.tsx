@@ -10583,8 +10583,8 @@ export function LayerlingEditor({
   // or Show all hidden brings it back. Returns the ids it hid, or why it hid nothing, for MCP.
   const hideOthers = useCallback((keepIds?: string[]): { hiddenIds: string[]; problem: "noSelection" | "nothingElse" | null } => {
     let outcome: { hiddenIds: string[]; problem: "noSelection" | "nothingElse" | null } = { hiddenIds: [], problem: "nothingElse" };
+    if (refuseWholeDesign()) return outcome;
     editShapes("hide others", (current, selected) => {
-      if (refuseWholeDesign()) return { refused: "" };
       const keep = new Set(keepIds ?? selected);
       if (keep.size === 0) {
         outcome = { hiddenIds: [], problem: "noSelection" };
