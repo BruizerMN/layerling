@@ -8,5 +8,5 @@ export default defineConfig({
   root: rootDir,
   resolve: { alias: { "@": path.resolve(rootDir, "apps/web/src") } },
   oxc: { jsx: { runtime: "automatic", development: false } },
-  test: { environment: "node", include: ["tests/l1/**/*.l1.ts"], setupFiles: ["tests/l1/setup.ts"], testTimeout: 120000, hookTimeout: 120000, maxWorkers: 2, env: { NODE_ENV: "production" } },
+  test: { environment: "node", include: ["tests/l1/**/*.l1.ts"], setupFiles: ["tests/l1/setup.ts"], testTimeout: 120000, hookTimeout: 120000, maxWorkers: 2, env: { NODE_ENV: "production", LAYERLING_FREEZE_DOCUMENT: "1" } },
 });

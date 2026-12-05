@@ -2,6 +2,9 @@
  * The static half of the L1 ratchet: two constructions in the editor that let a write start from something older than the
  * document, read from the source with the TypeScript parser (no types are resolved; names and symbols within one file).
  *
+ * "State" is a `useState` value, or (since L1-2) a value of the document store as rendered: bound from the snapshot
+ * `useDocumentSnapshot` returns.
+ *
  *   mirror effects    an effect that copies (anything read from) document or editor STATE into a ref that writers treat as current
  *                     (`useEffect(() => { shapesRef.current = shapes }, [shapes])`): a late effect writes older state back.
  *   rendered writes   a function that hands `commitShapes`, `setShapes`, `commitNotes` or `shapesRef.current =` a value
@@ -68,6 +71,28 @@ function scan(relative: string, mirrorEffects: string[], renderedWrites: string[
     if (!symbol) return;
     if (fromState) state.add(symbol);
     if (SCENE_STATE.includes(n.name.text) && (fromState || fromHookOptions)) scene.set(symbol, n.name.text);
+  });
+
+  // L1-2: what is rendered from the document store is state too: `const renderedDocument = useDocumentSnapshot(...)`, then
+  // names destructured from it or read off it.
+  const snapshots = new Set<ts.Symbol>();
+  walk(source, (n) => {
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && isCall(n.initializer, /^useDocumentSnapshot$/)) {
+      const s = symbolOf(n.name);
+      if (s) snapshots.add(s);
+    }
+  });
+  const fromSnapshot = (e: ts.Expression | undefined) => Boolean(e && ts.isIdentifier(e) && snapshots.has(symbolOf(e)!));
+  const noteStored = (name: ts.Identifier) => {
+    const s = symbolOf(name);
+    if (!s) return;
+    state.add(s);
+    if (SCENE_STATE.includes(name.text)) scene.set(s, name.text);
+  };
+  walk(source, (n) => {
+    if (!ts.isVariableDeclaration(n) || !n.initializer) return;
+    if (ts.isObjectBindingPattern(n.name) && fromSnapshot(n.initializer)) for (const element of n.name.elements) { if (ts.isIdentifier(element.name)) noteStored(element.name); }
+    if (ts.isIdentifier(n.name) && ts.isPropertyAccessExpression(n.initializer) && fromSnapshot(n.initializer.expression)) noteStored(n.name);
   });
 
   // Values computed from the scene while rendering (plain consts and memos). Refs and callbacks are not values of a render.

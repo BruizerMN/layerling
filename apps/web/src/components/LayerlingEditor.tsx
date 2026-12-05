@@ -299,6 +299,9 @@ import { movedWithEditedOutline, placedLikeExisting, placeSketchShape, sketchBod
 import { notesWithSketchNotes, sketchNoteFrame, sketchNotesFromBody } from "@/lib/sketchNotes";
 import { useSketchNotes } from "@/lib/useSketchNotes";
 import { useEditorNotes } from "@/lib/useEditorNotes";
+import { DocumentStore, sameElements } from "@/lib/document/store";
+import { canonicalizeChanged } from "@/lib/document/canonicalOnce";
+import { DOCUMENT_CHANGE_RULES, freezeDocuments, recordSelectionInHistory, useDocumentSetter, useDocumentSnapshot, useDocumentView } from "@/lib/document/useDocumentStore";
 import { separatesBySketch, sketchOutlineParts } from "@/lib/sketchOutlineParts";
 import { sketchOutlineBounds } from "@/lib/sketchKeyring";
 import { meshSlicePath, planeCutsMesh } from "@/lib/sketchSlice";
@@ -3275,20 +3278,69 @@ export function LayerlingEditor({
       initialNormalizedWorkplane,
     );
   }
-  const [shapes, setShapes] = useState<WorkplaneShape[]>(() => initialSceneRef.current as WorkplaneShape[]);
+  // L1-2: the document, its history and the selection are owned by ONE store (lib/document/store.ts). The names below are
+  // what was rendered; the `...Ref` views further down are what is true now. Rendering never writes.
+  const [documentStore] = useState(() => new DocumentStore(
+    {
+      shapes: (() => initialSceneRef.current as WorkplaneShape[])(),
+      notes: (() => notesForHistoryIndex(initialHistory, initialHistoryIndex))(),
+      assets: (() => dedupeProjectAssets(initialAssets))(),
+      attachments: (() => initialAttachments ?? NO_ATTACHMENTS)(),
+      visualGroups: (() => initialVisualGroups ?? EMPTY_VISUAL_GROUPS)(),
+      selectedIds: [],
+      history: (() => (initialHistoryStateRef.current as EditorHistoryState).entries)(),
+      historyIndex: (() => (initialHistoryStateRef.current as EditorHistoryState).index)(),
+      placementWorkplane: (() => workplaneForHistoryIndex(initialHistory, initialHistoryIndex, initialNormalizedWorkplane) ?? initialNormalizedWorkplane)(),
+      placementElevation: (() => {
+    const resolved = workplaneForHistoryIndex(initialHistory, initialHistoryIndex, initialNormalizedWorkplane) ?? initialNormalizedWorkplane;
+    return Math.abs(resolved.normal.x) < 1e-6
+      && Math.abs(resolved.normal.y - 1) < 1e-6
+      && Math.abs(resolved.normal.z) < 1e-6
+      ? resolved.origin.y
+      : Number.isFinite(initialPlacementElevation) ? initialPlacementElevation : 0;
+  })(),
+      workspace: (() => normalizeWorkspaceSettings(initialWorkspace))(),
+      snapGrid: (() => normalizeSnapGrid(initialSnap))(),
+    },
+    { freeze: freezeDocuments(), changed: DOCUMENT_CHANGE_RULES },
+  ));
+  const renderedDocument = useDocumentSnapshot(documentStore);
+  const { shapes, notes, selectedIds, history, historyIndex, placementWorkplane, placementElevation, snapGrid, visualGroups } = renderedDocument;
+  const projectAssets = renderedDocument.assets;
+  const projectAttachments = renderedDocument.attachments;
+  const workspaceSettings = renderedDocument.workspace;
+  const setShapes = useDocumentSetter(documentStore, "shapes");
+  const setNotes = useDocumentSetter(documentStore, "notes");
+  const setProjectAssets = useDocumentSetter(documentStore, "assets");
+  const setProjectAttachments = useDocumentSetter(documentStore, "attachments");
+  const setVisualGroups = useDocumentSetter(documentStore, "visualGroups");
+  const setHistory = useDocumentSetter(documentStore, "history");
+  const setHistoryIndex = useDocumentSetter(documentStore, "historyIndex");
+  const setPlacementWorkplane = useDocumentSetter(documentStore, "placementWorkplane");
+  const setPlacementElevation = useDocumentSetter(documentStore, "placementElevation");
+  const setWorkspaceSettings = useDocumentSetter(documentStore, "workspace");
+  const setSnapGrid = useDocumentSetter(documentStore, "snapGrid");
+  const setSelectedIdsState = useDocumentSetter(documentStore, "selectedIds");
+  const shapesRef = useDocumentView(documentStore, "shapes");
+  const notesRef = useDocumentView(documentStore, "notes");
+  const projectAssetsRef = useDocumentView(documentStore, "assets");
+  const projectAttachmentsRef = useDocumentView(documentStore, "attachments");
+  const visualGroupsRef = useDocumentView(documentStore, "visualGroups");
+  const selectedIdsRef = useDocumentView(documentStore, "selectedIds");
+  const historyRef = useDocumentView(documentStore, "history");
+  const historyIndexRef = useDocumentView(documentStore, "historyIndex");
+  const placementWorkplaneRef = useDocumentView(documentStore, "placementWorkplane");
+  const placementElevationRef = useDocumentView(documentStore, "placementElevation");
+  const workspaceSettingsRef = useDocumentView(documentStore, "workspace");
+  const snapGridRef = useDocumentView(documentStore, "snapGrid");
   // Die Notizen reisen im Verlauf mit, also kommen sie auch von dort - der
   // Stand, auf den der Verlauf zeigt, ist der Stand, den der Editor zeigt.
-  const [notes, setNotes] = useState<WorkplaneNote[]>(() => notesForHistoryIndex(initialHistory, initialHistoryIndex));
   const [notesVisible, setNotesVisible] = useState(true);
   const [overhangsVisible, setOverhangsVisible] = useState(false);
   const overhangsVisibleRef = useRef(overhangsVisible);
   overhangsVisibleRef.current = overhangsVisible;
   const [noteMode, setNoteMode] = useState(false);
-  const [projectAssets, setProjectAssets] = useState<ProjectAsset[]>(() => dedupeProjectAssets(initialAssets));
-  const [projectAttachments, setProjectAttachments] = useState<ProjectAttachment[]>(() => initialAttachments ?? NO_ATTACHMENTS);
   // Visual Groups: document-level, not part of the undo history; reads filter by the objects that exist (lib/visualGroups.ts).
-  const [visualGroups, setVisualGroups] = useState<VisualGroupsRegistry>(() => initialVisualGroups ?? EMPTY_VISUAL_GROUPS);
-  const [selectedIds, setSelectedIdsState] = useState<string[]>([]);
   // Build 0131 (native): the Surroundings overlay's state, per Group Editing SESSION. Starts at 0% with "Use as references" checked for every new session; kept through nested transitions; never saved, never in history, never dirty.
   const [surroundings, setSurroundings] = useState<SurroundingsState>(beginSurroundingsSession);
   // Build 0138 (native): Workspace View Isolation. A VIEWING mode (docs/WORKSPACE-VIEW-ISOLATION.md): per editor instance, never saved, never in history, never dirty; its own state, independent of the session state above.
@@ -3304,8 +3356,6 @@ export function LayerlingEditor({
   const pasteKeyPendingRef = useRef(0);
   const pasteShapeRef = useRef<(systemText?: string) => Promise<void>>(async () => {});
   const [systemClipboardSupported, setSystemClipboardSupported] = useState(false);
-  const [history, setHistory] = useState<EditorHistoryEntry[]>(() => (initialHistoryStateRef.current as EditorHistoryState).entries);
-  const [historyIndex, setHistoryIndex] = useState(() => (initialHistoryStateRef.current as EditorHistoryState).index);
   /**
    * Der Verlaufsblick: welcher Stand gerade gezeigt wird, null ausserhalb. Er
    * aendert das Projekt nicht - die Arbeitsflaeche zeigt derweil nur einen
@@ -3319,9 +3369,6 @@ export function LayerlingEditor({
   );
   const historyViewStateRef = useRef(historyViewState);
   historyViewStateRef.current = historyViewState;
-  const [placementWorkplane, setPlacementWorkplane] = useState<PlacementWorkplane>(
-    () => workplaneForHistoryIndex(initialHistory, initialHistoryIndex, initialNormalizedWorkplane) ?? initialNormalizedWorkplane,
-  );
   // Die gesetzte Ebene vorlaeufig nicht zeichnen (Forum 617200). Sie gilt
   // weiter; eine neue Ebene zeigt sich wieder.
   const [workplaneHidden, setWorkplaneHidden] = useState(false);
@@ -3331,15 +3378,6 @@ export function LayerlingEditor({
   useEffect(() => {
     setWorkplaneHidden(false);
   }, [placementWorkplaneKey]);
-  const [placementElevation, setPlacementElevation] = useState(() => {
-    const resolved = workplaneForHistoryIndex(initialHistory, initialHistoryIndex, initialNormalizedWorkplane) ?? initialNormalizedWorkplane;
-    return Math.abs(resolved.normal.x) < 1e-6
-      && Math.abs(resolved.normal.y - 1) < 1e-6
-      && Math.abs(resolved.normal.z) < 1e-6
-      ? resolved.origin.y
-      : Number.isFinite(initialPlacementElevation) ? initialPlacementElevation : 0;
-  });
-  const [workspaceSettings, setWorkspaceSettings] = useState<WorkplaneWorkspaceSettings>(() => normalizeWorkspaceSettings(initialWorkspace));
   const bedPrinter = printerPresetById(workspaceSettings.printer);
   const overhangs = useMemo(
     // Each body against the build plate it stands on (Discussion #456); with one plate, as before.
@@ -3357,7 +3395,6 @@ export function LayerlingEditor({
   const dismissOverhangWarning = useCallback(() => {
     setDismissedOverhangIds((current) => new Set([...current, ...shownOverhangs.map((overhang) => overhang.shape.id)]));
   }, [shownOverhangs]);
-  const [snapGrid, setSnapGrid] = useState<GridSize>(() => normalizeSnapGrid(initialSnap));
   const [workplaneMode, setWorkplaneMode] = useState(false);
   const [topPanel, setTopPanel] = useState<TopPanel>(null);
   /** The icon tag window: an SVG file, its width and OK (the library's Icon tag). */
@@ -3481,12 +3518,16 @@ export function LayerlingEditor({
     return members ? onlyEditable(members, ids) : ids;
   }, [contextMembers]);
   const setSelectedIds = useCallback((next: string[] | ((current: string[]) => string[])) => {
-    setSelectedIdsState((current) => {
-      const wanted = typeof next === "function" ? next(current) : next;
-      const kept = gateSelectionIds(wanted);
-      return kept.length === wanted.length ? wanted : kept;
+    documentStore.transact("select", () => {
+      setSelectedIdsState((current) => {
+        const wanted = typeof next === "function" ? next(current) : next;
+        const kept = gateSelectionIds(wanted);
+        const chosen = kept.length === wanted.length ? wanted : kept;
+        return sameElements(chosen, current) ? current : chosen;
+      });
+      recordSelectionInHistory(documentStore);
     });
-  }, [gateSelectionIds]);
+  }, [documentStore, gateSelectionIds, setSelectedIdsState]);
   const contextChanged = useCallback((started: number) => Boolean(nativeDocument) && activationChanged(started, contextGenerationRef.current), [nativeDocument]);
   const [stepExporting, setStepExporting] = useState(false);
   const [drawingExporting, setDrawingExporting] = useState(false);
@@ -3751,15 +3792,8 @@ export function LayerlingEditor({
   /** A design opened without a picture on its card waits here for its first one. */
   const missingThumbnailProjectRef = useRef<string | null>(null);
   const [thumbnailMissingCheck, setThumbnailMissingCheck] = useState(0);
-  const shapesRef = useRef(shapes);
   /** Builds an SBC board from the library (#1098); set once the commit is known, read by the library's clicks and drops. */
   const placeSbcBoardRef = useRef<((point?: PlacementPoint, onFace?: PlacementWorkplane) => Promise<void>) | null>(null);
-  const notesRef = useRef(notes);
-  const projectAssetsRef = useRef(projectAssets);
-  const projectAttachmentsRef = useRef(projectAttachments);
-  const visualGroupsRef = useRef(visualGroups);
-  const selectedIdsRef = useRef(selectedIds);
-  const workspaceSettingsRef = useRef(workspaceSettings);
   /** Moves the bodies on the later build plates when the plates change size; set where the plates are kept (#456). */
   const plateResizeRef = useRef<((before: WorkplaneWorkspaceSettings, after: WorkplaneWorkspaceSettings) => void) | null>(null);
 
@@ -3775,9 +3809,6 @@ export function LayerlingEditor({
     window.addEventListener("beforeunload", ask);
     return () => window.removeEventListener("beforeunload", ask);
   }, [workspaceSettings.confirmTabClose]);
-  const snapGridRef = useRef(snapGrid);
-  const placementElevationRef = useRef(placementElevation);
-  const placementWorkplaneRef = useRef(placementWorkplane);
   const noticeRef = useRef(notice);
   // Build 0142: why the last commit was refused (the Inspector bridge reports it); the notice itself cannot be read synchronously.
   const lastCommitRefusalRef = useRef("");
@@ -3791,8 +3822,6 @@ export function LayerlingEditor({
   const cancelInteractionRef = useRef<() => void>(() => undefined);
   const applyShapeUpdateRef = useRef<(id: string, patch: ShapeUpdatePatch) => InspectorUpdateOutcome>(() => ({ status: "refused" }));
   const projectInfoRef = useRef({ projectId: projectId ?? null, projectName, projectCreatedAt });
-  const historyIndexRef = useRef(historyIndex);
-  const historyRef = useRef(history);
   // What undo and redo would take back or bring again, named on their buttons (#1023). Worked out when the
   // pointer comes onto them, not at every step: reading a step compares the two states.
   const [undoRedoHints, setUndoRedoHints] = useState<{ history: EditorHistoryEntry[]; index: number; undo: string | null; redo: string | null } | null>(null);
@@ -4268,7 +4297,6 @@ export function LayerlingEditor({
   const renderWaitersRef = useRef<Array<{ target: unknown; done: () => void }>>([]);
   const renderedShapesRef = useRef<unknown>(shapes);
   useEffect(() => {
-    shapesRef.current = shapes;
     renderedShapesRef.current = shapes;
     const waiting = renderWaitersRef.current;
     if (waiting.length === 0) return;
@@ -4276,50 +4304,10 @@ export function LayerlingEditor({
     for (const entry of waiting) if (entry.target === shapes) entry.done();
   }, [shapes]);
 
-  useEffect(() => {
-    notesRef.current = notes;
-  }, [notes]);
-
-  useEffect(() => {
-    projectAssetsRef.current = projectAssets;
-  }, [projectAssets]);
-
-  useEffect(() => {
-    projectAttachmentsRef.current = projectAttachments;
-  }, [projectAttachments]);
-
-  useEffect(() => {
-    selectedIdsRef.current = selectedIds;
-    const currentHistory = historyRef.current;
-    const currentIndex = Math.min(historyIndexRef.current, Math.max(0, currentHistory.length - 1));
-    const currentEntry = currentHistory[currentIndex];
-    if (currentEntry && currentEntry.selectedIds.join("\0") !== selectedIds.join("\0")) {
-      const updated = currentHistory.map((entry, index) => index === currentIndex ? { ...entry, selectedIds: [...selectedIds] } : entry);
-      historyRef.current = updated;
-      setHistory(updated);
-    }
-  }, [selectedIds]);
-
-  useEffect(() => {
-    workspaceSettingsRef.current = workspaceSettings;
-  }, [workspaceSettings]);
-
   // The tools start from the play of the printer this design prints on (Discussion #1406).
   useEffect(() => {
     setPrinterPlayPrinter(workspaceSettings.printer);
   }, [workspaceSettings.printer]);
-
-  useEffect(() => {
-    snapGridRef.current = snapGrid;
-  }, [snapGrid]);
-
-  useEffect(() => {
-    placementElevationRef.current = placementElevation;
-  }, [placementElevation]);
-
-  useEffect(() => {
-    placementWorkplaneRef.current = placementWorkplane;
-  }, [placementWorkplane]);
 
   useEffect(() => {
     noticeRef.current = notice;
@@ -4334,14 +4322,6 @@ export function LayerlingEditor({
   useEffect(() => {
     onProjectNameChangeRef.current = onProjectNameChange;
   }, [onProjectNameChange]);
-
-  useEffect(() => {
-    historyIndexRef.current = historyIndex;
-  }, [historyIndex]);
-
-  useEffect(() => {
-    historyRef.current = history;
-  }, [history]);
 
   useEffect(() => {
     sketchHistoryRef.current = sketchHistory;
@@ -4376,8 +4356,9 @@ export function LayerlingEditor({
   }, [sketchActive, sketchOperation, sketchProfile, sketchRevolveSettings]);
 
   useEffect(() => {
+    if (nativeDocument) return; // the document is the store's: props are only what it was opened with
     const nextWorkspace = normalizeWorkspaceSettings(initialWorkspace);
-    workspaceSettingsRef.current = nextWorkspace;
+    setWorkspaceSettings(nextWorkspace);
     setWorkspaceSettings((current) => (
       workplaneSettingsFingerprint(current, snapGridRef.current) === workplaneSettingsFingerprint(nextWorkspace, snapGridRef.current)
         ? current
@@ -4386,8 +4367,9 @@ export function LayerlingEditor({
   }, [initialWorkspace]);
 
   useEffect(() => {
+    if (nativeDocument) return;
     const nextSnap = normalizeSnapGrid(initialSnap);
-    snapGridRef.current = nextSnap;
+    setSnapGrid(nextSnap);
     setSnapGrid((current) => (current === nextSnap ? current : nextSnap));
   }, [initialSnap]);
 
@@ -4655,7 +4637,6 @@ export function LayerlingEditor({
     const selected = new Set(fromIds ?? selectedIdsRef.current);
     const next = gateSelectionIds(shapesRef.current.filter((shape) => !shape.hidden && !shape.imagePlate && !selected.has(shape.id) && !viewIsolatedAwayRef.current?.has(shape.id)).map((shape) => shape.id));
     setSelectedIds(next);
-    selectedIdsRef.current = next;
     setNotice(next.length === 0 ? t("status.invertedNone") : next.length === 1 ? t("status.invertedOne") : t("status.invertedMany", { count: next.length }));
     return next;
   }, []);
@@ -5415,10 +5396,11 @@ export function LayerlingEditor({
    */
   const updateProjectAttachments = useCallback(
     (next: ProjectAttachment[]) => {
-      projectAttachmentsRef.current = next;
+    return documentStore.transact("attachments", () => {
       setProjectAttachments(next);
       syncProjectShapes(shapesRef.current, true);
-    },
+      }); // end of the "attachments" transaction
+  },
     [syncProjectShapes],
   );
 
@@ -5429,13 +5411,14 @@ export function LayerlingEditor({
    */
   const updateVisualGroups = useCallback(
     (change: (current: VisualGroupsRegistry) => VisualGroupsRegistry) => {
+    return documentStore.transact("visual groups", () => {
       if (historyViewStateRef.current) return;
       const next = change(visualGroupsRef.current);
       if (next === visualGroupsRef.current) return;
-      visualGroupsRef.current = next;
       setVisualGroups(next);
       syncProjectShapes(shapesRef.current, true);
-    },
+      }); // end of the "visual groups" transaction
+  },
     [syncProjectShapes],
   );
 
@@ -5565,8 +5548,8 @@ export function LayerlingEditor({
       ? boundSession({ entries: historyRef.current, index: historyIndexRef.current }, historyRef.current[0], workspaceSettings.historyLimit)
       : boundedEditorHistoryState(historyRef.current, historyIndexRef.current, workspaceSettings.historyLimit);
     if (bounded.entries !== historyRef.current || bounded.index !== historyIndexRef.current) {
-      historyRef.current = bounded.entries;
-      historyIndexRef.current = bounded.index;
+      setHistory(bounded.entries);
+      setHistoryIndex(bounded.index);
       setHistory(bounded.entries);
       setHistoryIndex(bounded.index);
     }
@@ -5576,6 +5559,7 @@ export function LayerlingEditor({
   // The step the design last took, and when: a message that comes with it offers to take it back (see the status message).
   const lastHistoryChangeRef = useRef<{ at: number; index: number } | null>(null);
   const appendHistoryEntry = useCallback((entry: EditorHistoryEntry, replaceCurrent = false) => {
+    return documentStore.transact("history step", () => {
     openGroupHistoryRef.current.set(entry.fingerprint, openGroupsRef.current);
     const limit = workspaceSettingsRef.current.historyLimit;
     // Inside a group editing session the step joins the session's history; the history limit can never evict the session's first entry.
@@ -5583,13 +5567,12 @@ export function LayerlingEditor({
       ? appendInSession({ entries: historyRef.current, index: historyIndexRef.current }, historyRef.current[0], entry, limit, Date.now(), replaceCurrent)
       : appendEditorHistorySnapshot(historyRef.current, historyIndexRef.current, entry, limit, Date.now(), replaceCurrent);
     if (result.entries !== historyRef.current) {
-      historyRef.current = result.entries;
       setHistory(result.entries);
     }
-    historyIndexRef.current = result.index;
     setHistoryIndex(result.index);
     if (result.changed) lastHistoryChangeRef.current = { at: performance.now(), index: result.index };
     return result.changed;
+    }); // end of the "history step" transaction
   }, []);
 
   const appendHistorySnapshot = useCallback(
@@ -5605,6 +5588,7 @@ export function LayerlingEditor({
   );
 
   const finalizeInteractionHistory = useCallback(() => {
+    return documentStore.transact("history step", () => {
     const startFingerprint = interactionHistoryStartRef.current;
     const hadChanges = interactionHistoryChangedRef.current;
     interactionHistoryStartRef.current = "";
@@ -5619,6 +5603,7 @@ export function LayerlingEditor({
     }
 
     appendHistoryEntry(entry);
+    }); // end of the "history step" transaction
   }, [appendHistoryEntry]);
 
   /** Build 0150: write the step a released hold still owes, now instead of on the next turn of the event loop. */
@@ -5645,15 +5630,16 @@ export function LayerlingEditor({
   /** The shapes as they stood when the drag now going on began, for Esc to put back (#440). */
   const interactionStartShapesRef = useRef<WorkplaneShape[] | null>(null);
   const cancelInteraction = useCallback(() => {
+    return documentStore.transact("cancel drag", () => {
     const start = interactionStartShapesRef.current;
     // Build 0150: this restores EVERY object; a native Inspector drag takes back its own object only, through its own cancel.
     if (inspectorDragRef.current || !start || !projectInteractionActiveRef.current) return;
-    shapesRef.current = start;
     setShapes(start);
     syncProjectShapes(start);
     // Nothing happened as far as the history is concerned: no step for a drag that was taken back.
     interactionHistoryChangedRef.current = false;
     setNotice(t("status.dragCancelled"));
+    }); // end of the "cancel drag" transaction
   }, [syncProjectShapes]);
 
   const updateProjectInteractionActive = useCallback(
@@ -5697,20 +5683,21 @@ export function LayerlingEditor({
 
   const updateProjectWorkspaceSettings = useCallback(
     (settings: { workspace: WorkplaneWorkspaceSettings; snap: GridSize }) => {
+    return documentStore.transact("workspace", () => {
       const nextWorkspace = normalizeWorkspaceSettings(settings.workspace);
       // Build 0130 (native): another plate size moves the bodies on the later plates, i.e. the whole design: unavailable while a group is being edited, refused BEFORE anything is written.
       if (buildPlateCount(workspaceSettingsRef.current) > 1 && platePitch(workspaceSettingsRef.current) !== platePitch(nextWorkspace) && refuseWholeDesign()) return;
       // Native app: an edit of an application preference belongs to the application, not to this document (settingsScope.ts).
       if (nativeDocument) writeAppPrefs(splitWorkspace(nextWorkspace).app);
       const workspaceBefore = workspaceSettingsRef.current;
-      workspaceSettingsRef.current = nextWorkspace;
+      setWorkspaceSettings(nextWorkspace);
       // Plates of another size (another printer): the bodies on the later plates keep their spot on theirs (#456).
       if (buildPlateCount(workspaceBefore) > 1 && platePitch(workspaceBefore) !== platePitch(nextWorkspace)) plateResizeRef.current?.(workspaceBefore, nextWorkspace);
       if (!nextWorkspace.clickToPlaceShapes && cruiseAssetRef.current) {
         setCruiseAsset(null);
         setNotice("");
       }
-      snapGridRef.current = settings.snap;
+      setSnapGrid(settings.snap);
       setWorkspaceSettings((current) => (
         workplaneSettingsFingerprint(current, settings.snap) === workplaneSettingsFingerprint(nextWorkspace, settings.snap)
           ? current
@@ -5728,7 +5715,8 @@ export function LayerlingEditor({
         placementWorkplane: placementWorkplaneRef.current,
         sketchPlacementWorkplane: placementWorkplaneRef.current,
       });
-    },
+      }); // end of the "workspace" transaction
+  },
     [nativeDocument, onProjectWorkspaceChange, placementElevation, projectId],
   );
 
@@ -5739,7 +5727,6 @@ export function LayerlingEditor({
     return subscribeAppPrefs(() => {
       const next = effectiveWorkspace(workspaceSettingsRef.current, readAppPrefs());
       if (workplaneSettingsFingerprint(workspaceSettingsRef.current, snapGridRef.current) === workplaneSettingsFingerprint(next, snapGridRef.current)) return;
-      workspaceSettingsRef.current = next;
       setWorkspaceSettings(next);
     });
   }, [nativeDocument]);
@@ -5805,6 +5792,7 @@ export function LayerlingEditor({
 
   const commitShapes = useCallback(
     (next: WorkplaneShape[], nextSelection: string | string[] | null | typeof KEEP_SELECTION = selectedIds, message?: string, keyRunKey?: string, amendNewest = false): boolean => {
+    return documentStore.transact("commit", () => {
       // Build 0130: the ONE refusal mechanism. A refusal (history view, shape lock, the editing context) changes NOTHING (no model, order, membership, notes, selection, history, dirty state) and
       // returns false, so a caller with side effects stops; every other outcome returns true.
       // Solange der Verlaufsblick offen ist, zeigt die Flaeche nicht den
@@ -5821,7 +5809,7 @@ export function LayerlingEditor({
       // canonicalization (reference first), then carried forward by its existing reference so that nothing later in the pipeline recreates or alters it. Group transitions are exempt by their caller.
       const bounded = Boolean(nativeDocument) && levels.length > 0 && !openGroupTransitionRef.current;
       const members = bounded ? editableIds(levels.map((level) => level.childIds), new Set(shapesRef.current.map((shape) => shape.id))) : null;
-      const prepared = prepareContextCommit(members, shapesRef.current, next, canonicalizeShape);
+      const prepared = prepareContextCommit(members, shapesRef.current, next, canonicalizeChanged);
       if (!prepared.ok) {
         lastCommitRefusalRef.current = t("status.contextProtected");
         setNotice(t("status.contextProtected"), true);
@@ -5864,12 +5852,9 @@ export function LayerlingEditor({
       }
       // Build 0150: a change about to be committed while a native Inspector drag is open ends the drag first: the drag's work is one step, this change another.
       if (inspectorDragRef.current && (nextNotes !== notesRef.current || canonicalNext.length !== shapesRef.current.length || canonicalNext.some((shape, index) => shape !== shapesRef.current[index]))) inspectorDragRef.current();
-      shapesRef.current = canonicalNext;
-      selectedIdsRef.current = validSelection;
-      notesRef.current = nextNotes;
       setShapes(canonicalNext);
       setSelectedIds(validSelection);
-      if (nextNotes !== notes) setNotes(nextNotes);
+      setNotes(nextNotes);
       const now = Date.now();
       const currentIndex = historyIndexRef.current;
       // `amendNewest` finishes the newest step instead of adding one, so Undo takes both back together.
@@ -5892,7 +5877,8 @@ export function LayerlingEditor({
       if (groupSessionRef.current && !openGroupTransitionRef.current) sessionEditedRef.current = true;   // Build 0132: the session changed something (sticky: confirms Cancel conservatively)
       for (const apply of markCommit(true)) apply();
       return true;
-    },
+      }); // end of the "commit" transaction
+  },
     [appendHistorySnapshot, markCommit, nativeDocument, notes, selectedIds, setNotice, setOpenGroupLevels, syncProjectShapes],
   );
 
@@ -5922,6 +5908,7 @@ export function LayerlingEditor({
    */
   const commitNotes = useCallback(
     (next: WorkplaneNote[], message?: string): boolean => {
+    return documentStore.transact("commit notes", () => {
       if (historyViewStateRef.current) {
         setNotice(t("status.historyViewBlocksEdits"));
         return false;
@@ -5933,7 +5920,6 @@ export function LayerlingEditor({
         setNotice(t("status.contextProtected"), true);
         return false;
       }
-      notesRef.current = normalized;
       setNotes(normalized);
       const changed = appendHistoryEntry(editorHistoryEntry(shapesRef.current, selectedIdsRef.current, normalized, placementWorkplaneRef.current));
       if (message) setNotice(message);
@@ -5942,7 +5928,8 @@ export function LayerlingEditor({
       if (changed) syncProjectShapes(shapesRef.current, true);
       if (groupSessionRef.current) sessionEditedRef.current = true;
       return true;
-    },
+      }); // end of the "commit notes" transaction
+  },
     [appendHistoryEntry, nativeDocument, setNotice, syncProjectShapes],
   );
 
@@ -7179,10 +7166,11 @@ export function LayerlingEditor({
       setNotice(t("status.closeProfile"), true);
       return;
     }
-    if (sketchNotes) notesRef.current = notesWithSketchNotes(notesRef.current, edited?.id ?? null, resolved, sketchNotes, sketchNoteFrame(resolved, sketchOperation, drawnProfile, sketchRevolveSettings));
     const nextShapes = edited ? shapes.map((shape) => (shape.id === edited.id ? resolved : shape)) : [...shapes, resolved];
     if (contextChanged(startedContext)) { setNotice(t("status.contextChanged"), true); return; }
-    commitShapes(
+    documentStore.transact("finish sketch", () => {
+      if (sketchNotes) setNotes(notesWithSketchNotes(notesRef.current, edited?.id ?? null, resolved, sketchNotes, sketchNoteFrame(resolved, sketchOperation, drawnProfile, sketchRevolveSettings)));
+      const committed = commitShapes(
       nextShapes,
       resolved.id,
       edited
@@ -7192,7 +7180,9 @@ export function LayerlingEditor({
           : sketchOperation === "sweep"
             ? t("status.sweepCreated")
             : t("status.exactSketchCreated"),
-    );
+      );
+      if (!committed) documentStore.abort();
+    });
     setSketchActive(false);
     setNoteMode(false);
     setSketchStrokePanelOpen(false);
@@ -7220,18 +7210,6 @@ export function LayerlingEditor({
       openGroupHistoryRef.current.clear();
       lastProjectShapesSyncRef.current = "";
       lastProjectShapesEchoRef.current = null;
-      const nextAssets = dedupeProjectAssets(initialAssets);
-      projectAssetsRef.current = nextAssets;
-      setProjectAssets(nextAssets);
-      const nextAttachments = initialAttachments ?? NO_ATTACHMENTS;
-      projectAttachmentsRef.current = nextAttachments;
-      setProjectAttachments(nextAttachments);
-      const nextVisualGroups = initialVisualGroups ?? EMPTY_VISUAL_GROUPS;
-      visualGroupsRef.current = nextVisualGroups;
-      setVisualGroups(nextVisualGroups);
-      const nextPlacementElevation = Number.isFinite(initialPlacementElevation) ? initialPlacementElevation : 0;
-      setPlacementElevation(nextPlacementElevation);
-      setPlacementWorkplane(normalizePlacementWorkplane(initialPlacementWorkplane, nextPlacementElevation));
     }
     const incoming = initialShapes.map(canonicalizeShape);
     const incomingSerialized = projectShapesFingerprint(incoming);
@@ -7260,16 +7238,23 @@ export function LayerlingEditor({
     projectHydratingRef.current = true;
     // A document loaded over an open session (never expected: the host blocks it): the loaded history replaces everything.
     groupSessionRef.current = null;
-    shapesRef.current = incoming;
-    selectedIdsRef.current = [];
-    notesRef.current = incomingNotes;
-    historyRef.current = hydratedHistory.entries;
-    historyIndexRef.current = hydratedHistory.index;
-    setShapes(incoming);
-    setNotes(incomingNotes);
-    setSelectedIds([]);
-    setHistory(hydratedHistory.entries);
-    setHistoryIndex(hydratedHistory.index);
+    const loadedElevation = Number.isFinite(initialPlacementElevation) ? initialPlacementElevation : 0;
+    documentStore.replace({
+      ...documentStore.state,
+      // what belongs to a project as a whole comes with it only when it is another project
+      ...(projectChanged ? {
+        assets: dedupeProjectAssets(initialAssets),
+        attachments: initialAttachments ?? NO_ATTACHMENTS,
+        visualGroups: initialVisualGroups ?? EMPTY_VISUAL_GROUPS,
+        placementElevation: loadedElevation,
+        placementWorkplane: normalizePlacementWorkplane(initialPlacementWorkplane, loadedElevation),
+      } : {}),
+      shapes: incoming,
+      selectedIds: [],
+      notes: incomingNotes,
+      history: hydratedHistory.entries,
+      historyIndex: hydratedHistory.index,
+    }, "load-project");
     // Was aus der Datei kam, ist der Stand, der auch auf dem Server liegt.
     serverSavedFingerprintRef.current = { projectId: projectId ?? null, fingerprint: projectSceneFingerprint(incoming, incomingNotes) + attachmentsFingerprint(projectAttachmentsRef.current) };
     // Ein geoeffneter Entwurf ist keine Meldung wert: Dass er da ist, sieht man.
@@ -7496,6 +7481,7 @@ export function LayerlingEditor({
    */
   const applyShapeUpdate = useCallback(
     (id: string, patch: ShapeUpdatePatch): InspectorUpdateOutcome => {
+    return documentStore.transact("update", () => {
       // A locked shape takes only locking, hiding and its name - or a change that unlocks it too.
       const patchTarget = shapesRef.current.find((shape) => shape.id === id);
       if (patchTarget?.locked && patch.locked !== false && Object.keys(patch).some((key) => !LOCKED_SHAPE_PATCH_KEYS.has(key))) {
@@ -7547,7 +7533,6 @@ export function LayerlingEditor({
         const { changed, next } = applyPatch(shapesRef.current);
         if (!changed) return { status: "unchanged" };
         interactionHistoryChangedRef.current = true;
-        shapesRef.current = next;
         setShapes(next);
         return { status: "applied" };
       }
@@ -7556,7 +7541,8 @@ export function LayerlingEditor({
       if (!changed) return { status: "unchanged" };
       lastCommitRefusalRef.current = "";
       return commitShapes(next, KEEP_SELECTION) ? { status: "applied" } : { status: "refused", message: lastCommitRefusalRef.current };
-    },
+      }); // end of the "update" transaction
+  },
     [commitShapes, scheduleRevolveShapeUpdate, scheduleSketchFillUpdate, setNotice],
   );
   applyShapeUpdateRef.current = applyShapeUpdate;
@@ -7578,7 +7564,6 @@ export function LayerlingEditor({
     const next = shapesRef.current.slice();
     next[index] = shape;
     interactionHistoryChangedRef.current = true;
-    shapesRef.current = next;
     setShapes(next);
     return true;
   };
@@ -7899,6 +7884,7 @@ export function LayerlingEditor({
   }, []);
 
   const undo = useCallback(() => {
+    return documentStore.transact("undo", () => {
     if (projectInteractionActiveRef.current) {
       setNotice(t("status.finishBeforeUndo"));
       return;
@@ -7925,12 +7911,6 @@ export function LayerlingEditor({
       && Math.abs(nextWorkplane.normal.z) < 1e-6
       ? nextWorkplane.origin.y
       : 0;
-    historyIndexRef.current = nextIndex;
-    shapesRef.current = nextShapes;
-    selectedIdsRef.current = nextSelection;
-    notesRef.current = nextNotes;
-    placementWorkplaneRef.current = nextWorkplane;
-    placementElevationRef.current = nextElevation;
     setHistoryIndex(nextIndex);
     setShapes(nextShapes);
     setOpenGroupLevels((entry && openGroupHistoryRef.current.get(entry.fingerprint)) ?? (groupSessionRef.current ? openGroupsRef.current : []));
@@ -7943,9 +7923,11 @@ export function LayerlingEditor({
       ? t("status.edgeCancelledUndo")
       : workplaneChanged ? t(placementWorkplaneIsBase(nextWorkplane) ? "status.undoWorkplaneBase" : "status.undoWorkplaneFace")
         : undoneStep ? t("status.undoneStep", { step: historyStepText(undoneStep, workspaceSettingsRef.current.accuracy) }) : t("status.undo"));
+    }); // end of the "undo" transaction
   }, [invalidateCadModifierSession, openGroupCount, restoreMembership, setOpenGroupLevels, syncProjectShapes]);
 
   const redo = useCallback(() => {
+    return documentStore.transact("redo", () => {
     if (projectInteractionActiveRef.current) {
       setNotice(t("status.finishBeforeRedo"));
       return;
@@ -7972,12 +7954,6 @@ export function LayerlingEditor({
       && Math.abs(nextWorkplane.normal.z) < 1e-6
       ? nextWorkplane.origin.y
       : 0;
-    historyIndexRef.current = nextIndex;
-    shapesRef.current = nextShapes;
-    selectedIdsRef.current = nextSelection;
-    notesRef.current = nextNotes;
-    placementWorkplaneRef.current = nextWorkplane;
-    placementElevationRef.current = nextElevation;
     setHistoryIndex(nextIndex);
     setShapes(nextShapes);
     setOpenGroupLevels((entry && openGroupHistoryRef.current.get(entry.fingerprint)) ?? (groupSessionRef.current ? openGroupsRef.current : []));
@@ -7990,6 +7966,7 @@ export function LayerlingEditor({
       ? t("status.edgeCancelledRedo")
       : workplaneChanged ? t(placementWorkplaneIsBase(nextWorkplane) ? "status.redoWorkplaneBase" : "status.redoWorkplaneFace")
         : redoneStep ? t("status.redoneStep", { step: historyStepText(redoneStep, workspaceSettingsRef.current.accuracy) }) : t("status.redo"));
+    }); // end of the "redo" transaction
   }, [invalidateCadModifierSession, openGroupCount, restoreMembership, setOpenGroupLevels, syncProjectShapes]);
 
   /**
@@ -10029,6 +10006,7 @@ export function LayerlingEditor({
    * the body changed meanwhile, nothing happens: the next round picks it up.
    */
   const replaceRebuiltShape = useCallback((staleId: string, fingerprint: string, rebuilt: WorkplaneShape, startedContext: number) => {
+    return documentStore.transact("rebuilt shape", () => {
     // Build 0130 (N5): a rebuild belongs to the activation of the editing context it began in. Cancel (or any context transition) is authoritative over pending background work: the result is discarded, and the object keeps
     // the state it has (the same stale-but-valid state it had when the rebuild began; the effect that started it finds it again and rebuilds against the new context). Never a member-only or no-context shortcut.
     if (contextChanged(startedContext)) { setNotice(t("status.contextChanged"), true); return false; }
@@ -10039,18 +10017,17 @@ export function LayerlingEditor({
     const scene = editorHistoryEntry(current, selectedIdsRef.current, notesRef.current, placementWorkplaneRef.current);
     const entryNow = editorHistoryEntry(next, selectedIdsRef.current, notesRef.current, placementWorkplaneRef.current);
     const index = historyIndexRef.current;
-    shapesRef.current = next;
     setShapes(next);
     if (historyRef.current[index]?.fingerprint === scene.fingerprint) {
       openGroupHistoryRef.current.set(entryNow.fingerprint, openGroupsRef.current);
       const entries = historyRef.current.map((candidate, candidateIndex) => candidateIndex === index ? entryNow : candidate);
-      historyRef.current = entries;
       setHistory(entries);
     } else {
       appendHistoryEntry(entryNow);
     }
     syncProjectShapes(next);
     return true;
+    }); // end of the "rebuilt shape" transaction
   }, [appendHistoryEntry, syncProjectShapes]);
 
   /**
@@ -10791,6 +10768,7 @@ export function LayerlingEditor({
 
   const raiseSelected = useCallback(
     (delta: number, live = false) => {
+    return documentStore.transact("raise", () => {
       if (!hasSelection) {
         return;
       }
@@ -10805,9 +10783,8 @@ export function LayerlingEditor({
       // As last committed: a held Ctrl+arrow moves once a frame (keyRepeatBatch).
       const next = translateSelectedShapes(shapesRef.current, selected, normal.x * delta, normal.y * delta, normal.z * delta);
       if (live) {
-        shapesRef.current = next;
-        liveRunRef.current = true;
         setShapes(next);
+        liveRunRef.current = true;
         return;
       }
       commitShapes(
@@ -10816,7 +10793,8 @@ export function LayerlingEditor({
         t(delta > 0 ? "status.selectionRaisedBy" : "status.selectionLoweredBy", { distance: `${formatLengthMm(Math.abs(delta), workspaceSettingsRef.current.accuracy)} ${lengthDisplayUnit(workspaceSettingsRef.current).label}` }),
         `move:${selectedIds.join(",")}`,
       );
-    },
+      }); // end of the "raise" transaction
+  },
     [refuseLockedSelection, commitShapes, hasSelection, placementWorkplane, selectedIds],
   );
 
@@ -12345,16 +12323,15 @@ export function LayerlingEditor({
   }, [stopCruise]);
 
   const setActivePlacementWorkplane = useCallback((next: PlacementWorkplane, source: "shape" | "base") => {
+    return documentStore.transact("workplane", () => {
     const previous = placementWorkplaneRef.current;
     const normalizedNext = normalizePlacementWorkplane(next);
-    placementWorkplaneRef.current = normalizedNext;
     setPlacementWorkplane(normalizedNext);
     const horizontalElevation = Math.abs(normalizedNext.normal.x) < 1e-6
       && Math.abs(normalizedNext.normal.y - 1) < 1e-6
       && Math.abs(normalizedNext.normal.z) < 1e-6
       ? normalizedNext.origin.y
       : 0;
-    placementElevationRef.current = horizontalElevation;
     setPlacementElevation(horizontalElevation);
     if (placementWorkplaneFingerprint(normalizedNext) !== placementWorkplaneFingerprint(previous)) {
       appendHistoryEntry(editorHistoryEntry(shapesRef.current, selectedIdsRef.current, notesRef.current, normalizedNext));
@@ -12363,6 +12340,7 @@ export function LayerlingEditor({
     setNotice(source === "shape"
       ? t("status.workplaneFromFace")
       : placementWorkplaneIsBase(normalizedNext) ? t("status.workplaneReset") : t("status.workplaneUpdated"));
+    }); // end of the "workplane" transaction
   }, [appendHistoryEntry, syncProjectShapes]);
 
   const setViewportPlacementWorkplane = useCallback((next: PlacementWorkplane, source: "shape" | "base") => {
@@ -13065,11 +13043,19 @@ export function LayerlingEditor({
    * it at the state right after the group opened.
    */
   const beginGroupSession = useCallback(() => {
+    return documentStore.transact("begin group session", () => {
     const entries = historyRef.current;
     const index = Math.min(historyIndexRef.current, Math.max(0, entries.length - 1));
     const current = entries[index];
     if (!current) return;
-    groupSessionRef.current = { stash: { entries, index }, stashLevels: openGroupHistoryRef.current };
+    // L1-2: the document's history is the store's lower frame; `stash` only reads it.
+    groupSessionRef.current = {
+      get stash() {
+        const below = documentStore.stashedHistory!;
+        return { entries: below.history, index: below.historyIndex };
+      },
+      stashLevels: openGroupHistoryRef.current,
+    };
     setSurroundings(beginSurroundingsSession());     // Build 0131: a NEW session starts at 0% with references checked
     // Build 0138: entered while Workspace View Isolation is on, the session starts from ITS Surroundings (opacity and references), so the view does not change; a normal entry is exactly as above.
     const isolationSeed = beginIsolationGroupEditing(viewIsolationRef.current).seed;
@@ -13077,24 +13063,26 @@ export function LayerlingEditor({
     sessionEditedRef.current = false;
     openGroupHistoryRef.current = new Map([[current.fingerprint, openGroupsRef.current]]);
     const frame = sessionFrame(current);
-    historyRef.current = frame.entries;
-    historyIndexRef.current = frame.index;
+    documentStore.pushHistoryFrame(frame.entries, frame.index);
     setHistory(frame.entries);
     setHistoryIndex(frame.index);
+    }); // end of the "begin group session" transaction
   }, []);
 
   /** The session's history is this one entry: the state right after the group opened. */
   const rebaseGroupSession = useCallback((openEntry: EditorHistoryEntry) => {
+    return documentStore.transact("rebase group session", () => {
     if (!groupSessionRef.current) return;
     const levels = openGroupsRef.current;
     // The step that opened the group (and the stash's current entry it started from) are not part of the session history; what the open step did to Visual Groups
     // stays attached to this entry (membershipHistoryRef), so ending the session can undo or keep it.
     const frame = sessionFrame(openEntry);
     openGroupHistoryRef.current = new Map([[openEntry.fingerprint, levels]]);
-    historyRef.current = frame.entries;
-    historyIndexRef.current = frame.index;
     setHistory(frame.entries);
     setHistoryIndex(frame.index);
+    setHistory(frame.entries);
+    setHistoryIndex(frame.index);
+    }); // end of the "rebase group session" transaction
   }, []);
 
   /**
@@ -13104,6 +13092,7 @@ export function LayerlingEditor({
    * stopped by a missing step; true when a session was ended.
    */
   const endGroupSession = useCallback((mode: "done" | "restore", selectId?: string): boolean => {
+    return documentStore.transact("end group session", () => {
     const session = groupSessionRef.current;
     if (!session) return false;
     const limit = workspaceSettingsRef.current.historyLimit;
@@ -13129,8 +13118,9 @@ export function LayerlingEditor({
     groupSessionRef.current = null;
     if (mode === "done" && entry) map.set(entry.fingerprint, openGroupsRef.current);
     openGroupHistoryRef.current = map;
-    historyRef.current = next.entries;
-    historyIndexRef.current = next.index;
+    documentStore.popHistoryFrame();
+    setHistory(next.entries);
+    setHistoryIndex(next.index);
     lastHistoryChangeRef.current = next.changed ? { at: performance.now(), index: next.index } : null;
     setHistory(next.entries);
     setHistoryIndex(next.index);
@@ -13140,11 +13130,11 @@ export function LayerlingEditor({
       const nextNotes = normalizeNotes(entry.notes);
       const nextWorkplane = normalizePlacementWorkplane(entry.placementWorkplane);
       const nextElevation = Math.abs(nextWorkplane.normal.x) < 1e-6 && Math.abs(nextWorkplane.normal.y - 1) < 1e-6 && Math.abs(nextWorkplane.normal.z) < 1e-6 ? nextWorkplane.origin.y : 0;
-      shapesRef.current = nextShapes;
-      selectedIdsRef.current = nextSelection;
-      notesRef.current = nextNotes;
-      placementWorkplaneRef.current = nextWorkplane;
-      placementElevationRef.current = nextElevation;
+      setShapes(nextShapes);
+      setSelectedIds(nextSelection);
+      setNotes(nextNotes);
+      setPlacementWorkplane(nextWorkplane);
+      setPlacementElevation(nextElevation);
       keyRunRef.current = null;
       setShapes(nextShapes);
       setOpenGroupLevels([]);
@@ -13155,6 +13145,7 @@ export function LayerlingEditor({
       syncProjectShapes(nextShapes);
     }
     return true;
+    }); // end of the "end group session" transaction
   }, [restoreMembership, setOpenGroupLevels, syncProjectShapes]);
 
   // Each step answers with what happened, so the buttons can show it and MCP can pass it on.
@@ -13180,7 +13171,7 @@ export function LayerlingEditor({
     setOpenGroupLevels(levels);
     openGroupTransitionRef.current = true;
     try {
-      commitShapes(next, selection, message, undefined, amendNewest);
+      return commitShapes(next, selection, message, undefined, amendNewest);
     } finally {
       openGroupTransitionRef.current = false;
     }
@@ -13189,6 +13180,7 @@ export function LayerlingEditor({
   // `selectPart`: the index of the one part to select, a click on it in the object list (Discussion #1316); else all.
   // `amendNewest`: this step joins the one before in Undo (opening a nested group takes several steps; they are one).
   const openGroupForEditing = useCallback((id: string, selectPart?: number, amendNewest = false): OpenGroupOutcome => {
+    return documentStore.transact("open group", () => {
     if (openGroupBusyRef.current) return refuseOpenGroupStep(t("group.busy"));
     const levels = openGroupsRef.current;
     const innermost = levels.at(-1);
@@ -13236,6 +13228,7 @@ export function LayerlingEditor({
       }
     }
     return { ok: true, message, partIds: childIds };
+    }); // end of the "open group" transaction
   }, [beginGroupSession, commitOpenGroupTransition, endGroupSession, nativeDocument, rebaseGroupSession, refuseOpenGroupStep, setOpenGroupLevels]);
 
   // A click on a part in the object list opens its group and selects that part (Discussion #1316).
@@ -13260,22 +13253,27 @@ export function LayerlingEditor({
     if (nativeDocument && levels.length === 1 && endGroupSession("restore", session.original.id)) return { ok: true, message, groupId: session.original.id };
     const parts = new Set(session.childIds);
     // The group comes back under its own id, which the level around it still lists - and its notes as they were.
-    if (!historyViewStateRef.current) notesRef.current = notesPutBack(notesRef.current, session.notes);
-    commitOpenGroupTransition(
-      levels.slice(0, -1),
-      nativeDocument ? replaceAtFirst(shapesRef.current, parts, [session.original]) : [...shapesRef.current.filter((shape) => !parts.has(shape.id)), session.original],
-      session.original.id,
-      message,
-    );
+    documentStore.transact("cancel group", () => {
+      if (!historyViewStateRef.current) setNotes(notesPutBack(notesRef.current, session.notes));
+      const committed = commitOpenGroupTransition(
+        levels.slice(0, -1),
+        nativeDocument ? replaceAtFirst(shapesRef.current, parts, [session.original]) : [...shapesRef.current.filter((shape) => !parts.has(shape.id)), session.original],
+        session.original.id,
+        message,
+      );
+      if (!committed) documentStore.abort();
+    });
     return { ok: true, message, groupId: session.original.id };
   }, [commitOpenGroupTransition, endGroupSession, nativeDocument]);
 
   const cancelOpenGroup = useCallback((): OpenGroupOutcome => {
+    return documentStore.transact("cancel group", () => {
     const levels = openGroupsRef.current;
     const session = levels.at(-1);
     if (!session) return { ok: false, message: t("group.noneOpen") };
     if (openGroupBusyRef.current) return refuseOpenGroupStep(t("group.busy"));
     return restoreOriginalSession((name) => t("status.groupOpenCancelled", { name }));
+    }); // end of the "cancel group" transaction
   }, [refuseOpenGroupStep, restoreOriginalSession]);
 
   /**
@@ -13411,10 +13409,12 @@ export function LayerlingEditor({
       if (!outcome.ok) return refuseOpenGroupStep(outcome.message);       // nothing was committed, nothing is changed
       const message = outcome.result && outcome.completedOriginal ? t("status.groupClosed", { name: displayShapeName(outcome.result) }) : "";
       // The notes follow the very sequence the per-level path used (one re-pinning per completed level), so committing once changes no note behaviour.
-      if (!historyViewStateRef.current) notesRef.current = notesAfterChain(notesRef.current, shapesRef.current, outcome.states, levels);
-      commitOpenGroupTransition(outcome.open, outcome.shapes, outcome.result ? outcome.result.id : [], message);
-      // the outermost level closed: the whole session is ONE step of the document (0123)
-      if (openGroupsRef.current.length === 0) endGroupSession("done");
+      documentStore.transact("finish groups", () => {
+        if (!historyViewStateRef.current) setNotes(notesAfterChain(notesRef.current, shapesRef.current, outcome.states, levels));
+        if (!commitOpenGroupTransition(outcome.open, outcome.shapes, outcome.result ? outcome.result.id : [], message)) documentStore.abort();
+        // the outermost level closed: the whole session is ONE step of the document (0123)
+        else if (openGroupsRef.current.length === 0) endGroupSession("done");
+      });
       return { ok: true, message, ...(outcome.result ? { groupId: outcome.result.id } : {}) };
     } finally {
       openGroupBusyRef.current = false;
@@ -14763,6 +14763,9 @@ export function LayerlingEditor({
     backUpMyShapes, loadMyShapeFiles,
   } = useCustomShapes({
     sharedProjectsEnabled, setNotice, commitShapes, setProjectAssets, downloadBlob: downloadBlobFile,
+    setNotes,
+    transact: (label, change) => documentStore.transact(label, change),
+    abort: () => documentStore.abort(),
     shapesRef, selectedIdsRef, notesRef, historyViewStateRef, projectAssetsRef, workspaceSettingsRef, snapGridRef, projectInfoRef, placementWorkplaneRef,
     newShapeOrigin: buildPlates.newShapeOrigin,
     layerlingFilesOnly: Boolean(nativeDocument),
@@ -14817,6 +14820,7 @@ export function LayerlingEditor({
    * (#246 - a file to share without its history, or a design to start the undo steps over).
    */
   const clearHistory = useCallback(() => {
+    return documentStore.transact("clear history", () => {
     if (groupSessionRef.current) {
       setNotice(t("status.historyViewInGroupSession"));
       return 0;
@@ -14828,8 +14832,8 @@ export function LayerlingEditor({
     const removed = historyRef.current.length - 1;
     const entry = editorHistoryEntry(shapesRef.current, selectedIdsRef.current, notesRef.current, placementWorkplaneRef.current);
     openGroupHistoryRef.current = new Map([[entry.fingerprint, openGroupsRef.current]]);
-    historyRef.current = [entry];
-    historyIndexRef.current = 0;
+    setHistory([entry]);
+    setHistoryIndex(0);
     setHistory([entry]);
     setHistoryIndex(0);
     setHistoryViewIndex(null);
@@ -14837,6 +14841,7 @@ export function LayerlingEditor({
     syncProjectShapes(shapesRef.current, true);
     setNotice(t("status.historyCleared"));
     return Math.max(0, removed);
+    }); // end of the "clear history" transaction
   }, [syncProjectShapes]);
 
   /**
@@ -14845,6 +14850,7 @@ export function LayerlingEditor({
    * one before it. Returns how many states went.
    */
   const deleteHistorySteps = useCallback((indices: readonly number[]) => {
+    return documentStore.transact("delete history steps", () => {
     if (groupSessionRef.current) {
       setNotice(t("status.historyViewInGroupSession"));
       return 0;
@@ -14861,8 +14867,8 @@ export function LayerlingEditor({
     openGroupHistoryRef.current.forEach((_levels, fingerprint) => {
       if (!kept.has(fingerprint)) openGroupHistoryRef.current.delete(fingerprint);
     });
-    historyRef.current = result.entries;
-    historyIndexRef.current = result.index;
+    setHistory(result.entries);
+    setHistoryIndex(result.index);
     // The status line's offer to take back the last step would point at another state now.
     lastHistoryChangeRef.current = null;
     setHistory(result.entries);
@@ -14873,6 +14879,7 @@ export function LayerlingEditor({
       ? t("status.historyStepDeleted", { size: formatHistoryBytes(freed, numberLocale()) })
       : t("status.historyStepsDeleted", { count: result.removed.length, size: formatHistoryBytes(freed, numberLocale()) }));
     return result.removed.length;
+    }); // end of the "delete history steps" transaction
   }, [syncProjectShapes]);
 
   // ---- Build 0124: Repair Open Meshes ------------------------------------------------------------------------------------------------------------------------
@@ -15068,7 +15075,7 @@ export function LayerlingEditor({
         }
         const validIds = requestedIds.filter((id) => currentShapes().some((shape) => shape.id === id));
         setSelectedIds(validIds);
-        selectedIdsRef.current = gateSelectionIds(validIds);
+        setSelectedIds(gateSelectionIds(validIds));
         setNotice(validIds.length === 0
           ? t("status.mcpCleared")
           : validIds.length === 1 ? t("status.mcpSelectedOne") : t("status.mcpSelectedMany", { count: validIds.length }));
@@ -15140,7 +15147,7 @@ export function LayerlingEditor({
         // A locked object stays, as the editor's Delete leaves it.
         if (deleted.some((shape) => bodyLocked(shape))) throw new Error("Unlock the objects before deleting them");
         commitShapes(currentShapes().filter((shape) => !ids.has(shape.id)), [], deleted.length === 1 ? t("status.mcpDeletedOne") : t("status.mcpDeletedMany", { count: deleted.length }));
-        selectedIdsRef.current = [];
+        setSelectedIds([]);
         return { deletedIds: deleted.map((shape) => shape.id), deletedCount: deleted.length };
       }
 
@@ -16427,7 +16434,7 @@ export function LayerlingEditor({
           const message = spreadMessage(result, axis, workspaceSettingsRef.current);
           if (result.moved === 0) {
             setSelectedIds(validIds);
-            selectedIdsRef.current = gateSelectionIds(validIds);
+            setSelectedIds(gateSelectionIds(validIds));
             setNotice(message);
           } else {
             commitShapes(result.nextShapes, validIds, message);
@@ -16448,7 +16455,7 @@ export function LayerlingEditor({
           const message = sizedAlignmentMessage(sized, sizeAlignmentLabel(axis, target));
           if (sized.resized === 0) {
             setSelectedIds(validIds);
-            selectedIdsRef.current = gateSelectionIds(validIds);
+            setSelectedIds(gateSelectionIds(validIds));
             setNotice(message);
           } else {
             commitShapes(sized.nextShapes, validIds, message);
@@ -16465,7 +16472,7 @@ export function LayerlingEditor({
         const { nextShapes, moved } = alignedShapesForSelection(currentShapes(), validIds, selectedForAlign, anchorId, axis, target, alignAxesForWorkplane(placementWorkplaneRef.current));
         if (moved === 0) {
           setSelectedIds(validIds);
-          selectedIdsRef.current = gateSelectionIds(validIds);
+          setSelectedIds(gateSelectionIds(validIds));
           setNotice(t("status.mcpAligned", { label: alignmentLabel(axis, target) }));
           return {
             moved,
@@ -19960,7 +19967,6 @@ export function LayerlingEditor({
       ? t("status.importedFile", { name: files[0].name })
       : t("status.importedFiles", { count: result.importedFileNames.length, total: files.length });
     const nextAssets = dedupeProjectAssets([...projectAssetsRef.current, ...importedAssets]);
-    projectAssetsRef.current = nextAssets;
     setProjectAssets(nextAssets);
     const designAfter = [...shapesRef.current, ...importedShapes];
     const importMessage = [successSummary, ...notes].join(" ") + failureSummary;
@@ -20015,7 +20021,6 @@ export function LayerlingEditor({
     // Build 0142: the ref is the selection NOW, kept in step here and not only at the next render, so an edit that follows in the same turn (an Inspector
     // commit that arrives with, or just after, a selection from the Objects Sidebar) never works from an older selection and never puts it back.
     const next = selectedIdsAfter(selectedIdsRef.current, id, mode);
-    selectedIdsRef.current = next;
     setSelectedIds(next);
   }, []);
 
@@ -20446,6 +20451,7 @@ export function LayerlingEditor({
 
   const nudgeSelected = useCallback(
     (deltaX: number, deltaZ: number, rise = 0, live = false) => {
+    return documentStore.transact("nudge", () => {
       if (!hasSelection) {
         return;
       }
@@ -20473,9 +20479,8 @@ export function LayerlingEditor({
         // A held arrow key: show the move as a mouse drag does, and let the key's
         // release write it to the history (finishLiveRun), so the scene is not rebuilt
         // and committed on every repeat.
-        shapesRef.current = next;
-        liveRunRef.current = true;
         setShapes(next);
+        liveRunRef.current = true;
         return;
       }
       commitShapes(
@@ -20484,7 +20489,8 @@ export function LayerlingEditor({
         selectedShapes.length === 1 ? t("status.movedOneBy", { distance }) : t("status.movedManyBy", { count: selectedShapes.length, distance }),
         `move:${selectedIds.join(",")}`,
       );
-    },
+      }); // end of the "nudge" transaction
+  },
     [refuseLockedSelection, commitShapes, hasSelection, placementWorkplane, selectedIds, selectedShapes],
   );
 

@@ -48,11 +48,11 @@ export function useBuildPlates({
   refuseWholeDesign,
 }: {
   workspace: WorkplaneWorkspaceSettings;
-  workspaceRef: MutableRefObject<WorkplaneWorkspaceSettings>;
-  snapGridRef: MutableRefObject<GridSize>;
+  workspaceRef: { readonly current: WorkplaneWorkspaceSettings };
+  snapGridRef: { readonly current: GridSize };
   shapes: readonly WorkplaneShape[];
-  shapesRef: MutableRefObject<WorkplaneShape[]>;
-  selectedIdsRef: MutableRefObject<string[]>;
+  shapesRef: { readonly current: WorkplaneShape[] };
+  selectedIdsRef: { readonly current: string[] };
   selectedCount: number;
   overhangs: readonly BedOverhang[];
   roundPlate: boolean;

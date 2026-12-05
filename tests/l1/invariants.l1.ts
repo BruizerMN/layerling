@@ -19,7 +19,8 @@ vi.mock("@/lib/editorQrCode", async (original) => {
 
 let app: App;
 /** What the Undo walk does today: Undo reads past the end of a history that a late effect put back, and throws. */
-const RECORDED_V14 = ["Cannot read properties of undefined (reading 'fingerprint')"];
+// The deleted B is back: the Lock was built from the scene as last rendered (L1-4).
+const RECORDED_V14 = ["A, B, C locked", "A, C", "A, B, C"];
 afterEach(() => { gate.open?.(); app?.close(); });
 
 const three = () => [box("A", { x: -40 }), box("B"), box("C", { x: 40 })];
@@ -186,6 +187,12 @@ describe("I2: history and its position stay consistent with each other", () => {
   const correct = ["A, C locked", "A, C", "A, B, C"];
   it("Undo still works after an edit that landed between a render and its effects (L1-V14)", async () => {
     expectViolation("L1-V14", await run(true), correct, RECORDED_V14);
+  });
+  // The half L1-2 fixed, kept on its own so V14's remaining fault cannot hide its return: one step per edit, Undo never throws.
+  it("history and its position stay in step across that interleaving", async () => {
+    const steps = await run(true);
+    expect(steps).toHaveLength(correct.length);
+    expect(steps.slice(1)).toEqual(correct.slice(1));
   });
   it("control: with React finishing between them", async () => {
     expect(await run(false)).toEqual(correct);

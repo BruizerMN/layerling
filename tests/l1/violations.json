@@ -16,13 +16,6 @@
       "stage": "L1-3/L1-4"
     },
     {
-      "id": "L1-V03",
-      "title": "D3: a late effect writes older state back; an accepted edit leaves design and history",
-      "invariant": "I1, I4",
-      "mechanism": "M1",
-      "stage": "L1-2"
-    },
-    {
       "id": "L1-V04",
       "title": "D4: Lock reverts an unrelated object",
       "invariant": "I1",
@@ -58,27 +51,6 @@
       "stage": "L1-4"
     },
     {
-      "id": "L1-V09",
-      "title": "Save inside the stale window omits an accepted edit",
-      "invariant": "I5",
-      "mechanism": "M1",
-      "stage": "L1-2"
-    },
-    {
-      "id": "L1-V10",
-      "title": "Recovery snapshot inside the stale window omits an accepted edit",
-      "invariant": "I5",
-      "mechanism": "M1",
-      "stage": "L1-2"
-    },
-    {
-      "id": "L1-V11",
-      "title": "Layerling export inside the stale window omits an accepted edit",
-      "invariant": "I5",
-      "mechanism": "M1",
-      "stage": "L1-2"
-    },
-    {
       "id": "L1-V12",
       "title": "QR 'Make again' overwrites an edit made while it ran (upstream #1942)",
       "invariant": "I7",
@@ -94,10 +66,11 @@
     },
     {
       "id": "L1-V14",
-      "title": "Undo throws after an edit lands between a render and its effects (history and index out of step)",
+      "title": "A Lock arriving between a render and its effects is built from the rendered scene and brings back a deleted object",
       "invariant": "I2",
-      "mechanism": "M1",
-      "stage": "L1-2"
+      "mechanism": "M2",
+      "stage": "L1-4",
+      "note": "Was M1: Undo threw (history and position out of step). L1-2b fixed that half; the crash had been hiding this one, which the earlier code also did."
     },
     {
       "id": "L1-V15",
@@ -110,17 +83,17 @@
   "randomInterleaved": {
     "1000": "3ca1b6fdd0e6",
     "1001": "a24c36b9e07d",
-    "1002": "4b25df206d0a",
+    "1002": "ea88d8e664fb",
     "1004": "02daae88c0a0",
     "1005": "c622723b5909",
     "1006": "1558d8f6f119",
     "1007": "2d48e93472cd",
-    "1008": "e360035896ff",
+    "1008": "80d4332333b4",
     "1009": "68564220a389",
     "1010": "1558e9d52611",
     "1011": "ee91fe8fd09e",
     "1012": "f296b5cdd960",
-    "1014": "feb31b3770cb",
+    "1014": "2fe0383b2dc2",
     "1017": "de476941fdfe",
     "1018": "d60a2d1e272d",
     "1020": "dc90b22bde9c",
@@ -131,23 +104,12 @@
   "static": {
     "mirrorEffects": [
       "LayerlingEditor.tsx: edgeModifierRef <= edgeModifier",
-      "LayerlingEditor.tsx: historyIndexRef <= historyIndex",
       "LayerlingEditor.tsx: historyLimitRef <= workspaceSettings",
-      "LayerlingEditor.tsx: historyRef <= history",
       "LayerlingEditor.tsx: keptPartsSeenRef <= shapes",
-      "LayerlingEditor.tsx: notesRef <= notes",
-      "LayerlingEditor.tsx: placementElevationRef <= placementElevation",
-      "LayerlingEditor.tsx: placementWorkplaneRef <= placementWorkplane",
-      "LayerlingEditor.tsx: projectAssetsRef <= projectAssets",
-      "LayerlingEditor.tsx: projectAttachmentsRef <= projectAttachments",
       "LayerlingEditor.tsx: renderWaitersRef <= shapes",
       "LayerlingEditor.tsx: renderedShapesRef <= shapes",
-      "LayerlingEditor.tsx: selectedIdsRef <= selectedIds",
-      "LayerlingEditor.tsx: shapesRef <= shapes",
       "LayerlingEditor.tsx: sketchHistoryIndexRef <= sketchHistoryIndex",
-      "LayerlingEditor.tsx: sketchHistoryRef <= sketchHistory",
-      "LayerlingEditor.tsx: snapGridRef <= snapGrid",
-      "LayerlingEditor.tsx: workspaceSettingsRef <= workspaceSettings"
+      "LayerlingEditor.tsx: sketchHistoryRef <= sketchHistory"
     ],
     "renderedWrites": [
       "LayerlingEditor.tsx: addShape -> commitShapes",
@@ -200,11 +162,9 @@
       "LayerlingEditor.tsx: mirrorSelectionAcross -> commitShapes",
       "LayerlingEditor.tsx: nudgeSelected -> commitShapes",
       "LayerlingEditor.tsx: nudgeSelected -> setShapes",
-      "LayerlingEditor.tsx: nudgeSelected -> shapesRef=",
       "LayerlingEditor.tsx: placeFitTest -> commitShapes",
       "LayerlingEditor.tsx: raiseSelected -> commitShapes",
       "LayerlingEditor.tsx: raiseSelected -> setShapes",
-      "LayerlingEditor.tsx: raiseSelected -> shapesRef=",
       "LayerlingEditor.tsx: referenceImageControls -> commitShapes",
       "LayerlingEditor.tsx: referenceImageControls -> commitShapes (2)",
       "LayerlingEditor.tsx: regenerateSelectedQrCode -> commitShapes",

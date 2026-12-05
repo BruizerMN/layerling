@@ -22,7 +22,8 @@ export function useEditorNotes({
   setNotice,
   setNotesVisible,
 }: {
-  notesRef: MutableRefObject<WorkplaneNote[]>;
+  /** Read-only: the notes as they are now; writes go through `setNotes`. */
+  notesRef: { readonly current: WorkplaneNote[] };
   setNotes: Dispatch<SetStateAction<WorkplaneNote[]>>;
   commitNotes: (next: WorkplaneNote[], message?: string) => void;
   setNotice: (message: string) => void;
@@ -98,7 +99,6 @@ export function useEditorNotes({
         commitNotes(next);
         return;
       }
-      notesRef.current = next;
       setNotes(next);
       noteCommitTimerRef.current = window.setTimeout(() => {
         noteCommitTimerRef.current = null;

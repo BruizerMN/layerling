@@ -172,10 +172,13 @@ describe("S: the editor's wiring (source census; native-only; one refusal mechan
     for (const fn of ["toggleVisualGroupVisibility", "lockVisualGroup"]) expect(slice(`const ${fn} = useCallback(`, "}, [commitShapes"), fn).toContain("refuseNonMembers(");
     expect(slice("const toggleVisualObjectLock = useCallback(", "}, [commitShapes")).toContain("refuseNonMembers([id])");
   });
-  it("selection: ONE gated setter; the direct ref writes are gated; entry selects nothing (native)", () => {
-    expect(editor).toContain("const [selectedIds, setSelectedIdsState] = useState<string[]>([]);");
+  it("selection: ONE gated setter; the writes made while committing are gated; entry selects nothing (native)", () => {
+    expect(editor).toContain('const setSelectedIdsState = useDocumentSetter(documentStore, "selectedIds");');
+    // nothing writes the selection past the gate: the raw setter appears at its declaration, inside the gated one and in its dependencies
+    expect((editor.match(/setSelectedIdsState\b/g) ?? []).length).toBe(3);
+    expect(editor).not.toMatch(/documentStore\.set\("selectedIds"/);
     expect(slice("const setSelectedIds = useCallback(", "/** A command that changes")).toContain("gateSelectionIds(wanted)");
-    expect((editor.match(/selectedIdsRef\.current = gateSelectionIds\(validIds\);/g) ?? []).length).toBe(4);
+    expect((editor.match(/setSelectedIds\(gateSelectionIds\(validIds\)\);/g) ?? []).length).toBe(4);
     const open = slice("const openGroupForEditing = useCallback", "// A click on a part in the object list opens its group");
     expect(open).toContain("nativeDocument ? [] : selectPart !== undefined");
   });

@@ -65,19 +65,23 @@ const DEPTH_MESSAGE = `Folders go ${CUSTOM_SHAPE_FOLDER_DEPTH} levels deep; this
 export interface CustomShapesOptions {
   sharedProjectsEnabled: boolean;
   setNotice: (message: string, busy?: boolean, action?: { label: string; run: () => void } | null) => void;
-  commitShapes: (next: WorkplaneShape[], nextSelection?: string | string[] | null, message?: string) => void;
+  commitShapes: (next: WorkplaneShape[], nextSelection?: string | string[] | null, message?: string) => unknown;
+  setNotes: (next: WorkplaneNote[]) => void;
+  /** One change of the document (lib/document/store.ts); `abort` makes it come to nothing. */
+  transact: (label: string, change: () => void) => void;
+  abort: () => void;
   setProjectAssets: (assets: ProjectAsset[]) => void;
   downloadBlob: (fileName: string, blob: Blob) => Promise<void>;
-  shapesRef: { current: WorkplaneShape[] };
-  selectedIdsRef: { current: string[] };
-  notesRef: { current: WorkplaneNote[] };
+  shapesRef: { readonly current: WorkplaneShape[] };
+  selectedIdsRef: { readonly current: string[] };
+  notesRef: { readonly current: WorkplaneNote[] };
   /** Set while the history view is open; then inserted notes are not added. */
   historyViewStateRef: { current: unknown };
-  projectAssetsRef: { current: ProjectAsset[] };
-  workspaceSettingsRef: { current: LylExport["workspace"] };
-  snapGridRef: { current: LylExport["snapGrid"] };
+  projectAssetsRef: { readonly current: ProjectAsset[] };
+  workspaceSettingsRef: { readonly current: LylExport["workspace"] };
+  snapGridRef: { readonly current: LylExport["snapGrid"] };
   projectInfoRef: { current: { projectId: string | null } };
-  placementWorkplaneRef: { current: PlacementWorkplane };
+  placementWorkplaneRef: { readonly current: PlacementWorkplane };
   /** Where a shape put in without a spot lands: the middle of the active build plate (#1514). */
   newShapeOrigin?: (workplane: PlacementWorkplane) => PlacementPoint;
   /** Build 0152 (native app): a file brought in from disk must be a Layerling file, checked strictly. */
@@ -229,11 +233,13 @@ export function useCustomShapes(options: CustomShapesOptions) {
   const addInsertedBodies = (assets: ProjectAsset[], placed: { shapes: WorkplaneShape[]; notes: WorkplaneNote[]; dropped: number }, message: string) => {
     if (assets.length > 0) {
       const nextAssets = dedupeProjectAssets([...projectAssetsRef.current, ...assets]);
-      projectAssetsRef.current = nextAssets;
       setProjectAssets(nextAssets);
     }
-    if (placed.notes.length > 0 && !historyViewStateRef.current) notesRef.current = [...notesRef.current, ...placed.notes];
-    commitShapes([...shapesRef.current, ...placed.shapes], placed.shapes.map((shape) => shape.id), message);
+    // The notes and the bodies are one change; a refused body leaves the notes as they were.
+    options.transact("insert design", () => {
+      if (placed.notes.length > 0 && !historyViewStateRef.current) options.setNotes([...notesRef.current, ...placed.notes]);
+      if (commitShapes([...shapesRef.current, ...placed.shapes], placed.shapes.map((shape) => shape.id), message) === false) options.abort();
+    });
     if (placed.dropped > 0 && !historyViewStateRef.current) setNotice(t("status.noteLimitReached", { count: NOTE_COUNT_LIMIT }));
     return placed.shapes;
   };
