@@ -42,6 +42,9 @@ export type DocumentKey = keyof DocumentState;
 
 export const PERSISTENT_KEYS: ReadonlyArray<keyof PersistentState> = ["shapes", "notes", "placementWorkplane", "placementElevation", "snapGrid", "workspace", "assets", "attachments", "visualGroups"];
 
+/** What a history step records, and what is kept with it: writing one of these ends an editing session first. */
+export const CONTENT_KEYS: ReadonlySet<DocumentKey> = new Set<DocumentKey>(["shapes", "notes", "placementWorkplane", "visualGroups", "attachments", "history", "historyIndex"]);
+
 export type ReplaceReason = "open" | "revert" | "recovery" | "history-restore" | "new-from-state" | "load-project";
 
 export interface Commit {
@@ -60,6 +63,11 @@ export interface DocumentStoreOptions {
   changed?: Partial<{ [K in keyof PersistentState]: (before: PersistentState[K], after: PersistentState[K]) => boolean }>;
   /** Development and tests: freeze what enters the store, so that changing it in place throws. */
   freeze?: boolean;
+  /**
+   * About to write content (L1-3): editing sessions complete themselves here when the write is not their own. What this
+   * writes is kept even if the transaction that provoked it is aborted: the session's work was done either way.
+   */
+  foreignWrite?: () => void;
 }
 
 /** The same elements in the same order count as no change, whatever array carries them. */
@@ -73,6 +81,8 @@ export class DocumentStore {
   private committed: DocumentState;
   private draft: DocumentState | null = null;
   private aborted = false;
+  /** Written by `foreignWrite` in the open transaction. */
+  private kept: Partial<DocumentState> = {};
   private depth = 0;
   private label = "";
   private frames: Array<{ history: EditorHistoryEntry[]; historyIndex: number }> = [];
@@ -111,6 +121,7 @@ export class DocumentStore {
       this.draftFrames = [...this.frames];
       this.aborted = false;
       this.label = label;
+      this.kept = {};
     }
     this.depth += 1;
     let result: T;
@@ -132,11 +143,15 @@ export class DocumentStore {
   }
 
   private finish() {
-    const draft = this.draft!;
-    const frames = this.draftFrames!;
+    let draft = this.draft!;
+    let frames = this.draftFrames!;
     this.draft = null;
     this.draftFrames = null;
-    if (this.aborted) return;
+    if (this.aborted) {
+      if (Object.keys(this.kept).length === 0) return;
+      draft = { ...this.committed, ...this.kept };
+      frames = this.frames;
+    }
     const changed = new Set<DocumentKey>();
     for (const key of Object.keys(draft) as DocumentKey[]) if (draft[key] !== this.committed[key]) changed.add(key);
     this.frames = frames;
@@ -164,9 +179,23 @@ export class DocumentStore {
   /** Writes one value. Alone it is a transaction of its own. */
   set<K extends DocumentKey>(key: K, value: Update<DocumentState[K]>): void {
     this.transact(`set ${key}`, () => {
-      const current = this.draft![key];
-      const next = typeof value === "function" ? (value as (c: DocumentState[K]) => DocumentState[K])(current) : value;
-      if (next === current) return;
+      const compute = () => (typeof value === "function" ? (value as (c: DocumentState[K]) => DocumentState[K])(this.draft![key]) : value);
+      let next = compute();
+      if (next === this.draft![key]) return;
+      if (this.options.foreignWrite && CONTENT_KEYS.has(key) && !sameElements(this.draft![key], next)) {
+        const before = { ...this.draft! };
+        this.options.foreignWrite();
+        let wrote = false;
+        for (const name of Object.keys(before) as DocumentKey[]) {
+          if (this.draft![name] === before[name]) continue;
+          wrote = true;
+          (this.kept as Record<string, unknown>)[name] = this.draft![name];
+        }
+        if (wrote) {
+          next = compute(); // from the state as it is now
+          if (next === this.draft![key]) return;
+        }
+      }
       if (this.options.freeze) this.freeze(next);
       this.draft![key] = next;
     });

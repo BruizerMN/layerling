@@ -5472,8 +5472,9 @@ export function WorkplaneViewport({
       threeRef.current.controls.enabled = true;
       threeRef.current.needsRender = true;
     }
-    onInteractionActiveChange?.(false);
+    // L1-3: before letting go, so that turning and baking are the drag's one step (a release writes it at once).
     bakeRotatedShapes.forEach((id) => onUpdateShape(id, { bakeTransform: true }));
+    onInteractionActiveChange?.(false);
   }, [onDuplicateShapesMoved, onInteractionActiveChange, onUpdateShape, settleLiftMoveDimension, settleSlide, suppressCornerEditAfterDrag, suppressLiftEditAfterDrag]);
 
   // The calculation a box was last set from (#180), while it still gives the body's size; the

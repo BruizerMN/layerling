@@ -21,7 +21,8 @@ import ts from "typescript";
 const ROOT = path.resolve(__dirname, "../..");
 export const CENSUS_FILES = ["apps/web/src/components/LayerlingEditor.tsx", "apps/web/src/components/workplane/useBuildPlates.ts", "apps/web/src/lib/useCustomShapes.ts"];
 
-const SINKS = new Set(["commitShapes", "setShapes", "commitNotes"]);
+// `writeHeld` and `writeSessionRef.current` are the way into an editing session (L1-3): they take a whole scene too.
+const SINKS = new Set(["commitShapes", "setShapes", "commitNotes", "writeHeld", "writeSessionRef.current"]);
 const SCENE_STATE = ["shapes", "notes", "selectedIds"];
 
 export interface Census {
@@ -200,7 +201,7 @@ function scan(relative: string, mirrorEffects: string[], renderedWrites: string[
  * a call, or handing the function to someone else (a hook's options, a prop). Dependency lists, declarations and types
  * are not uses. A necessary exception is added to the list BY NAME, with its justification in violations.json.
  */
-const WHOLE_SCENE = new Set(["commitShapes", "setShapes"]);
+const WHOLE_SCENE = new Set(["commitShapes", "setShapes", "writeHeld"]);
 
 export function wholeSceneWriters(root = path.join(ROOT, "apps/web/src")): string[] {
   const out: string[] = [];
@@ -208,7 +209,7 @@ export function wholeSceneWriters(root = path.join(ROOT, "apps/web/src")): strin
     readdirSync(directory, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? files(path.join(directory, entry.name)) : /\.tsx?$/.test(entry.name) ? [path.join(directory, entry.name)] : []));
   for (const file of files(root).sort()) {
     const text = readFileSync(file, "utf8");
-    if (!/commitShapes|setShapes|set\("shapes"/.test(text)) continue;
+    if (!/commitShapes|setShapes|writeHeld|writeSessionRef|set\("shapes"/.test(text)) continue;
     const source = ts.createSourceFile(file, text, ts.ScriptTarget.ESNext, true, file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
     const short = path.relative(root, file);
     const owner = (node: ts.Node) => {
@@ -234,6 +235,7 @@ export function wholeSceneWriters(root = path.join(ROOT, "apps/web/src")): strin
       if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "set" && node.arguments[0] && ts.isStringLiteral(node.arguments[0]) && node.arguments[0].text === "shapes") {
         out.push(`${short}: ${owner(node)} -> set("shapes")`);
       }
+      if (ts.isCallExpression(node) && node.expression.getText(source) === "writeSessionRef.current") out.push(`${short}: ${owner(node)} -> writeSessionRef.current`);
       ts.forEachChild(node, visit);
     };
     visit(source);

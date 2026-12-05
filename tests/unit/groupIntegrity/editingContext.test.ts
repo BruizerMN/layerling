@@ -197,7 +197,7 @@ describe("S: the editor's wiring (source census; native-only; one refusal mechan
     expect(setter).toContain("endModelingToolsRef.current();");
     expect(setter).toContain("changed && nativeDocument");
     const end = slice("const endModelingTools = useCallback(", "endModelingToolsRef.current = endModelingTools;");
-    expect(end).toContain("interactionStartShapesRef.current = null;");        // cancelInteraction can no longer restore a snapshot of the previous context
+    expect(end).toContain("editSessions.complete();");        // L1-3: the drag's session is ended, so cancelling can no longer take anything back into the previous context
     // every `[xTool, setXTool]`-like state of the editor is reset there (allow-list: view modes and sketch state that are not modeling tools)
     const states = [...editor.matchAll(/const \[\w+, (set\w*(?:Tool|Preview|Session|Pick|Draw|Region|Mode|ToolId)\w*)\] = useState/g)].map((m) => m[1]);
     const exempt = new Set(["setNoteMode", "setWorkplaneMode", "setToolbarMode", "setPresentationMode", "setStandbyMode", "setSketchTool", "setSketchRevolvePreview", "setSketchStrokePreview", "setMultiSelect", "setSplitSession", "setSplitConnectorPreview", "setPivotPickMode", "setLayFlatPickMode", "setAlignMode", "setMirrorMode", "setPrintCheckTool", "setDrawingExporting"]);

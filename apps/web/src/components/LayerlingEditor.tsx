@@ -172,6 +172,7 @@ import { historyViewMcpCommand } from "./workplane/historyViewMcp";
 import { attachmentsFingerprint } from "@/lib/projectAttachments";
 import { nativeVisualGroupsAvailable, nativeVisualGroupsWatching, onNativeVisualGroupsInvoke, onNativeVisualGroupsWatch, publishVisualGroupsState, requestVisualGroupChooser, requestVisualGroupPick, type VisualGroupsInvoke } from "@/lib/host/nativeVisualGroups";
 import { commitPendingInspectorEdit } from "@/lib/inspectorPendingEdit";
+import { endsEditingSession } from "@/lib/host/sessionBarrier";
 import { NativeInspector, type SurfaceEnv } from "@/lib/host/nativeInspector";
 import { getInspectorTab, subscribeInspectorTab } from "@/lib/inspectorTabs";
 import { readKeptColors, readRecentColors, rememberRecentColor, toggleKeptColor } from "@/lib/recentColors";
@@ -300,6 +301,7 @@ import { notesWithSketchNotes, sketchNoteFrame, sketchNotesFromBody } from "@/li
 import { useSketchNotes } from "@/lib/useSketchNotes";
 import { useEditorNotes } from "@/lib/useEditorNotes";
 import { DocumentStore, sameElements, type DocumentKey } from "@/lib/document/store";
+import { EditSessions } from "@/lib/document/editSessions";
 import { canonicalizeChanged } from "@/lib/document/canonicalOnce";
 import { DOCUMENT_CHANGE_RULES, freezeDocuments, recordSelectionInHistory, useDocumentSetter, useDocumentSnapshot, useDocumentView } from "@/lib/document/useDocumentStore";
 import { separatesBySketch, sketchOutlineParts } from "@/lib/sketchOutlineParts";
@@ -3283,6 +3285,7 @@ export function LayerlingEditor({
   }
   // L1-2: the document, its history and the selection are owned by ONE store (lib/document/store.ts). The names below are
   // what was rendered; the `...Ref` views further down are what is true now. Rendering never writes.
+  const foreignWriteRef = useRef<() => void>(() => undefined);
   const [documentStore] = useState(() => new DocumentStore(
     {
       shapes: (() => initialSceneRef.current as WorkplaneShape[])(),
@@ -3305,8 +3308,14 @@ export function LayerlingEditor({
       workspace: (() => normalizeWorkspaceSettings(initialWorkspace))(),
       snapGrid: (() => normalizeSnapGrid(initialSnap))(),
     },
-    { freeze: freezeDocuments(), changed: DOCUMENT_CHANGE_RULES },
+    { freeze: freezeDocuments(), changed: DOCUMENT_CHANGE_RULES, foreignWrite: () => foreignWriteRef.current() },
   ));
+  // L1-3: drags, focused fields, gestures and held keys are SESSIONS: their writes are immediate, their history step is theirs.
+  const [editSessions] = useState(() => new EditSessions({
+    store: documentStore,
+    sceneKey: () => projectSceneFingerprint(documentStore.state.shapes, documentStore.state.notes, documentStore.state.placementWorkplane),
+  }));
+  foreignWriteRef.current = () => editSessions.foreignWrite();
   const renderedDocument = useDocumentSnapshot(documentStore);
   const { shapes, notes, selectedIds, history, historyIndex, placementWorkplane, placementElevation, snapGrid, visualGroups } = renderedDocument;
   const projectAssets = renderedDocument.assets;
@@ -3521,6 +3530,11 @@ export function LayerlingEditor({
     return members ? onlyEditable(members, ids) : ids;
   }, [contextMembers]);
   const setSelectedIds = useCallback((next: string[] | ((current: string[]) => string[])) => {
+    // L1-3: another selection ends a held key's run BEFORE it applies: the run's step belongs to what it moved.
+    if (editSessions.active?.kind === "keys") {
+      const current = documentStore.state.selectedIds;
+      if (!sameElements(gateSelectionIds(typeof next === "function" ? next(current) : next), current)) editSessions.complete();
+    }
     documentStore.transact("select", () => {
       setSelectedIdsState((current) => {
         const wanted = typeof next === "function" ? next(current) : next;
@@ -3530,7 +3544,7 @@ export function LayerlingEditor({
       });
       recordSelectionInHistory(documentStore);
     });
-  }, [documentStore, gateSelectionIds, setSelectedIdsState]);
+  }, [documentStore, editSessions, gateSelectionIds, setSelectedIdsState]);
   const contextChanged = useCallback((started: number) => Boolean(nativeDocument) && activationChanged(started, contextGenerationRef.current), [nativeDocument]);
   const [stepExporting, setStepExporting] = useState(false);
   const [drawingExporting, setDrawingExporting] = useState(false);
@@ -3818,7 +3832,6 @@ export function LayerlingEditor({
   const updateProjectInteractionActiveRef = useRef<(active: boolean) => void>(() => undefined);
   /** Build 0150: set exactly while a native Inspector drag holds the interaction; calling it ends that drag where it is (its work becomes its own history step). Null otherwise, so nothing changes without one. */
   const inspectorDragRef = useRef<(() => void) | null>(null);
-  const flushInteractionHistoryRef = useRef<() => void>(() => undefined);
   const previewShapeUpdateRef = useRef<(base: WorkplaneShape, patch: ShapeUpdatePatch) => { shape: WorkplaneShape } | { refused: string }>(() => ({ refused: "" }));
   const writeHeldShapeRef = useRef<(shape: WorkplaneShape) => boolean>(() => false);
   const noteDragCancelledRef = useRef<() => void>(() => undefined);
@@ -3836,9 +3849,6 @@ export function LayerlingEditor({
     setUndoRedoHints({ history: entries, index, undo: steps.last ? historyStepText(steps.last, accuracy) : null, redo: steps.next ? historyStepText(steps.next, accuracy) : null });
   }, [openGroupCount]);
   const historyLimitRef = useRef(workspaceSettings.historyLimit);
-  const interactionHistoryStartRef = useRef("");
-  const interactionHistoryChangedRef = useRef(false);
-  const interactionHistoryTimerRef = useRef<number | null>(null);
   const [projectInteractionActive, setProjectInteractionActive] = useState(false);
   const [toolbarMode, setToolbarMode] = useState<ToolbarMode>("geometry");
   // Focus mode (Discussion #1554): the title row and the footer make room for the work.
@@ -5156,11 +5166,20 @@ export function LayerlingEditor({
   onNativeDocumentChangeRef.current = onNativeDocumentChange;
   const nativeTrackerRef = useRef<DocumentRevisionTracker | null>(null);
   /** The persistent content as one short string: reads refs only, computes no scene serialisation (the entry fingerprint exists already). */
+  // L1-3: the last package taken while a session was in progress. Its signature stands for the document until the
+  // next write; after that the document is "something newer" (one marker per package, not one per frame of a drag).
+  const sessionCaptureRef = useRef({ revision: -1, fingerprint: "", generation: 0 });
+  const noteSessionCapture = useCallback((fingerprint: string) => {
+    if (editSessions.pending) sessionCaptureRef.current = { revision: documentStore.revision, fingerprint, generation: sessionCaptureRef.current.generation + 1 };
+  }, [documentStore, editSessions]);
   const nativeSignature = useCallback(() => {
-    const entry = historyRef.current[historyIndexRef.current];
+    const capture = sessionCaptureRef.current;
+    const entryFingerprint = !editSessions.pending
+      ? historyRef.current[historyIndexRef.current]?.fingerprint ?? ""
+      : documentStore.revision === capture.revision ? capture.fingerprint : `in-progress:${capture.generation}`;
     const runtimeId = projectInfoRef.current.projectId;
     return documentSignature({
-      entryFingerprint: entry?.fingerprint ?? "",
+      entryFingerprint,
       attachments: attachmentsFingerprint(projectAttachmentsRef.current),
       // What a save would write: the groups as the objects that exist now see them (none: nothing to compute).
       visualGroups: visualGroupsRef.current.items.length === 0 ? "" : visualGroupsFingerprint(resolveVisualGroups(visualGroupsRef.current, liveObjectIds(shapesRef.current))),
@@ -5181,14 +5200,16 @@ export function LayerlingEditor({
     nativeTrackerRef.current ??= new DocumentRevisionTracker((state) => onNativeDocumentChangeRef.current?.(state));
     const report = () => { nativeTrackerRef.current?.update(nativeSignature()); };
     const stopDocument = documentStore.subscribe((commit) => {
-      if (SIGNATURE_KEYS.some((key) => commit.changed.has(key))) report();
+      if (SIGNATURE_KEYS.some((key) => commit.changed.has(key)) || editSessions.pending) report();
     });
+    const stopSessions = editSessions.subscribe(report); // a session that ends where it began writes no step
     const stopSeparate = subscribeTransientStore((key) => {
       if (!key.startsWith("layerling.designView.")) report();
     });
     report(); // whatever was accepted before these subscriptions
     return () => {
       stopDocument();
+      stopSessions();
       stopSeparate();
     };
   }, [documentStore, nativeDocument, nativeSignature]);
@@ -5219,15 +5240,19 @@ export function LayerlingEditor({
         if (signal.aborted) throw new NativeSaveError("cancelled", "The save was cancelled.");
         if (openGroupsRef.current.length > 0) throw new NativeSaveError("group-editing", groupEditingMessage("save"));
         // ---- the snapshot: one synchronous block. Everything below is an immutable view; edits made while packaging stay unsaved. ----
-        // A held arrow key's moves are in the scene before they are in a history step: write the step first, so that the
-        // package, its history entry and its signature are all of one state.
+        // A held arrow key's repeats waiting for their frame are moved first. The session itself goes on: saving is not
+        // an edit, and the run stays one Undo step.
         keyRepeatBatchRef.current?.flush();
-        finishLiveRunRef.current();
         const saved = documentStore.getSnapshot(); // committed and immutable: later edits make new objects
+        // While a session has moves that no history step records yet, the entry for the package is worked out here, so
+        // that the package, its entry and its signature are all of one state.
+        const entry = editSessions.pending
+          ? editorHistoryEntry(saved.shapes, saved.selectedIds, saved.notes, saved.placementWorkplane)
+          : saved.history[saved.historyIndex];
+        noteSessionCapture(entry.fingerprint);
         tracker.update(nativeSignature());
         const revision = tracker.revision;
         const signature = tracker.signature;
-        const entry = saved.history[saved.historyIndex];
         const runtimeId = projectInfoRef.current.projectId;
         const input = {
           projectId: nativeDocument.documentProjectId ?? undefined,
@@ -5600,32 +5625,18 @@ export function LayerlingEditor({
     [appendHistoryEntry],
   );
 
-  const finalizeInteractionHistory = useCallback(() => {
-    return documentStore.transact("history step", () => {
-    const startFingerprint = interactionHistoryStartRef.current;
-    const hadChanges = interactionHistoryChangedRef.current;
-    interactionHistoryStartRef.current = "";
-    interactionHistoryChangedRef.current = false;
-    if (!hadChanges) {
-      return;
-    }
-
-    const entry = editorHistoryEntry(shapesRef.current, selectedIdsRef.current, notesRef.current, placementWorkplaneRef.current);
-    if (!startFingerprint || startFingerprint === entry.fingerprint) {
-      return;
-    }
-
-    appendHistoryEntry(entry);
-    }); // end of the "history step" transaction
-  }, [appendHistoryEntry]);
-
-  /** Build 0150: write the step a released hold still owes, now instead of on the next turn of the event loop. */
-  const flushInteractionHistory = useCallback(() => {
-    if (interactionHistoryTimerRef.current === null) return;
-    window.clearTimeout(interactionHistoryTimerRef.current);
-    interactionHistoryTimerRef.current = null;
-    finalizeInteractionHistory();
-  }, [finalizeInteractionHistory]);
+  /** The one history step of a drag, a focused field or a gesture: written when the session completes. */
+  const finishInteractionStep = useCallback(() => {
+    documentStore.transact("history step", () => {
+      appendHistoryEntry(editorHistoryEntry(shapesRef.current, selectedIdsRef.current, notesRef.current, placementWorkplaneRef.current));
+    });
+  }, [appendHistoryEntry, documentStore]);
+  /** A change made by what is being held: visible at once; its step is the session's. */
+  const writeSessionRef = useRef<(next: WorkplaneShape[]) => boolean>(() => false);
+  const writeHeld = useCallback((next: WorkplaneShape[]) => {
+    editSessions.begin("interaction", { finish: finishInteractionStep });
+    return writeSessionRef.current(next);
+  }, [editSessions, finishInteractionStep]);
 
   useEffect(() => {
     if (projectInteractionActive || !pendingProjectShapesRef.current) {
@@ -5640,58 +5651,34 @@ export function LayerlingEditor({
     return () => window.clearTimeout(timer);
   }, [projectInteractionActive, syncProjectShapes]);
 
-  /** The shapes as they stood when the drag now going on began, for Esc to put back (#440). */
-  const interactionStartShapesRef = useRef<WorkplaneShape[] | null>(null);
+  /** Esc takes back the drag's OWN changes (#440): nothing it did not write, and nothing changed since. */
   const cancelInteraction = useCallback(() => {
-    return documentStore.transact("cancel drag", () => {
-    const start = interactionStartShapesRef.current;
-    // Build 0150: this restores EVERY object; a native Inspector drag takes back its own object only, through its own cancel.
-    if (inspectorDragRef.current || !start || !projectInteractionActiveRef.current) return;
-    setShapes(start);
-    syncProjectShapes(start);
-    // Nothing happened as far as the history is concerned: no step for a drag that was taken back.
-    interactionHistoryChangedRef.current = false;
-    setNotice(t("status.dragCancelled"));
-    }); // end of the "cancel drag" transaction
-  }, [syncProjectShapes]);
+    // Build 0150: a native Inspector drag takes back its own object through its own cancel.
+    if (inspectorDragRef.current || !projectInteractionActiveRef.current) return;
+    documentStore.transact("cancel drag", () => {
+      const outcome = editSessions.cancel();
+      if (outcome.restored.length === 0) return;
+      syncProjectShapes(shapesRef.current);
+      setNotice(t("status.dragCancelled"));
+    });
+  }, [documentStore, editSessions, syncProjectShapes]);
 
   const updateProjectInteractionActive = useCallback(
     (active: boolean) => {
       // Build 0150: another drag taking the hold ends the Inspector's first; and while the Inspector's drag holds, nobody else's release ends it.
       if (active) inspectorDragRef.current?.();
       else if (inspectorDragRef.current) return;
-      if (active) {
-        if (interactionHistoryTimerRef.current !== null) {
-          window.clearTimeout(interactionHistoryTimerRef.current);
-          interactionHistoryTimerRef.current = null;
-          finalizeInteractionHistory();
-        }
-        if (!projectInteractionActiveRef.current) {
-          interactionHistoryStartRef.current = projectSceneFingerprint(shapesRef.current, notesRef.current, placementWorkplaneRef.current);
-          interactionHistoryChangedRef.current = false;
-          interactionStartShapesRef.current = shapesRef.current;
-        }
-        projectInteractionActiveRef.current = true;
-        setProjectInteractionActive((current) => (current ? current : true));
-        return;
-      }
-
-      projectInteractionActiveRef.current = false;
-      setProjectInteractionActive((current) => (current ? false : current));
-      if (interactionHistoryTimerRef.current !== null) {
-        window.clearTimeout(interactionHistoryTimerRef.current);
-      }
-      interactionHistoryTimerRef.current = window.setTimeout(() => {
-        interactionHistoryTimerRef.current = null;
-        finalizeInteractionHistory();
-      }, 0);
+      projectInteractionActiveRef.current = active;
+      setProjectInteractionActive((current) => (current === active ? current : active));
+      // L1-3: taking hold opens a session; letting go writes its step NOW (no timer, no render in between).
+      if (active) editSessions.hold({ finish: finishInteractionStep });
+      else editSessions.release();
     },
-    [finalizeInteractionHistory],
+    [editSessions, finishInteractionStep],
   );
 
   updateProjectInteractionActiveRef.current = updateProjectInteractionActive;
   cancelInteractionRef.current = cancelInteraction;
-  flushInteractionHistoryRef.current = flushInteractionHistory;
   noteDragCancelledRef.current = () => setNotice(t("status.dragCancelled"));
 
   const updateProjectWorkspaceSettings = useCallback(
@@ -5808,9 +5795,32 @@ export function LayerlingEditor({
    * scene from whatever it read, which may be older than the document (ledger: L1-V04..V08, V14 and the rendered writes).
    * Add no callers; L1-4 replaces it command by command with operations that compose from the store, then removes it.
    */
+  writeSessionRef.current = (next) => {
+    const refuse = (message: string) => {
+      lastCommitRefusalRef.current = message;
+      setNotice(message, true);
+      return false;
+    };
+    if (historyViewStateRef.current) return refuse(t("status.historyViewBlocksEdits"));
+    const levels = openGroupsRef.current;
+    let allowed = next;
+    if (nativeDocument && levels.length > 0) {
+      const members = editableIds(levels.map((level) => level.childIds), new Set(shapesRef.current.map((shape) => shape.id)));
+      const prepared = prepareContextCommit(members, shapesRef.current, next, canonicalizeChanged);
+      if (!prepared.ok) return refuse(t("status.contextProtected"));
+      allowed = prepared.shapes;
+    }
+    const held = shapeLockBroken(shapesRef.current, allowed);
+    if (held) return refuse(t("status.shapeLockHeld", { name: displayShapeName(held) }));
+    editSessions.write(() => setShapes(allowed));
+    if (groupSessionRef.current) sessionEditedRef.current = true;
+    return true;
+  };
   const commitShapes = useCallback(
     (next: WorkplaneShape[], nextSelection: string | string[] | null | typeof KEEP_SELECTION = selectedIds, message?: string, keyRunKey?: string, amendNewest = false): boolean => {
     return documentStore.transact("commit", () => {
+      // L1-3: a held key's moves are a step of their own, written before anything else is.
+      if (editSessions.active?.kind === "keys") editSessions.complete();
       // Build 0130: the ONE refusal mechanism. A refusal (history view, shape lock, the editing context) changes NOTHING (no model, order, membership, notes, selection, history, dirty state) and
       // returns false, so a caller with side effects stops; every other outcome returns true.
       // Solange der Verlaufsblick offen ist, zeigt die Flaeche nicht den
@@ -5869,7 +5879,11 @@ export function LayerlingEditor({
         setViewIsolation((current) => isolationAfterCommit(withIsolationPause(current), { before: idsBefore, after: idsAfter, selectionBefore, selectionAfter }));
       }
       // Build 0150: a change about to be committed while a native Inspector drag is open ends the drag first: the drag's work is one step, this change another.
-      if (inspectorDragRef.current && (nextNotes !== notesRef.current || canonicalNext.length !== shapesRef.current.length || canonicalNext.some((shape, index) => shape !== shapesRef.current[index]))) inspectorDragRef.current();
+      // L1-3: so does every other session (a drag, a field): its work is one step, this change another.
+      if (nextNotes !== notesRef.current || canonicalNext.length !== shapesRef.current.length || canonicalNext.some((shape, index) => shape !== shapesRef.current[index])) {
+        editSessions.complete();
+        inspectorDragRef.current?.();
+      }
       setShapes(canonicalNext);
       setSelectedIds(validSelection);
       setNotes(nextNotes);
@@ -5927,6 +5941,7 @@ export function LayerlingEditor({
   const commitNotes = useCallback(
     (next: WorkplaneNote[], message?: string): boolean => {
     return documentStore.transact("commit notes", () => {
+      editSessions.complete();
       if (historyViewStateRef.current) {
         setNotice(t("status.historyViewBlocksEdits"));
         return false;
@@ -7257,6 +7272,7 @@ export function LayerlingEditor({
     // A document loaded over an open session (never expected: the host blocks it): the loaded history replaces everything.
     groupSessionRef.current = null;
     const loadedElevation = Number.isFinite(initialPlacementElevation) ? initialPlacementElevation : 0;
+    editSessions.discard();
     documentStore.replace({
       ...documentStore.state,
       // what belongs to a project as a whole comes with it only when it is another project
@@ -7322,9 +7338,6 @@ export function LayerlingEditor({
       }
       if (heldProjectSyncTimerRef.current !== null) {
         window.clearTimeout(heldProjectSyncTimerRef.current);
-      }
-      if (interactionHistoryTimerRef.current !== null) {
-        window.clearTimeout(interactionHistoryTimerRef.current);
       }
       sketchRevolveUpdateTimerRef.current.forEach((timer) => window.clearTimeout(timer));
       sketchRevolveUpdateTimerRef.current.clear();
@@ -7547,14 +7560,13 @@ export function LayerlingEditor({
         return { changed, next };
       };
 
-      if (projectInteractionActiveRef.current) {
+      if (editSessions.capturing) {
         const { changed, next } = applyPatch(shapesRef.current);
         if (!changed) return { status: "unchanged" };
-        interactionHistoryChangedRef.current = true;
-        setShapes(next);
-        return { status: "applied" };
+        return writeHeld(next) ? { status: "applied" } : { status: "refused", message: lastCommitRefusalRef.current };
       }
 
+      editSessions.complete();
       const { changed, next } = applyPatch(shapesRef.current);
       if (!changed) return { status: "unchanged" };
       lastCommitRefusalRef.current = "";
@@ -7581,9 +7593,7 @@ export function LayerlingEditor({
     if (index < 0) return false;
     const next = shapesRef.current.slice();
     next[index] = shape;
-    interactionHistoryChangedRef.current = true;
-    setShapes(next);
-    return true;
+    return writeHeld(next);
   };
   const updateShape = useCallback(
     (id: string, patch: ShapeUpdatePatch) => {
@@ -7907,6 +7917,7 @@ export function LayerlingEditor({
       setNotice(t("status.finishBeforeUndo"));
       return;
     }
+    editSessions.complete();
     const modifierCancelled = invalidateCadModifierSession();
     const currentHistory = historyRef.current;
     const currentIndex = historyIndexRef.current;
@@ -7950,6 +7961,7 @@ export function LayerlingEditor({
       setNotice(t("status.finishBeforeRedo"));
       return;
     }
+    editSessions.complete();
     const currentHistory = historyRef.current;
     const currentIndex = historyIndexRef.current;
     if (currentIndex >= currentHistory.length - 1) {
@@ -10784,6 +10796,8 @@ export function LayerlingEditor({
     );
   }, [refuseLockedSelection, commitShapes, hasSelection, selectedIds, selectedShapes, shapes, refuseBodyLockedSelection]);
 
+  const beginKeyRun = useCallback(() => beginKeyRunRef.current(), []);
+
   const raiseSelected = useCallback(
     (delta: number, live = false) => {
     return documentStore.transact("raise", () => {
@@ -10801,8 +10815,8 @@ export function LayerlingEditor({
       // As last committed: a held Ctrl+arrow moves once a frame (keyRepeatBatch).
       const next = translateSelectedShapes(shapesRef.current, selected, normal.x * delta, normal.y * delta, normal.z * delta);
       if (live) {
-        setShapes(next);
-        liveRunRef.current = true;
+        beginKeyRun();
+        writeSessionRef.current(next);
         return;
       }
       commitShapes(
@@ -13745,7 +13759,7 @@ export function LayerlingEditor({
   // state belong to the previous context and must not survive to reach the commit guard. A drag that is still going on can no longer be taken back to a snapshot of the previous context.
   // Called from `setOpenGroupLevels` when the chain of open groups changes, i.e. only after a transition really happened (a failed one changes nothing).
   const endModelingTools = useCallback(() => {
-    interactionStartShapesRef.current = null;
+    editSessions.complete();
     closeSplit();
     setSplitConnectorPreview({ state: "idle" });
     setAlignMode(false);
@@ -20193,6 +20207,25 @@ export function LayerlingEditor({
   // ---- Build 0142: the native Inspector bridge (capability inspector.v1; lib/host/nativeInspector.ts). It publishes the selected object's rows while the host watches
   // and carries out object-addressed edits against the CURRENT state: shapes from shapesRef, the selection left alone, one edit after another.
   const nativeInspectorRef = useRef<NativeInspector | null>(null);
+  // L1-3: THE boundary for operations from the host (menus, toolbar, sidebars): no command has to remember it.
+  useEffect(() => {
+    if (!nativeDocument) return;
+    let off: (() => void) | null = null;
+    const attach = (bridge: HostBridge | null) => {
+      off?.();
+      off = bridge ? bridge.setCommandBarrier((event, deliver) => {
+        if (!endsEditingSession(event)) return deliver();
+        commitPendingInspectorEdit(); // a typed value belongs to the session: committed before the session ends
+        editSessions.independently(deliver);
+      }) : null;
+    };
+    attach(getHostBridge());
+    const stop = subscribeToHostBridge(attach);
+    return () => {
+      stop();
+      off?.();
+    };
+  }, [editSessions, nativeDocument]);
   // Stage 1b: what the Inspector's whole-panel contexts need (set every render, after the handlers it names exist).
   const surfaceEnvRef = useRef<SurfaceEnv | null>(null);
   // Build 0147: what the object actions of the native Inspector (Edit Group, Separate Parts) need; set every render after the handlers exist.
@@ -20224,8 +20257,6 @@ export function LayerlingEditor({
         }
         inspectorDragRef.current = null;
         updateProjectInteractionActiveRef.current(false);
-        // The drag's history step is written now, so an Undo that follows at once takes exactly it.
-        flushInteractionHistoryRef.current();
       },
       previewShape: (base, patch) => previewShapeUpdateRef.current(base, patch),
       writeShape: (shape) => writeHeldShapeRef.current(shape),
@@ -20494,11 +20525,10 @@ export function LayerlingEditor({
       // frame, and the next move may come before React has drawn the last one.
       const next = translateSelectedShapes(shapesRef.current, selected, translation.x, translation.y, translation.z);
       if (live) {
-        // A held arrow key: show the move as a mouse drag does, and let the key's
-        // release write it to the history (finishLiveRun), so the scene is not rebuilt
-        // and committed on every repeat.
-        setShapes(next);
-        liveRunRef.current = true;
+        // A held arrow key: show the move as a mouse drag does; the run is a session,
+        // written to the history when it ends, so the scene is not committed on every repeat.
+        beginKeyRun();
+        writeSessionRef.current(next);
         return;
       }
       commitShapes(
@@ -20516,18 +20546,25 @@ export function LayerlingEditor({
   nudgeSelectedRef.current = nudgeSelected;
   const raiseSelectedRef = useRef(raiseSelected);
   raiseSelectedRef.current = raiseSelected;
-  // A held arrow key moves the selection live (no history step per repeat). liveRun is
-  // true while such moves are waiting for their history step; finishLiveRun writes it
-  // as one step, amending the step the key's first press made, so one Undo takes the
-  // whole run back.
-  const liveRunRef = useRef(false);
-  const finishLiveRun = useCallback(() => {
-    if (!liveRunRef.current) return;
-    liveRunRef.current = false;
-    commitShapes(shapesRef.current, selectedIdsRef.current, undefined, undefined, true);
+  // A held arrow key moves the selection live (no history step per repeat). The run is a
+  // session: when it ends it amends the step the key's first press made, so one Undo takes
+  // the whole run back - or makes a step of its own, if something else made one in between.
+  const finishLiveRun = useCallback((amends: EditorHistoryEntry | null) => {
+    commitShapes(shapesRef.current, selectedIdsRef.current, undefined, undefined, amends !== null && historyRef.current[historyIndexRef.current] === amends);
   }, [commitShapes]);
-  const finishLiveRunRef = useRef(finishLiveRun);
-  finishLiveRunRef.current = finishLiveRun;
+  const finishKeyRunRef = useRef(finishLiveRun);
+  finishKeyRunRef.current = finishLiveRun;
+  const beginKeyRunRef = useRef<() => void>(() => undefined);
+  beginKeyRunRef.current = () => {
+    if (editSessions.active?.kind === "keys") return;
+    const newest = historyRef.current[historyIndexRef.current];
+    const amends = keyRunRef.current?.entry === newest ? newest ?? null : null;
+    editSessions.begin("keys", { finish: () => finishKeyRunRef.current(amends) });
+  };
+  const finishLiveRunRef = useRef<() => void>(() => undefined);
+  finishLiveRunRef.current = () => {
+    if (editSessions.active?.kind === "keys") editSessions.complete();
+  };
   // Repeats of a held arrow key move once a frame, by their sum (#1042).
   const keyRepeatBatchRef = useRef<ReturnType<typeof createKeyRepeatBatch> | null>(null);
   keyRepeatBatchRef.current ??= createKeyRepeatBatch(({ x, z, rise }, live) => {

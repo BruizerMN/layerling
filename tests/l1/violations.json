@@ -3,9 +3,9 @@
   "behaviour": [
     {
       "id": "L1-V01",
-      "title": "D1: a typed, uncommitted Inspector value is discarded by a sidebar command",
+      "title": "D1: a sidebar command overwrites a typed Inspector value (since L1-3 the value is first its own step, so Undo has it)",
       "invariant": "I1",
-      "mechanism": "M2 + deferred history",
+      "mechanism": "M2",
       "stage": "L1-4"
     },
     {
@@ -58,13 +58,6 @@
       "stage": "L1-5"
     },
     {
-      "id": "L1-V13",
-      "title": "An unrelated edit during a held arrow key shares a history step with the movement",
-      "invariant": "I8",
-      "mechanism": "M4 (live run)",
-      "stage": "L1-3"
-    },
-    {
       "id": "L1-V14",
       "title": "A Lock arriving between a render and its effects is built from the rendered scene and brings back a deleted object",
       "invariant": "I2",
@@ -77,34 +70,6 @@
       "title": "A sketch shape added before a render replaces the one added just before it",
       "invariant": "I1",
       "mechanism": "M2 (sketch state)",
-      "stage": "L1-3"
-    },
-    {
-      "id": "L1-V16",
-      "title": "Moves made by a held key after a Save do not mark the document modified until the key comes up",
-      "invariant": "I8",
-      "mechanism": "M4 (live run)",
-      "stage": "L1-3"
-    },
-    {
-      "id": "L1-V17",
-      "title": "A sidebar edit made while an Inspector field holds a typed value joins or reorders that value's history step",
-      "invariant": "I8",
-      "mechanism": "M4 (held field)",
-      "stage": "L1-3"
-    },
-    {
-      "id": "L1-V18",
-      "title": "A command arriving while a typed Inspector value is pending overwrites it without it ever being a step (the deferred half of D1)",
-      "invariant": "I1",
-      "mechanism": "deferred history",
-      "stage": "L1-3"
-    },
-    {
-      "id": "L1-V20",
-      "title": "Moves of two selections made by one held key share one history step",
-      "invariant": "I8",
-      "mechanism": "M4 (live run)",
       "stage": "L1-3"
     }
   ],
@@ -189,10 +154,10 @@
       "LayerlingEditor.tsx: makeTextTags -> commitShapes",
       "LayerlingEditor.tsx: mirrorSelectionAcross -> commitShapes",
       "LayerlingEditor.tsx: nudgeSelected -> commitShapes",
-      "LayerlingEditor.tsx: nudgeSelected -> setShapes",
+      "LayerlingEditor.tsx: nudgeSelected -> writeSessionRef.current",
       "LayerlingEditor.tsx: placeFitTest -> commitShapes",
       "LayerlingEditor.tsx: raiseSelected -> commitShapes",
-      "LayerlingEditor.tsx: raiseSelected -> setShapes",
+      "LayerlingEditor.tsx: raiseSelected -> writeSessionRef.current",
       "LayerlingEditor.tsx: referenceImageControls -> commitShapes",
       "LayerlingEditor.tsx: referenceImageControls -> commitShapes (2)",
       "LayerlingEditor.tsx: regenerateSelectedQrCode -> commitShapes",
@@ -247,7 +212,7 @@
       "components/LayerlingEditor.tsx: applyMateFaces -> commitShapes (3)",
       "components/LayerlingEditor.tsx: applyPunchTool -> commitShapes",
       "components/LayerlingEditor.tsx: applyShapeUpdate -> commitShapes",
-      "components/LayerlingEditor.tsx: applyShapeUpdate -> setShapes",
+      "components/LayerlingEditor.tsx: applyShapeUpdate -> writeHeld",
       "components/LayerlingEditor.tsx: applyShellTool -> commitShapes",
       "components/LayerlingEditor.tsx: applyShellTool -> commitShapes (2)",
       "components/LayerlingEditor.tsx: applySimplifyTool -> commitShapes",
@@ -259,7 +224,6 @@
       "components/LayerlingEditor.tsx: applyThreadInsert -> commitShapes",
       "components/LayerlingEditor.tsx: buildPlates -> commitShapes (handed on)",
       "components/LayerlingEditor.tsx: bundleSelected -> commitShapes",
-      "components/LayerlingEditor.tsx: cancelInteraction -> setShapes",
       "components/LayerlingEditor.tsx: centerSelectionOnWorkplane -> commitShapes",
       "components/LayerlingEditor.tsx: centerSelectionOnWorkplane -> commitShapes (2)",
       "components/LayerlingEditor.tsx: choosePortPresetWithScrewHoles -> commitShapes",
@@ -373,13 +337,13 @@
       "components/LayerlingEditor.tsx: mirrorSelectionAcross -> commitShapes",
       "components/LayerlingEditor.tsx: moveShapeInList -> commitShapes",
       "components/LayerlingEditor.tsx: nudgeSelected -> commitShapes",
-      "components/LayerlingEditor.tsx: nudgeSelected -> setShapes",
+      "components/LayerlingEditor.tsx: nudgeSelected -> writeSessionRef.current",
       "components/LayerlingEditor.tsx: pasteShape -> commitShapes",
       "components/LayerlingEditor.tsx: placeFitTest -> commitShapes",
       "components/LayerlingEditor.tsx: placeSbcBoard -> commitShapes",
       "components/LayerlingEditor.tsx: plateResizeRef.current -> commitShapes",
       "components/LayerlingEditor.tsx: raiseSelected -> commitShapes",
-      "components/LayerlingEditor.tsx: raiseSelected -> setShapes",
+      "components/LayerlingEditor.tsx: raiseSelected -> writeSessionRef.current",
       "components/LayerlingEditor.tsx: rebuildKeepingParts -> commitShapes",
       "components/LayerlingEditor.tsx: redo -> setShapes",
       "components/LayerlingEditor.tsx: referenceImageControls -> commitShapes",
@@ -426,14 +390,25 @@
       "components/LayerlingEditor.tsx: updateNestedShape -> commitShapes",
       "components/LayerlingEditor.tsx: updateShapesTogether -> commitShapes",
       "components/LayerlingEditor.tsx: wrapSelectionAroundCylinder -> commitShapes",
-      "components/LayerlingEditor.tsx: writeHeldShapeRef.current -> setShapes",
+      "components/LayerlingEditor.tsx: writeHeld -> writeSessionRef.current",
+      "components/LayerlingEditor.tsx: writeHeldShapeRef.current -> writeHeld",
+      "components/LayerlingEditor.tsx: writeSessionRef.current -> setShapes",
       "components/workplane/useBuildPlates.ts: arrange -> commitShapes",
       "components/workplane/useBuildPlates.ts: move -> commitShapes",
       "components/workplane/useBuildPlates.ts: moveSelectionToPlate -> commitShapes",
       "components/workplane/useBuildPlates.ts: remove -> commitShapes",
+      "lib/document/editSessions.ts: cancel -> set(\"shapes\")",
       "lib/useCustomShapes.ts: addInsertedBodies -> commitShapes"
     ],
     "_wholeSceneWriters": "Every use of commitShapes, setShapes or set(\"shapes\") in the application source at the accepted 0153 code. Shrinks only. A necessary transitional exception is added by name here, with its reason in wholeSceneWriterExceptions.",
-    "wholeSceneWriterExceptions": {}
+    "wholeSceneWriterExceptions": {
+      "components/LayerlingEditor.tsx: applyShapeUpdate -> writeHeld": "the same write as before (was setShapes), now through the session boundary",
+      "components/LayerlingEditor.tsx: writeHeldShapeRef.current -> writeHeld": "the same write as before (was setShapes), now through the session boundary",
+      "components/LayerlingEditor.tsx: nudgeSelected -> writeSessionRef.current": "the same write as before (was setShapes), now through the session boundary",
+      "components/LayerlingEditor.tsx: raiseSelected -> writeSessionRef.current": "the same write as before (was setShapes), now through the session boundary",
+      "components/LayerlingEditor.tsx: writeHeld -> writeSessionRef.current": "the boundary's own entry for drags, fields and gestures",
+      "components/LayerlingEditor.tsx: writeSessionRef.current -> setShapes": "THE one write a session makes, behind the history-view, editing-context and shape-lock checks",
+      "lib/document/editSessions.ts: cancel -> set(\"shapes\")": "composes from the store at that instant and puts back only the session's own objects"
+    }
   }
 }

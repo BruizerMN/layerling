@@ -118,6 +118,11 @@ export interface HostBridge {
   send(type: DocumentMessageType, payload: Record<string, unknown>): Promise<{ ok: true; payload: Record<string, unknown> } | { ok: false; failure: HostFailure }>;
   /** Host events other than ping (protocol 2: "document.cancel"). */
   onEvent(listener: (event: HostEvent) => void): () => void;
+  /**
+   * L1-3: runs around the delivery of every host event, so that the editor can complete what is in progress before an
+   * operation reaches any listener. It must call `deliver` exactly once. One at a time; returns how to take it away.
+   */
+  setCommandBarrier(barrier: (event: HostEvent, deliver: () => void) => void): () => void;
   /** True once connected with protocol 2 and the document capability granted. */
   supportsDocuments(): boolean;
   /** Protocol 3: send a save-related message; refused locally unless protocol 3 and the `document.save` capability were negotiated. */
@@ -171,6 +176,7 @@ export function createHostBridge(env: HostEnvironment | null, options: HostBridg
   const editorRange: ProtocolRange = options.range ?? { min: HOST_PROTOCOL_MIN, max: HOST_PROTOCOL_MAX };
   const offered = options.capabilities ?? [];
   const eventListeners = new Set<(event: HostEvent) => void>();
+  let commandBarrier: ((event: HostEvent, deliver: () => void) => void) | null = null;
   const timeoutMs = options.timeoutMs ?? 5000;
   let connection: HostConnection = { state: "inactive" };
   const listeners = new Set<(c: HostConnection) => void>();
@@ -237,7 +243,9 @@ export function createHostBridge(env: HostEnvironment | null, options: HostBridg
     if (parsed.type === "ui.command" || parsed.type === "settings.apply" || parsed.type === "settings.watch" || parsed.type === "menu.result" || parsed.type === "menu.highlight" || parsed.type === "ribbon.invoke" || parsed.type === "ribbon.native" || parsed.type === "visualGroups.invoke" || parsed.type === "visualGroups.watch" || parsed.type === "objects.invoke" || parsed.type === "objects.watch" || parsed.type === "inspector.invoke" || parsed.type === "inspector.watch" || parsed.type === "inspector.act" || parsed.type === "inspector.flush" || parsed.type === "designInsert.insert") {
       if (!uiGranted() || (parsed.type === "designInsert.insert" && !designInsertGranted()) || ((parsed.type === "ribbon.invoke" || parsed.type === "ribbon.native") && !ribbonGranted()) || ((parsed.type === "visualGroups.invoke" || parsed.type === "visualGroups.watch") && !visualGroupsGranted()) || ((parsed.type === "objects.invoke" || parsed.type === "objects.watch") && !objectsGranted()) || ((parsed.type === "inspector.invoke" || parsed.type === "inspector.watch" || parsed.type === "inspector.act" || parsed.type === "inspector.flush") && !inspectorGranted())) return { ok: false, code: "bad-request", message: "ui events were not negotiated" };
       env?.log("debug", `host event ${parsed.type}`);
-      eventListeners.forEach((listener) => listener(parsed));
+      const deliver = () => eventListeners.forEach((listener) => listener(parsed));
+      if (commandBarrier) commandBarrier(parsed, deliver);
+      else deliver();
       return { ok: true };
     }
     if (parsed.type !== "ping") {
@@ -303,6 +311,13 @@ export function createHostBridge(env: HostEnvironment | null, options: HostBridg
       const outcome = await exchange(request, `${type}.ok`);
       return outcome.kind === "ok" ? { ok: true as const, payload: outcome.payload } : { ok: false as const, failure: outcome.failure };
     },
+    setCommandBarrier(barrier) {
+      commandBarrier = barrier;
+      return () => {
+        if (commandBarrier === barrier) commandBarrier = null;
+      };
+    },
+
     onEvent(listener) {
       eventListeners.add(listener);
       return () => eventListeners.delete(listener);

@@ -33,7 +33,9 @@ describe("D1: a value typed in the Inspector, then the padlock in the sidebar", 
     return { height: chain[0].A.height, locked: chain[0].A.locked, heightEverInHistory: chain.some((scene) => scene.A.height === 37) };
   }
   it("keeps the typed value (L1-V01)", async () => {
-    expectViolation("L1-V01", await run(false), { height: 37, locked: true, heightEverInHistory: true }, { height: 20, locked: true, heightEverInHistory: false });
+    // L1-3: the typed value is now committed as its own step before the command; the command, composed from the rendered
+    // scene, still writes the old value over it (M2, L1-4).
+    expectViolation("L1-V01", await run(false), { height: 37, locked: true, heightEverInHistory: true }, { height: 20, locked: true, heightEverInHistory: true });
   });
   it("control: with Return first", async () => {
     expect(await run(true)).toEqual({ height: 37, locked: true, heightEverInHistory: true });
