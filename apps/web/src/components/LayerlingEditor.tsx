@@ -302,6 +302,7 @@ import { useSketchNotes } from "@/lib/useSketchNotes";
 import { useEditorNotes } from "@/lib/useEditorNotes";
 import { DocumentStore, sameElements, type DocumentKey } from "@/lib/document/store";
 import { EditSessions } from "@/lib/document/editSessions";
+import { reviewEdit } from "@/lib/document/commandRules";
 import { SketchStore } from "@/lib/document/sketchStore";
 import { canonicalizeChanged } from "@/lib/document/canonicalOnce";
 import { DOCUMENT_CHANGE_RULES, freezeDocuments, recordSelectionInHistory, useDocumentSetter, useDocumentSnapshot, useDocumentView } from "@/lib/document/useDocumentStore";
@@ -3084,6 +3085,20 @@ function readMcpEditorIdentity() {
 }
 
 /** What a locked shape still lets through updateShape: none of it changes the body. */
+/** What a command asks `editShapes` for: a scene composed from the current one, a refusal, or null for nothing to do. */
+type EditPlan =
+  | { shapes: readonly WorkplaneShape[]; selectedIds?: string[]; message?: string }
+  /** `refused: ""`: the reason was already shown. */
+  | { refused: string; sticky?: boolean }
+  | null;
+type EditOutcome = "applied" | "unchanged" | "refused";
+
+/** One flag set on some objects; the very same array when none of them differs. */
+function withFlag(shapes: readonly WorkplaneShape[], ids: ReadonlySet<string>, flag: "locked" | "hidden" | "shapeLocked", value: boolean): readonly WorkplaneShape[] {
+  if (!shapes.some((shape) => ids.has(shape.id) && Boolean(shape[flag]) !== value)) return shapes;
+  return shapes.map((shape) => (ids.has(shape.id) && Boolean(shape[flag]) !== value ? { ...shape, [flag]: flag === "shapeLocked" ? value || undefined : value } : shape));
+}
+
 const LOCKED_SHAPE_PATCH_KEYS = new Set(["locked", "shapeLocked", "hidden", "name"]);
 
 /** What update_object still takes for a part of locked shape, or a group holding one (#1277): where it is, how it turns, the locks. */
@@ -5820,8 +5835,6 @@ export function LayerlingEditor({
   const commitShapes = useCallback(
     (next: WorkplaneShape[], nextSelection: string | string[] | null | typeof KEEP_SELECTION = selectedIds, message?: string, keyRunKey?: string, amendNewest = false): boolean => {
     return documentStore.transact("commit", () => {
-      // L1-3: a held key's moves are a step of their own, written before anything else is.
-      if (editSessions.active?.kind === "keys") editSessions.complete();
       // Build 0130: the ONE refusal mechanism. A refusal (history view, shape lock, the editing context) changes NOTHING (no model, order, membership, notes, selection, history, dirty state) and
       // returns false, so a caller with side effects stops; every other outcome returns true.
       // Solange der Verlaufsblick offen ist, zeigt die Flaeche nicht den
@@ -5856,6 +5869,15 @@ export function LayerlingEditor({
           return false;
         }
       }
+      // Build 0150, L1-3, L1-4: a change that passed every check ends what is in progress FIRST (a drag, a field, a held
+      // key): that work is one step, this change another. Refused or empty commits end nothing. What follows is worked
+      // out after it, so that notes a held key's run has just moved are the ones carried on.
+      // A held key's moves are in the scene but in no history step: ANY commit that gets this far writes one, so the run
+      // is completed for it even when it changes no shape. (Commands that change nothing never get here: `editShapes`.)
+      if (editSessions.active?.kind === "keys" || canonicalNext.length !== shapesRef.current.length || canonicalNext.some((shape, index) => shape !== shapesRef.current[index])) {
+        editSessions.complete();
+        inspectorDragRef.current?.();
+      }
       // Build 0142: KEEP_SELECTION = whatever is selected NOW. An Inspector edit of an object is not a selection change, and a render snapshot of the selection can be older.
       const requestedSelection = nextSelection === KEEP_SELECTION ? selectedIdsRef.current : Array.isArray(nextSelection) ? nextSelection : nextSelection ? [nextSelection] : [];
       let validSelection = requestedSelection.filter((id, index) => requestedSelection.indexOf(id) === index && canonicalNext.some((shape) => shape.id === id));
@@ -5878,12 +5900,6 @@ export function LayerlingEditor({
         const selectionBefore = selectedIdsRef.current;
         const selectionAfter = validSelection;
         setViewIsolation((current) => isolationAfterCommit(withIsolationPause(current), { before: idsBefore, after: idsAfter, selectionBefore, selectionAfter }));
-      }
-      // Build 0150: a change about to be committed while a native Inspector drag is open ends the drag first: the drag's work is one step, this change another.
-      // L1-3: so does every other session (a drag, a field): its work is one step, this change another.
-      if (nextNotes !== notesRef.current || canonicalNext.length !== shapesRef.current.length || canonicalNext.some((shape, index) => shape !== shapesRef.current[index])) {
-        editSessions.complete();
-        inspectorDragRef.current?.();
       }
       setShapes(canonicalNext);
       setSelectedIds(validSelection);
@@ -5914,6 +5930,41 @@ export function LayerlingEditor({
   },
     [appendHistorySnapshot, markCommit, nativeDocument, notes, selectedIds, setNotice, setOpenGroupLevels, syncProjectShapes],
   );
+
+  /**
+   * THE command boundary (L1-4). A command hands in no scene of its own: it is given the document as it is NOW and returns
+   * what it should become. One transaction: composed, checked against the history view, the editing context, Lock
+   * Properties and Lock Object (lib/document/commandRules.ts), and committed with notes, group membership, selection,
+   * isolation and history by `commitShapes`. A refusal or a plan that changes nothing writes nothing and leaves any
+   * editing session as it is.
+   */
+  const editShapes = useCallback((label: string, compose: (current: readonly WorkplaneShape[], selected: readonly string[]) => EditPlan): EditOutcome => {
+    return documentStore.transact(`edit: ${label}`, () => {
+      const refuse = (message: string, sticky?: boolean): EditOutcome => {
+        if (message) {
+          lastCommitRefusalRef.current = message;
+          setNotice(message, sticky);
+        }
+        return "refused";
+      };
+      if (historyViewStateRef.current) return refuse(t("status.historyViewBlocksEdits"));
+      const current = shapesRef.current;
+      const plan = compose(current, selectedIdsRef.current);
+      if (!plan) return "unchanged";
+      if ("refused" in plan) return refuse(plan.refused, plan.sticky);
+      const levels = openGroupsRef.current;
+      const members = nativeDocument && levels.length > 0 && !openGroupTransitionRef.current
+        ? editableIds(levels.map((level) => level.childIds), new Set(current.map((shape) => shape.id)))
+        : null;
+      const review = reviewEdit(current, plan.shapes, { members, canonicalize: canonicalizeChanged });
+      if (review.outcome === "unchanged") return "unchanged";
+      if (review.outcome === "refused") {
+        if (review.reason === "context") return refuse(t("status.contextProtected"), true);
+        return refuse(review.reason === "shapeLock" ? t("status.shapeLockHeld", { name: displayShapeName(review.shape) }) : t("status.objectLocked"));
+      }
+      return commitShapes(plan.shapes as WorkplaneShape[], plan.selectedIds ?? KEEP_SELECTION, plan.message) ? "applied" : "refused";
+    });
+  }, [commitShapes, documentStore, nativeDocument, setNotice]);
 
   // Several build plates side by side (Discussion #456): the bar, the active plate and what its buttons do.
   const buildPlates = useBuildPlates({
@@ -7557,13 +7608,12 @@ export function LayerlingEditor({
         setNotice(t("status.shapeLockRefused"));
         return { status: "refused", message: t("status.shapeLockRefused") };
       }
-      // Build 0150: any other update ends an open Inspector drag first (the drag itself writes through `writeHeldShape`).
-      inspectorDragRef.current?.();
       const bakeTransform = Boolean(patch.bakeTransform);
       const cleanedPatch = cleanShapePatch(patch);
       if (cleanedPatch.sketchRevolve) {
         const source = shapesRef.current.find((shape) => shape.id === id);
         if (source?.sketchOperation === "revolve" && source.sketchProfile) {
+          inspectorDragRef.current?.();
           scheduleRevolveShapeUpdate(id, normalizeSketchRevolveSettings(cleanedPatch.sketchRevolve));
           return { status: "deferred" };
         }
@@ -7572,6 +7622,7 @@ export function LayerlingEditor({
         // Only the fill comes in this way (#197); the body is built again from its sketch.
         const source = shapesRef.current.find((shape) => shape.id === id);
         if (source?.sketchProfile && source.sketchOperation !== "revolve" && source.sketchOperation !== "sweep") {
+          inspectorDragRef.current?.();
           scheduleSketchFillUpdate(id, cleanedPatch.sketchProfile);
           return { status: "deferred" };
         }
@@ -7593,13 +7644,17 @@ export function LayerlingEditor({
         return { changed, next };
       };
 
+      // An update that changes nothing is not an operation: nothing is interrupted or completed for it (L1-4).
+      if (!applyPatch(shapesRef.current).changed) return { status: "unchanged" };
+      // Build 0150: any other update ends an open Inspector drag first (the drag itself writes through `writeHeldShape`).
+      inspectorDragRef.current?.();
       if (editSessions.capturing) {
         const { changed, next } = applyPatch(shapesRef.current);
         if (!changed) return { status: "unchanged" };
         return writeHeld(next) ? { status: "applied" } : { status: "refused", message: lastCommitRefusalRef.current };
       }
 
-      editSessions.complete();
+      // `commitShapes` completes the session, after its checks.
       const { changed, next } = applyPatch(shapesRef.current);
       if (!changed) return { status: "unchanged" };
       lastCommitRefusalRef.current = "";
@@ -10497,87 +10552,84 @@ export function LayerlingEditor({
   }, [refuseLockedSelection, commitShapes, hasSelection, selectedIds, selectedShapes.length, shapes, workspaceSettings]);
 
   const toggleHidden = useCallback(() => {
-    if (!hasSelection) {
-      setNotice(t("status.selectShapeFirst"));
-      return;
-    }
-    const selected = new Set(selectedIds);
-    const shouldHide = selectedShapes.some((shape) => !shape.hidden);
-    commitShapes(
-      shapes.map((shape) => (selected.has(shape.id) ? { ...shape, hidden: shouldHide } : shape)),
-      selectedIds,
-      shouldHide ? t("status.selectionHidden") : t("status.selectionShown"),
-    );
-  }, [commitShapes, hasSelection, selectedIds, selectedShapes, shapes]);
+    editShapes("hide selection", (current, selected) => {
+      const chosen = current.filter((shape) => selected.includes(shape.id));
+      if (chosen.length === 0) return { refused: t("status.selectShapeFirst") };
+      const shouldHide = chosen.some((shape) => !shape.hidden);
+      return {
+        shapes: withFlag(current, new Set(chosen.map((shape) => shape.id)), "hidden", shouldHide),
+        message: shouldHide ? t("status.selectionHidden") : t("status.selectionShown"),
+      };
+    });
+  }, [editShapes]);
 
   const showHidden = useCallback(() => {
-    if (refuseWholeDesign()) return;
-    const hiddenCount = shapes.filter((shape) => shape.hidden).length;
-    if (hiddenCount === 0) {
-      setNotice(t("status.noHiddenShapes"));
-      return;
-    }
-    commitShapes(
-      shapes.map((shape) => ({ ...shape, hidden: false })),
-      selectedIds,
-      hiddenCount === 1 ? t("status.shownHiddenOne") : t("status.shownHiddenMany", { count: hiddenCount }),
-    );
-  }, [commitShapes, refuseWholeDesign, selectedIds, shapes]);
+    editShapes("show hidden", (current) => {
+      if (refuseWholeDesign()) return { refused: "" };
+      const hiddenCount = current.filter((shape) => shape.hidden).length;
+      if (hiddenCount === 0) {
+        setNotice(t("status.noHiddenShapes"));
+        return null;
+      }
+      return {
+        shapes: withFlag(current, new Set(current.map((shape) => shape.id)), "hidden", false),
+        message: hiddenCount === 1 ? t("status.shownHiddenOne") : t("status.shownHiddenMany", { count: hiddenCount }),
+      };
+    });
+  }, [editShapes, refuseWholeDesign, setNotice]);
   showHiddenRef.current = showHidden;
 
   // Hide others (Discussion #1472): everything but the selection goes out of sight in one undo step, so Ctrl+Z
   // or Show all hidden brings it back. Returns the ids it hid, or why it hid nothing, for MCP.
   const hideOthers = useCallback((keepIds?: string[]): { hiddenIds: string[]; problem: "noSelection" | "nothingElse" | null } => {
-    if (refuseWholeDesign()) return { hiddenIds: [], problem: "nothingElse" };
-    const keep = new Set(keepIds ?? selectedIdsRef.current);
-    const current = shapesRef.current;
-    if (keep.size === 0) {
-      setNotice(t("status.selectShapeFirst"));
-      return { hiddenIds: [], problem: "noSelection" };
-    }
-    const hiddenIds = current.filter((shape) => !shape.hidden && !keep.has(shape.id)).map((shape) => shape.id);
-    if (hiddenIds.length === 0) {
-      setNotice(t("status.nothingElseToHide"));
-      return { hiddenIds, problem: "nothingElse" };
-    }
-    const hide = new Set(hiddenIds);
-    commitShapes(
-      current.map((shape) => (hide.has(shape.id) ? { ...shape, hidden: true } : shape)),
-      current.filter((shape) => keep.has(shape.id)).map((shape) => shape.id),
-      hiddenIds.length === 1 ? t("status.othersHiddenOne") : t("status.othersHiddenMany", { count: hiddenIds.length }),
-    );
-    return { hiddenIds, problem: null };
-  }, [commitShapes]);
+    let outcome: { hiddenIds: string[]; problem: "noSelection" | "nothingElse" | null } = { hiddenIds: [], problem: "nothingElse" };
+    editShapes("hide others", (current, selected) => {
+      if (refuseWholeDesign()) return { refused: "" };
+      const keep = new Set(keepIds ?? selected);
+      if (keep.size === 0) {
+        outcome = { hiddenIds: [], problem: "noSelection" };
+        return { refused: t("status.selectShapeFirst") };
+      }
+      const hiddenIds = current.filter((shape) => !shape.hidden && !keep.has(shape.id)).map((shape) => shape.id);
+      if (hiddenIds.length === 0) {
+        setNotice(t("status.nothingElseToHide"));
+        return null;
+      }
+      outcome = { hiddenIds, problem: null };
+      return {
+        shapes: withFlag(current, new Set(hiddenIds), "hidden", true),
+        selectedIds: current.filter((shape) => keep.has(shape.id)).map((shape) => shape.id),
+        message: hiddenIds.length === 1 ? t("status.othersHiddenOne") : t("status.othersHiddenMany", { count: hiddenIds.length }),
+      };
+    });
+    return outcome;
+  }, [editShapes, refuseWholeDesign, setNotice]);
 
   const toggleLocked = useCallback(() => {
-    if (!hasSelection) {
-      setNotice(t("status.selectShapeFirst"));
-      return;
-    }
-    const selected = new Set(selectedIds);
-    const shouldLock = selectedShapes.some((shape) => !shape.locked);
-    commitShapes(
-      shapes.map((shape) => (selected.has(shape.id) ? { ...shape, locked: shouldLock } : shape)),
-      selectedIds,
-      shouldLock ? t("status.selectionLockedNow") : t("status.selectionUnlocked"),
-    );
-  }, [commitShapes, hasSelection, selectedIds, selectedShapes, shapes]);
+    editShapes("lock selection", (current, selected) => {
+      const chosen = current.filter((shape) => selected.includes(shape.id));
+      if (chosen.length === 0) return { refused: t("status.selectShapeFirst") };
+      const shouldLock = chosen.some((shape) => !shape.locked);
+      return {
+        shapes: withFlag(current, new Set(chosen.map((shape) => shape.id)), "locked", shouldLock),
+        message: shouldLock ? t("status.selectionLockedNow") : t("status.selectionUnlocked"),
+      };
+    });
+  }, [editShapes]);
 
   /** Lock shape (#1277, Ctrl+Shift+L): the selection keeps its size, settings, name and body, and still moves, turns and groups. */
   const toggleShapeLocked = useCallback(() => {
-    if (!hasSelection) {
-      setNotice(t("status.selectShapeFirst"));
-      return;
-    }
-    if (refuseLockedSelection()) return;
-    const selected = new Set(selectedIds);
-    const shouldLock = selectedShapes.some((shape) => !shape.shapeLocked);
-    commitShapes(
-      shapes.map((shape) => (selected.has(shape.id) ? { ...shape, shapeLocked: shouldLock || undefined } : shape)),
-      selectedIds,
-      shouldLock ? t("status.shapeLockOn") : t("status.shapeLockOff"),
-    );
-  }, [commitShapes, hasSelection, refuseLockedSelection, selectedIds, selectedShapes, shapes]);
+    editShapes("lock properties of selection", (current, selected) => {
+      const chosen = current.filter((shape) => selected.includes(shape.id));
+      if (chosen.length === 0) return { refused: t("status.selectShapeFirst") };
+      if (chosen.some((shape) => shape.locked)) return { refused: t("status.objectLocked") };
+      const shouldLock = chosen.some((shape) => !shape.shapeLocked);
+      return {
+        shapes: withFlag(current, new Set(chosen.map((shape) => shape.id)), "shapeLocked", shouldLock),
+        message: shouldLock ? t("status.shapeLockOn") : t("status.shapeLockOff"),
+      };
+    });
+  }, [editShapes]);
 
   // The floating Objects List is RETIRED in the Mac app (a native document: the app always serves the native Objects outline, objects.v1, Build 0120): it is not shown there, and everything that used to open or close it
   // (its key, the View Bar's and the context menu's items) asks the host to open or close the Objects tab of its Objects Sidebar instead. The panel and its code stay for the browser edition.
@@ -10592,46 +10644,44 @@ export function LayerlingEditor({
   }, [objectListRetired]);
 
   const toggleShapeLockById = useCallback((id: string) => {
-    const target = shapes.find((s) => s.id === id);
-    if (!target) return;
-    const nextLocked = !target.locked;
-    const shapeLabel = displayShapeName(target);
-    commitShapes(
-      shapes.map((s) => (s.id === id ? { ...s, locked: nextLocked } : s)),
-      selectedIds,
-      nextLocked ? t("status.shapeLocked", { name: shapeLabel }) : t("status.shapeUnlocked", { name: shapeLabel }),
-    );
-  }, [commitShapes, selectedIds, shapes]);
+    editShapes("lock object", (current) => {
+      const target = current.find((shape) => shape.id === id);
+      if (!target) return null;
+      const nextLocked = !target.locked;
+      const name = displayShapeName(target);
+      return {
+        shapes: withFlag(current, new Set([id]), "locked", nextLocked),
+        message: nextLocked ? t("status.shapeLocked", { name }) : t("status.shapeUnlocked", { name }),
+      };
+    });
+  }, [editShapes]);
 
   // The shield in the object list puts a part's shape lock on and takes it off (#1277). Lock refuses
   // the change as it does in the settings; taking the shape lock off a locked part stays possible.
   const toggleShapeLockOfShapeById = useCallback((id: string) => {
-    const target = shapes.find((s) => s.id === id);
-    if (!target) return;
-    const shouldLock = !target.shapeLocked;
-    if (shouldLock && target.locked) {
-      setNotice(t("status.objectLocked"));
-      return;
-    }
-    commitShapes(
-      shapes.map((s) => (s.id === id ? { ...s, shapeLocked: shouldLock || undefined } : s)),
-      selectedIds,
-      shouldLock ? t("status.shapeLockOn") : t("status.shapeLockOff"),
-    );
-  }, [commitShapes, selectedIds, setNotice, shapes]);
+    editShapes("lock properties", (current) => {
+      const target = current.find((shape) => shape.id === id);
+      if (!target) return null;
+      const shouldLock = !target.shapeLocked;
+      if (shouldLock && target.locked) return { refused: t("status.objectLocked") };
+      return { shapes: withFlag(current, new Set([id]), "shapeLocked", shouldLock), message: shouldLock ? t("status.shapeLockOn") : t("status.shapeLockOff") };
+    });
+  }, [editShapes]);
 
   const toggleShapeHiddenById = useCallback((id: string, quiet = false) => {
-    const target = shapes.find((s) => s.id === id);
-    if (!target) return;
-    const nextHidden = !target.hidden;
-    const shapeLabel = displayShapeName(target);
-    commitShapes(
-      shapes.map((s) => (s.id === id ? { ...s, hidden: nextHidden } : s)),
-      nextHidden ? selectedIds.filter((selId) => selId !== id) : selectedIds,
-      // The Visual Groups palette's eye changes visibility silently (the native app raises errors only, and an unclassified message counts as one).
-      quiet ? undefined : nextHidden ? t("status.shapeHidden", { name: shapeLabel }) : t("status.shapeShown", { name: shapeLabel }),
-    );
-  }, [commitShapes, selectedIds, shapes]);
+    editShapes("hide object", (current, selected) => {
+      const target = current.find((shape) => shape.id === id);
+      if (!target) return null;
+      const nextHidden = !target.hidden;
+      const name = displayShapeName(target);
+      return {
+        shapes: withFlag(current, new Set([id]), "hidden", nextHidden),
+        selectedIds: nextHidden ? selected.filter((selId) => selId !== id) : undefined,
+        // The Visual Groups palette's eye changes visibility silently (the native app raises errors only, and an unclassified message counts as one).
+        message: quiet ? undefined : nextHidden ? t("status.shapeHidden", { name }) : t("status.shapeShown", { name }),
+      };
+    });
+  }, [editShapes]);
 
   // ---- Visual Groups: the operations a palette or a menu calls (organisation only; lib/visualGroups.ts) ----
   /**
@@ -10639,38 +10689,46 @@ export function LayerlingEditor({
    * written, for all of them in ONE commit (one undo step). Objects that are hidden leave the selection, as with the object list's eye.
    */
   const toggleVisualGroupVisibility = useCallback((groupId: string) => {
-    if (refuseNonMembers(descendantObjectIds(visualGroupsRef.current, groupId, liveObjectIds(shapesRef.current)))) return;
-    const toggle = toggleGroupVisibility(visualGroupsRef.current, groupId, shapesRef.current);
-    if (!toggle) return;
-    const changed = new Set(toggle.changedIds);
-    commitShapes(toggle.shapes, toggle.hide ? selectedIdsRef.current.filter((id) => !changed.has(id)) : selectedIdsRef.current);
-  }, [commitShapes, refuseNonMembers]);
+    editShapes("group eye", (current, selected) => {
+      if (refuseNonMembers(descendantObjectIds(visualGroupsRef.current, groupId, liveObjectIds(current as WorkplaneShape[])))) return { refused: "" };
+      const toggle = toggleGroupVisibility(visualGroupsRef.current, groupId, current);
+      if (!toggle) return null;
+      const changed = new Set(toggle.changedIds);
+      return { shapes: toggle.shapes, selectedIds: toggle.hide ? selected.filter((id) => !changed.has(id)) : undefined };
+    });
+  }, [editShapes, refuseNonMembers]);
   /**
    * Option-click on a group's eye: everything outside the group is hidden and the group's objects are shown, in ONE commit (one undo step). One-way: no state is kept.
    * Objects that are hidden leave the selection, as with the other eyes.
    */
   const focusVisualGroup = useCallback((groupId: string) => {
-    if (refuseWholeDesign()) return;
-    const focus = focusGroupVisibility(visualGroupsRef.current, groupId, shapesRef.current);
-    if (!focus) return;
-    const hidden = new Set(focus.hiddenIds);
-    commitShapes(focus.shapes, selectedIdsRef.current.filter((id) => !hidden.has(id)));
-  }, [commitShapes, refuseWholeDesign]);
+    editShapes("group focus", (current, selected) => {
+      if (refuseWholeDesign()) return { refused: "" };
+      const focus = focusGroupVisibility(visualGroupsRef.current, groupId, current);
+      if (!focus) return null;
+      const hidden = new Set(focus.hiddenIds);
+      return { shapes: focus.shapes, selectedIds: selected.filter((id) => !hidden.has(id)) };
+    });
+  }, [editShapes, refuseWholeDesign]);
   /**
    * Lock All / Unlock All on a group, and the object row's lock button (Build 0056): Lock Object (shape.locked, the existing flag) for every object in the group at any
    * depth, or for one object, in ONE commit (one undo step). One-shot: no group keeps a lock and nothing is remembered. The selection is left as it is (a locked object
    * stays selectable). Silent, like the palette's eye.
    */
   const lockVisualGroup = useCallback((groupId: string, locked: boolean) => {
-    if (refuseNonMembers(descendantObjectIds(visualGroupsRef.current, groupId, liveObjectIds(shapesRef.current)))) return;
-    const change = setGroupLocked(visualGroupsRef.current, groupId, shapesRef.current, locked);
-    if (change) commitShapes(change.shapes, selectedIdsRef.current);
-  }, [commitShapes, refuseNonMembers]);
+    editShapes("group lock", (current) => {
+      if (refuseNonMembers(descendantObjectIds(visualGroupsRef.current, groupId, liveObjectIds(current as WorkplaneShape[])))) return { refused: "" };
+      const change = setGroupLocked(visualGroupsRef.current, groupId, current, locked);
+      return change ? { shapes: change.shapes } : null;
+    });
+  }, [editShapes, refuseNonMembers]);
   const toggleVisualObjectLock = useCallback((id: string) => {
-    if (refuseNonMembers([id])) return;
-    const change = toggleObjectLocked(shapesRef.current, id);
-    if (change) commitShapes(change.shapes, selectedIdsRef.current);
-  }, [commitShapes, refuseNonMembers]);
+    editShapes("group row lock", (current) => {
+      if (refuseNonMembers([id])) return { refused: "" };
+      const change = toggleObjectLocked(current, id);
+      return change ? { shapes: change.shapes } : null;
+    });
+  }, [editShapes, refuseNonMembers]);
   /**
    * Visual Groups Only (Build 0057): hide every object, show every object that is in a Visual Group, in ONE commit (one undo step). A one-shot action, not a mode: only the
    * existing `hidden` flags are written, nothing is remembered, the registry and the selection are left as they are. Silent, like the palette's eye. Not while a history
@@ -10678,10 +10736,12 @@ export function LayerlingEditor({
    */
   const showOnlyVisualGroupObjects = useCallback(() => {
     if (historyViewStateRef.current) return;
-    if (refuseWholeDesign()) return;
-    const change = showOnlyGroupedObjects(visualGroupsRef.current, shapesRef.current);
-    if (change) commitShapes(change.shapes, selectedIdsRef.current);
-  }, [commitShapes, refuseWholeDesign]);
+    editShapes("visual groups only", (current) => {
+      if (refuseWholeDesign()) return { refused: "" };
+      const change = showOnlyGroupedObjects(visualGroupsRef.current, current);
+      return change ? { shapes: change.shapes } : null;
+    });
+  }, [editShapes, refuseWholeDesign]);
   const visualGroupOps = useMemo(() => ({
     // Build 0130 (native): while a group is being edited the Visual Groups containers cannot be created, renamed, moved or deleted, and objects cannot be assigned or removed: that organizational
     // state is not part of the session's Undo, Redo and Cancel, so it is unavailable rather than uncertain (reported limitation).
@@ -10724,8 +10784,17 @@ export function LayerlingEditor({
   }, [commitShapes]);
 
   const renameShapeById = useCallback((id: string, name: string) => {
-    updateShape(id, { name });
-  }, [updateShape]);
+    editShapes("rename", (current) => {
+      const target = current.find((shape) => shape.id === id);
+      if (!target) return null;
+      const patch = cleanShapePatch({ name });
+      const renamed = shapeWithInspectorPatch(target, patch, false);
+      if (workplaneShapesEqual(target, renamed)) return null;
+      // Lock Object takes a new name; Lock Properties does not (as `applyShapeUpdate` has it).
+      if (target.shapeLocked && !patchFitsShapeLock(patch)) return { refused: t("status.shapeLockRefused") };
+      return { shapes: current.map((shape) => (shape === target ? renamed : shape)) };
+    });
+  }, [editShapes]);
 
   const setSelectionHoleMode = useCallback(
     (hole: boolean) => {
@@ -20188,26 +20257,32 @@ export function LayerlingEditor({
   // (commitShapes refuses with its notice), and a padlocked object cannot take the shape lock. Hiding such an object is deliberately NOT offered: a group that carries its mesh is drawn
   // from that mesh, so the flag would change nothing visible until the group is rebuilt (group-editing mechanics).
   const updateNestedShape = useCallback((path: NestedFocusPath, patch: { name?: string; shapeLocked?: boolean }): boolean => {
-    if (historyViewStateRef.current) return false;
-    // Build 0130 (native): an object inside a closed group is outside the editing context whenever one is open.
-    if (contextMembers()) { setNotice(t("status.contextProtected"), true); return false; }
-    const target = resolveNestedFocus(shapesRef.current, path, (shape) => displayShapeName(shape), restoreGroupedChildren);
-    if (!target) return false;
-    if (patch.shapeLocked === true && target.stored.locked) {
-      setNotice(t("status.objectLocked"));
-      return false;
-    }
-    const next = replaceNestedShape(shapesRef.current, path, (part) => {
-      const updated: WorkplaneShape = { ...part };
-      if (patch.name !== undefined) updated.name = patch.name;
-      if (patch.shapeLocked === true) updated.shapeLocked = true;
-      else if (patch.shapeLocked === false) delete updated.shapeLocked;
-      return updated;
+    let found = false;
+    const outcome = editShapes("nested part", (current) => {
+      // Build 0130 (native): an object inside a closed group is outside the editing context whenever one is open.
+      if (contextMembers()) return { refused: t("status.contextProtected"), sticky: true };
+      const target = resolveNestedFocus(current as WorkplaneShape[], path, (shape) => displayShapeName(shape), restoreGroupedChildren);
+      if (!target) return null;
+      if (patch.shapeLocked === true && target.stored.locked) return { refused: t("status.objectLocked") };
+      found = true;
+      const sameName = patch.name === undefined || patch.name === target.stored.name;
+      const sameLock = patch.shapeLocked === undefined || Boolean(target.stored.shapeLocked) === patch.shapeLocked;
+      if (sameName && sameLock) return null;
+      const next = replaceNestedShape(current as WorkplaneShape[], path, (part) => {
+        const updated: WorkplaneShape = { ...part };
+        if (patch.name !== undefined) updated.name = patch.name;
+        if (patch.shapeLocked === true) updated.shapeLocked = true;
+        else if (patch.shapeLocked === false) delete updated.shapeLocked;
+        return updated;
+      });
+      if (!next) {
+        found = false;
+        return null;
+      }
+      return { shapes: next, message: patch.shapeLocked === undefined ? undefined : patch.shapeLocked ? t("status.shapeLockOn") : t("status.shapeLockOff") };
     });
-    if (!next) return false;
-    commitShapes(next, selectedIdsRef.current, patch.shapeLocked === undefined ? undefined : patch.shapeLocked ? t("status.shapeLockOn") : t("status.shapeLockOff"));
-    return true;
-  }, [commitShapes, contextMembers, setNotice]);
+    return found && outcome !== "refused";
+  }, [contextMembers, editShapes]);
   const [objectsWatching, setObjectsWatching] = useState(() => nativeObjectsWatching());
   // The state for the host (the Objects Sidebar's toggle, the View menu's check mark): on change, whichever sidebar tab is visible.
   useEffect(() => {

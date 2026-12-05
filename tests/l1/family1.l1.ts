@@ -3,6 +3,8 @@
  * L1-4 family 1: sidebar, padlock, eye and name. Every way of asking for one of these, through the native app's own paths.
  * Written before the commands moved to `editShapes`: the cases with a ledger id reproduce what Build 0154 did.
  *
+ * The native toolbar has no lock or visibility button: the View menu, the context menu and the keys are its equivalents.
+ *
  *  A. A change the screen has not drawn yet survives the command ("stale").
  *  B. A command aimed at an object that is gone does not bring it back.
  *  C. What may and may not be done to a locked object is what it was.
@@ -88,7 +90,6 @@ const ROUTES: Array<{ route: string; id?: string; a: Flags; needs?: Parameters<t
   { route: "keyboard Lock", id: "L1-V24", a: { locked: true }, act: () => key("l", { ctrl: true }) },
   { route: "keyboard Lock Properties", id: "L1-V25", a: { shapeLocked: true }, act: () => key("l", { ctrl: true, shift: true }) },
   { route: "keyboard Hide", id: "L1-V26", a: { hidden: true }, act: () => key("h", { ctrl: true }) },
-  { route: "toolbar Hide selected", id: "L1-V27", a: { hidden: true }, act: () => app.send("ribbon.invoke", { toolId: "toggle-hidden" }) },
   { route: "menu Hide selected", id: "L1-V28", a: { hidden: true }, act: () => app.command("view.hideSelected") },
   { route: "native Inspector Lock Object", a: { locked: true }, act: () => app.inspector("A", "locked", "toggle", { value: true }) },
   { route: "native Inspector Name", a: { name: "A9" }, act: () => app.inspector("A", "name", "setValue", { value: "A9" }) },
@@ -302,3 +303,73 @@ describe("Save and recovery after a command", () => {
     expectViolation("L1-V31", line(flags(saved)), "A[locked] B=B2 C", "A[locked] B C");
   });
 });
+
+/* D1 and D2 in full: the value, the lock, and every step Undo and Redo walk through. */
+describe("the lock after a typed value or a drag (L1-V01, L1-V02)", () => {
+  const read = async (of: "height" | "width") => {
+    const a = (await app.scene()).A;
+    return `${a[of]}${a.locked ? " locked" : ""}`;
+  };
+  async function walk(of: "height" | "width") {
+    const seen = [await read(of)];
+    for (let i = 0; i < 2; i += 1) { await app.undo(); seen.push(await read(of)); }
+    for (let i = 0; i < 2; i += 1) { await app.redo(); seen.push(await read(of)); }
+    return seen;
+  }
+
+  it("D1: typed, then the sidebar padlock", async () => {
+    await opened();
+    app.inspectorShown();
+    await app.settle(500);
+    app.type(app.field("Height"), "37");
+    app.setLocked("A", true);
+    await app.settle(700);
+    expect(await walk("height")).toEqual(["37 locked", "37", "20", "37", "37 locked"]);
+  });
+
+  it("D2: a drag value not yet drawn, then the sidebar padlock", async () => {
+    await opened();
+    app.send("inspector.watch", { watching: true, handles: ["object"] });
+    await app.settle(500);
+    const drag = (phase: string, extra: Record<string, unknown> = {}) => app.inspector("A", "width", "gesture", { gesture: { id: "g1", phase }, ...extra });
+    await app.ack(drag("begin"));
+    await app.ack(drag("change", { value: 25 }));
+    await app.settle(300);
+    app.hold();
+    await app.ack(drag("change", { value: 30 }));
+    app.setLocked("A", true);
+    await app.settle(700);
+    expect(await walk("width")).toEqual(["30 locked", "30", "20", "30", "30 locked"]);
+  });
+});
+
+describe("no change, no split: a held key", () => {
+  async function held(between: () => void, before?: () => void) {
+    await opened();
+    before?.();
+    await app.settle(300);
+    key("ArrowRight");
+    await app.settle(100);
+    key("ArrowRight", { repeat: true });
+    await app.settle(100);
+    between();
+    await app.settle(300);
+    key("ArrowRight", { repeat: true });
+    await app.settle(100);
+    key("ArrowRight", {}, "keyup");
+    await app.settle(500);
+    return (await app.undoChain()).map((scene) => scene.A.x).filter((x, i, all) => i === 0 || x !== all[i - 1]);
+  }
+  it.each([
+    ["unlocking what is not locked", () => app.setLocked("B", false), undefined],
+    ["renaming to the name it has", () => app.rename("B", "B"), undefined],
+    ["a refused rename", () => app.rename("B", "B9"), () => objects("setShapeLocked", { id: "B", value: true })],
+    ["a refused Lock Properties", () => objects("setShapeLocked", { id: "B", value: true }), () => app.setLocked("B", true)],
+  ] as const)("%s leaves the run one step", async (_what, between, before) => {
+    expect(await held(between, before)).toEqual([-37, -40]);
+  });
+  it("a change does end it: the moves, the change, the moves after are separate steps", async () => {
+    expect(await held(() => app.setLocked("B", true))).toEqual([-37, -38, -40]);
+  });
+});
+

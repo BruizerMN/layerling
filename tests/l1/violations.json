@@ -2,34 +2,6 @@
   "_comment": "Known L1 violations on the Build 0152 baseline (web cee843f68). These lists only shrink. See tests/l1/README.md.",
   "behaviour": [
     {
-      "id": "L1-V01",
-      "title": "D1: a sidebar command overwrites a typed Inspector value (since L1-3 the value is first its own step, so Undo has it)",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4"
-    },
-    {
-      "id": "L1-V02",
-      "title": "D2: lock during a drag reverts the drag's newest value",
-      "invariant": "I1",
-      "mechanism": "M2 + M1",
-      "stage": "L1-3/L1-4"
-    },
-    {
-      "id": "L1-V04",
-      "title": "D4: Lock reverts an unrelated object",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4"
-    },
-    {
-      "id": "L1-V05",
-      "title": "D4: Hide reverts an unrelated object",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4"
-    },
-    {
       "id": "L1-V06",
       "title": "D4: Duplicate reverts an unrelated object",
       "invariant": "I1",
@@ -56,114 +28,9 @@
       "invariant": "I7",
       "mechanism": "M3",
       "stage": "L1-5"
-    },
-    {
-      "id": "L1-V14",
-      "title": "A Lock arriving between a render and its effects is built from the rendered scene and brings back a deleted object",
-      "invariant": "I2",
-      "mechanism": "M2",
-      "stage": "L1-4",
-      "note": "Was M1: Undo threw (history and position out of step). L1-2b fixed that half; the crash had been hiding this one, which the earlier code also did."
-    },
-    {
-      "id": "L1-V22",
-      "title": "Sidebar shield",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4 family 1"
-    },
-    {
-      "id": "L1-V23",
-      "title": "Visual Groups eye",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4 family 1"
-    },
-    {
-      "id": "L1-V24",
-      "title": "Keyboard Lock",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4 family 1"
-    },
-    {
-      "id": "L1-V25",
-      "title": "Keyboard Lock Properties",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4 family 1"
-    },
-    {
-      "id": "L1-V26",
-      "title": "Keyboard Hide",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4 family 1"
-    },
-    {
-      "id": "L1-V27",
-      "title": "Toolbar Hide selected",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4 family 1"
-    },
-    {
-      "id": "L1-V28",
-      "title": "Menu Hide selected",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4 family 1"
-    },
-    {
-      "id": "L1-V29",
-      "title": "Show hidden",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4 family 1"
-    },
-    {
-      "id": "L1-V30",
-      "title": "A command acts on the selection as last drawn",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4 family 1"
-    },
-    {
-      "id": "L1-V31",
-      "title": "A package after a command lacks an earlier edit",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4 family 1"
-    },
-    {
-      "id": "L1-V32",
-      "title": "Family 1 random sequences diverge",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4 family 1"
     }
   ],
-  "randomInterleaved": {
-    "1000": "3ca1b6fdd0e6",
-    "1001": "a24c36b9e07d",
-    "1002": "ea88d8e664fb",
-    "1004": "02daae88c0a0",
-    "1005": "c622723b5909",
-    "1006": "1558d8f6f119",
-    "1007": "2d48e93472cd",
-    "1008": "80d4332333b4",
-    "1009": "68564220a389",
-    "1010": "1558e9d52611",
-    "1011": "ee91fe8fd09e",
-    "1012": "f296b5cdd960",
-    "1014": "2fe0383b2dc2",
-    "1017": "de476941fdfe",
-    "1018": "d60a2d1e272d",
-    "1020": "dc90b22bde9c",
-    "1021": "2263394e633b",
-    "1022": "8a44e6541179",
-    "1023": "fe653daecd6e"
-  },
+  "randomInterleaved": {},
   "static": {
     "mirrorEffects": [
       "LayerlingEditor.tsx: edgeModifierRef <= edgeModifier",
@@ -239,17 +106,10 @@
       "LayerlingEditor.tsx: setArrayFitGap -> commitShapes",
       "LayerlingEditor.tsx: setSelectionColor -> commitShapes",
       "LayerlingEditor.tsx: setSelectionHoleMode -> commitShapes",
-      "LayerlingEditor.tsx: showHidden -> commitShapes",
       "LayerlingEditor.tsx: snapSelected -> commitShapes",
       "LayerlingEditor.tsx: textureSelectedSurface -> commitShapes",
-      "LayerlingEditor.tsx: toggleHidden -> commitShapes",
-      "LayerlingEditor.tsx: toggleLocked -> commitShapes",
       "LayerlingEditor.tsx: toggleSelectionMulticolor -> commitShapes",
       "LayerlingEditor.tsx: toggleSelectionTransparency -> commitShapes",
-      "LayerlingEditor.tsx: toggleShapeHiddenById -> commitShapes",
-      "LayerlingEditor.tsx: toggleShapeLockById -> commitShapes",
-      "LayerlingEditor.tsx: toggleShapeLockOfShapeById -> commitShapes",
-      "LayerlingEditor.tsx: toggleShapeLocked -> commitShapes",
       "LayerlingEditor.tsx: ungroupSelected -> commitShapes",
       "LayerlingEditor.tsx: updateShapesTogether -> commitShapes",
       "LayerlingEditor.tsx: wrapSelectionAroundCylinder -> commitShapes"
@@ -310,6 +170,7 @@
       "components/LayerlingEditor.tsx: duplicateShapesMoved -> commitShapes",
       "components/LayerlingEditor.tsx: edgeTreatedShape -> commitShapes",
       "components/LayerlingEditor.tsx: editEdgeTreatment -> commitShapes",
+      "components/LayerlingEditor.tsx: editShapes -> commitShapes",
       "components/LayerlingEditor.tsx: endGroupSession -> setShapes",
       "components/LayerlingEditor.tsx: endGroupSession -> setShapes (2)",
       "components/LayerlingEditor.tsx: executeMcpCommand -> commitShapes",
@@ -376,10 +237,8 @@
       "components/LayerlingEditor.tsx: fitBodyToNeck -> commitShapes",
       "components/LayerlingEditor.tsx: fitGridfinityOutline -> commitShapes",
       "components/LayerlingEditor.tsx: fixKeyringTab -> commitShapes",
-      "components/LayerlingEditor.tsx: focusVisualGroup -> commitShapes",
       "components/LayerlingEditor.tsx: groupSelected -> commitShapes",
       "components/LayerlingEditor.tsx: groupSelected -> commitShapes (2)",
-      "components/LayerlingEditor.tsx: hideOthers -> commitShapes",
       "components/LayerlingEditor.tsx: historyView -> commitShapes",
       "components/LayerlingEditor.tsx: hullSelected -> commitShapes",
       "components/LayerlingEditor.tsx: importFiles -> commitShapes",
@@ -390,7 +249,6 @@
       "components/LayerlingEditor.tsx: layerSelectedIcon -> commitShapes (2)",
       "components/LayerlingEditor.tsx: layerSelectedText -> commitShapes",
       "components/LayerlingEditor.tsx: layerSelectedText -> commitShapes (2)",
-      "components/LayerlingEditor.tsx: lockVisualGroup -> commitShapes",
       "components/LayerlingEditor.tsx: loftSketches -> commitShapes",
       "components/LayerlingEditor.tsx: makeCableChannel -> commitShapes",
       "components/LayerlingEditor.tsx: makeCookieCutter -> commitShapes",
@@ -438,24 +296,13 @@
       "components/LayerlingEditor.tsx: setHullKeepHoles -> commitShapes",
       "components/LayerlingEditor.tsx: setSelectionColor -> commitShapes",
       "components/LayerlingEditor.tsx: setSelectionHoleMode -> commitShapes",
-      "components/LayerlingEditor.tsx: showHidden -> commitShapes",
-      "components/LayerlingEditor.tsx: showOnlyVisualGroupObjects -> commitShapes",
       "components/LayerlingEditor.tsx: snapSelected -> commitShapes",
       "components/LayerlingEditor.tsx: splitGridfinityPlate -> commitShapes",
       "components/LayerlingEditor.tsx: textureSelectedSurface -> commitShapes",
-      "components/LayerlingEditor.tsx: toggleHidden -> commitShapes",
-      "components/LayerlingEditor.tsx: toggleLocked -> commitShapes",
       "components/LayerlingEditor.tsx: toggleSelectionMulticolor -> commitShapes",
       "components/LayerlingEditor.tsx: toggleSelectionTransparency -> commitShapes",
-      "components/LayerlingEditor.tsx: toggleShapeHiddenById -> commitShapes",
-      "components/LayerlingEditor.tsx: toggleShapeLockById -> commitShapes",
-      "components/LayerlingEditor.tsx: toggleShapeLockOfShapeById -> commitShapes",
-      "components/LayerlingEditor.tsx: toggleShapeLocked -> commitShapes",
-      "components/LayerlingEditor.tsx: toggleVisualGroupVisibility -> commitShapes",
-      "components/LayerlingEditor.tsx: toggleVisualObjectLock -> commitShapes",
       "components/LayerlingEditor.tsx: undo -> setShapes",
       "components/LayerlingEditor.tsx: ungroupSelected -> commitShapes",
-      "components/LayerlingEditor.tsx: updateNestedShape -> commitShapes",
       "components/LayerlingEditor.tsx: updateShapesTogether -> commitShapes",
       "components/LayerlingEditor.tsx: wrapSelectionAroundCylinder -> commitShapes",
       "components/LayerlingEditor.tsx: writeHeld -> writeSessionRef.current",
@@ -476,7 +323,8 @@
       "components/LayerlingEditor.tsx: raiseSelected -> writeSessionRef.current": "the same write as before (was setShapes), now through the session boundary",
       "components/LayerlingEditor.tsx: writeHeld -> writeSessionRef.current": "the boundary's own entry for drags, fields and gestures",
       "components/LayerlingEditor.tsx: writeSessionRef.current -> setShapes": "THE one write a session makes, behind the history-view, editing-context and shape-lock checks",
-      "lib/document/editSessions.ts: cancel -> set(\"shapes\")": "composes from the store at that instant and puts back only the session's own objects"
+      "lib/document/editSessions.ts: cancel -> set(\"shapes\")": "composes from the store at that instant and puts back only the session's own objects",
+      "components/LayerlingEditor.tsx: editShapes -> commitShapes": "THE command boundary (L1-4): the scene is composed from the store inside the same transaction; retires when commitShapes does"
     }
   }
 }

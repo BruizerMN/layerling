@@ -255,3 +255,58 @@ describe("documents are separate", () => {
   });
 });
 
+/* P11 (decision 3): the one marker per package never lets different contents pass for one, or an old answer save newer work. */
+describe("successive packages during one held key", () => {
+  const ack = (saved: { revision: number; signature: string }) => app.send("document.saved", { saveId: "s", revision: saved.revision, signature: saved.signature, fileName: "L1" });
+  const last = () => changes().at(-1)!;
+
+  it("each package has its own content, signature and higher number; an older answer never makes newer work clean", async () => {
+    await opened();
+    key("keydown"); await app.settle(100);
+    await holdArrow(1);
+    const first = await app.save("save");
+    await holdArrow(2);
+    await tick();
+    const between = last();
+    const second = await app.save("save");
+    await holdArrow(2);
+    await tick();
+
+    expect(new Set([first.signature, second.signature]).size).toBe(2);
+    expect(second.scene.A.x).toBeGreaterThan(first.scene.A.x);
+    expect(between.revision).toBeGreaterThan(first.revision);
+    expect(second.revision).toBeGreaterThan(between.revision);
+    expect(last().revision).toBeGreaterThan(second.revision);
+
+    ack(first);
+    await tick();
+    expect(last()).toMatchObject({ dirty: true });
+    ack(second); // the later package, but the document has moved on since
+    await tick();
+    expect(last()).toMatchObject({ dirty: true });
+    key("keyup"); await app.settle(400);
+    ack(first);
+    await tick();
+    expect(last()).toMatchObject({ dirty: true });
+
+    const final = await app.save("save");
+    ack(final);
+    await tick();
+    expect(last()).toMatchObject({ dirty: false });
+    expect(final.scene.A.x).toBe((await app.scene()).A.x);
+    const numbers = changes().map((change) => change.revision);
+    expect([...numbers].sort((a, b) => a - b)).toEqual(numbers);
+  });
+
+  it("a package of an unchanged document is the same content under the same signature", async () => {
+    await opened();
+    key("keydown"); await app.settle(100);
+    await holdArrow(1);
+    const first = await app.save("recovery");
+    const again = await app.save("recovery");
+    expect([again.signature, again.revision]).toEqual([first.signature, first.revision]);
+    key("keyup"); await app.settle(400);
+    expect((await app.save("recovery")).signature).toBe(first.signature);
+  });
+});
+
