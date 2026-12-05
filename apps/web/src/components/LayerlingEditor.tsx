@@ -5626,9 +5626,10 @@ export function LayerlingEditor({
   );
 
   /** The one history step of a drag, a focused field or a gesture: written when the session completes. */
-  const finishInteractionStep = useCallback(() => {
+  const finishInteractionStep = useCallback((startKey: string) => {
     documentStore.transact("history step", () => {
-      appendHistoryEntry(editorHistoryEntry(shapesRef.current, selectedIdsRef.current, notesRef.current, placementWorkplaneRef.current));
+      const entry = editorHistoryEntry(shapesRef.current, selectedIdsRef.current, notesRef.current, placementWorkplaneRef.current);
+      if (entry.fingerprint !== startKey) appendHistoryEntry(entry); // ends where it began: no step
     });
   }, [appendHistoryEntry, documentStore]);
   /** A change made by what is being held: visible at once; its step is the session's. */

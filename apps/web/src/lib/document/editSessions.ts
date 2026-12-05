@@ -31,8 +31,12 @@ export interface EditSession {
 }
 
 export interface SessionOptions {
-  /** Writes the session's history step. Called once, only when the session changed what a step records. */
-  finish: () => void;
+  /**
+   * Writes the session's history step. Called once, when the session wrote something. `startKey` is what a step recorded
+   * when the session began: the writer leaves no step for a state equal to it. (Compared there, on the entry it builds
+   * anyway: working the key out again here would walk the whole scene a second time.)
+   */
+  finish: (startKey: string) => void;
 }
 
 export interface EditSessionsDeps {
@@ -48,7 +52,7 @@ export interface CancelOutcome {
   kept: string[];
 }
 
-type Open = EditSession & { owned: Map<string, Owned>; startKey: string; finish: () => void };
+type Open = EditSession & { owned: Map<string, Owned>; startKey: string; finish: (startKey: string) => void };
 
 export class EditSessions {
   private open: Open | null = null;
@@ -131,10 +135,10 @@ export class EditSessions {
     if (!session) return;
     this.open = null;
     session.status = "completed";
-    if (session.owned.size > 0 && this.deps.sceneKey() !== session.startKey) {
+    if (session.owned.size > 0) {
       this.writing += 1;
       try {
-        session.finish();
+        session.finish(session.startKey);
       } finally {
         this.writing -= 1;
       }

@@ -28,11 +28,14 @@ function setup({ guarded = true } = {}) {
     store.set("history", result.entries);
     store.set("historyIndex", result.index);
   });
-  const sessions = new EditSessions({ store, sceneKey: () => projectSceneFingerprint(store.state.shapes, store.state.notes, store.state.placementWorkplane) });
+  const sceneKey = () => projectSceneFingerprint(store.state.shapes, store.state.notes, store.state.placementWorkplane);
+  const sessions = new EditSessions({ store, sceneKey });
   const patch = (id: string, change: Partial<WorkplaneShape>) => store.set("shapes", (all) => all.map((shape) => (shape.id === id ? canonicalizeShape({ ...shape, ...change }) : shape)));
   /** An ordinary command: the session before it is completed, then one step of its own. */
   const command = (id: string, change: Partial<WorkplaneShape>) => sessions.independently(() => store.transact("command", () => { patch(id, change); step(); }));
-  const drag = () => sessions.hold({ finish: () => step() });
+  /** As the editor writes a drag's step: none for a state equal to the one the session began in. */
+  const finish = (startKey: string) => { if (sessions && sceneKey() !== startKey) step(); };
+  const drag = () => sessions.hold({ finish });
   const move = (id: string, x: number) => sessions.write(() => patch(id, { x }));
   const get = (id: string) => store.state.shapes.find((shape) => shape.id === id);
   /** Every state Undo can reach, newest first, as "A.x/A.name B.x/B.name ...". */
@@ -103,7 +106,7 @@ describe("independent operations", () => {
     t.command("B", { name: "B2" });
     expect(t.sessions.holding).toBe(true);
     expect(t.sessions.capturing).toBe(true);
-    t.sessions.hold({ finish: () => t.step() });
+    t.drag();
     t.move("A", -38);
     t.sessions.release();
     expect(t.chain()).toEqual(["A:-38 B2:0 C:40", "A:-39 B2:0 C:40", "A:-39 B:0 C:40", "A:-40 B:0 C:40"]);
@@ -241,7 +244,7 @@ describe("seeded sequences against an independent model of ownership", () => {
         log.push(`${kind} ${id} ${x}`);
         if (kind === "take") { t.drag(); model.open ??= { ...model.state }; }
         else if (kind === "move" && t.sessions.holding) {
-          t.sessions.hold({ finish: () => t.step() });
+          t.drag();
           t.move(id, x);
           model.open ??= { ...model.state };
           model.state[id] = x;
