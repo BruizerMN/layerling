@@ -121,15 +121,15 @@ describe("I7: an asynchronous operation does not overwrite an edit made while it
     const saved = await app.save();
     const state = saved.document.states.find((entry: any) => entry.id === saved.document.sceneStateId) ?? saved.document.states.at(-1);
     const q = state.nodes.map((node: any) => node.definition).find((definition: any) => definition.id === "Q");
-    return { name: q.name, text: q.qrCode.text };
+    return { name: q.name, text: q.qrCode.text, revision: saved.revision };
   }
   it("Make again keeps a rename made while the code was being built (L1-V12)", async () => {
-    // Either keeping the rename or refusing the rebuild would be correct; the contract chosen for L1 is refusal with a message,
-    // and this expectation is revisited with that decision. Silently dropping the rename is correct under neither.
-    expectViolation("L1-V12", await run(true), { name: "Renamed", text: "two" }, { name: "Q", text: "two" });
+    // The approved policy (P9): refuse, with an explanation. The rename stays, the code is not rebuilt, and the refused
+    // operation adds no step. Silently dropping the rename is the fault (L1-5).
+    expectViolation("L1-V12", await run(true), { name: "Renamed", text: "one", revision: 1 }, { name: "Q", text: "two", revision: 2 });
   });
   it("control: with nothing edited meanwhile", async () => {
-    expect(await run(false)).toEqual({ name: "Q", text: "two" });
+    expect(await run(false)).toEqual({ name: "Q", text: "two", revision: 1 });
   });
 });
 
@@ -196,5 +196,70 @@ describe("I2: history and its position stay consistent with each other", () => {
   });
   it("control: with React finishing between them", async () => {
     expect(await run(false)).toEqual(correct);
+  });
+});
+
+describe("I8: revision and dirty state follow the document, not rendering", () => {
+  const changes = () => app.posts.filter((post) => post.type === "document.changed").map((post) => post.payload);
+  /** Lets timers run (the shell posts a change one tick later) while React stays held. */
+  const posted = () => new Promise((resolve) => setTimeout(resolve, 30));
+
+  async function opened() {
+    app = await App.open(three());
+    app.rename("A", "A1");
+    await app.settle(400);
+  }
+
+  it("the host is told of an edit when it is accepted, with React still busy", async () => {
+    await opened();
+    const before = changes().at(-1)!.revision;
+    app.hold();
+    app.rename("B", "B2");
+    await posted();
+    expect((await app.waiting()).length).toBeGreaterThan(0); // React really has not run
+    expect(changes().at(-1)).toMatchObject({ revision: before + 1, dirty: true });
+  });
+
+  it("an acknowledgement of an earlier save does not mark a later edit clean", async () => {
+    await opened();
+    const saved = await app.save("save");
+    app.hold();
+    app.rename("B", "B2");
+    app.send("document.saved", { saveId: "s1", revision: saved.revision, signature: saved.signature, fileName: "L1" });
+    await posted();
+    // what the host heard last is about the LATER content, and says it is not saved
+    expect(changes().at(-1)).toMatchObject({ revision: saved.revision + 1, dirty: true });
+    await app.release();
+    await app.settle(400);
+    expect(changes().at(-1)).toMatchObject({ revision: saved.revision + 1, dirty: true });
+  });
+
+  it("every accepted edit, Undo and Redo raises the revision; returning to the saved content is clean", async () => {
+    await opened();
+    app.rename("B", "B2");
+    await app.undo();
+    await app.undo();
+    await app.redo();
+    const seen = changes().map((change) => change.revision);
+    expect(seen.at(-1)).toBe(5); // A1, B2, Undo, Undo, Redo
+    expect([...seen].sort((a, b) => a - b)).toEqual(seen);
+    await app.undo(); // back to what was opened
+    expect(changes().at(-1)).toMatchObject({ dirty: false, revision: 6 });
+  });
+
+  it("a save taken during a held arrow key holds, and answers for, one and the same state", async () => {
+    app = await App.open(three());
+    app.select("A");
+    await app.settle(300);
+    const key = (type: string, repeat = false) => window.dispatchEvent(new KeyboardEvent(type, { key: "ArrowRight", code: "ArrowRight", bubbles: true, repeat }));
+    key("keydown"); await app.settle(100);
+    key("keydown", true); await app.settle(100);
+    key("keydown", true); await app.settle(100);
+    const saved = await app.save("save");
+    app.send("document.saved", { saveId: "s1", revision: saved.revision, signature: saved.signature, fileName: "L1" });
+    key("keyup"); await app.settle(400);
+    // The person pressed nothing further: what was written is the document, so it is not modified.
+    expect(changes().at(-1)).toMatchObject({ dirty: false });
+    expect(saved.scene.A.x).toBe((await app.scene()).A.x);
   });
 });

@@ -299,7 +299,7 @@ import { movedWithEditedOutline, placedLikeExisting, placeSketchShape, sketchBod
 import { notesWithSketchNotes, sketchNoteFrame, sketchNotesFromBody } from "@/lib/sketchNotes";
 import { useSketchNotes } from "@/lib/useSketchNotes";
 import { useEditorNotes } from "@/lib/useEditorNotes";
-import { DocumentStore, sameElements } from "@/lib/document/store";
+import { DocumentStore, sameElements, type DocumentKey } from "@/lib/document/store";
 import { canonicalizeChanged } from "@/lib/document/canonicalOnce";
 import { DOCUMENT_CHANGE_RULES, freezeDocuments, recordSelectionInHistory, useDocumentSetter, useDocumentSnapshot, useDocumentView } from "@/lib/document/useDocumentStore";
 import { separatesBySketch, sketchOutlineParts } from "@/lib/sketchOutlineParts";
@@ -361,6 +361,9 @@ import { startPresentationGuard } from "@/lib/presentationMode";
 import { DEFAULT_KEYRING_DIAMETER } from "@/lib/textGeometry";
 import { TopPanel, DirectExportFormat, SvgExportView, DxfExportView, ViewImageOptions, LylHistoryLimit, LylExportTarget, TopActionPanel } from "./workplane/TopActionPanel";
 import { ToolbarMode, SketchShapeOptions, SecondaryToolbar } from "./workplane/SecondaryToolbar";
+
+/** The store's values that `documentSignature` reads (shapes and notes change with the history entry that records them). */
+const SIGNATURE_KEYS: readonly DocumentKey[] = ["history", "historyIndex", "attachments", "visualGroups", "workspace", "snapGrid", "placementElevation", "placementWorkplane"];
 
 
 
@@ -5152,7 +5155,6 @@ export function LayerlingEditor({
   const onNativeDocumentChangeRef = useRef(onNativeDocumentChange);
   onNativeDocumentChangeRef.current = onNativeDocumentChange;
   const nativeTrackerRef = useRef<DocumentRevisionTracker | null>(null);
-  const [nativeStoreVersion, setNativeStoreVersion] = useState(0);
   /** The persistent content as one short string: reads refs only, computes no scene serialisation (the entry fingerprint exists already). */
   const nativeSignature = useCallback(() => {
     const entry = historyRef.current[historyIndexRef.current];
@@ -5172,18 +5174,24 @@ export function LayerlingEditor({
       tape: JSON.stringify(readTape(runtimeId)),
     });
   }, []);
+  // L1-2: revision and dirty state follow the AUTHORITIES, at the moment they change, never a render: the document store, and
+  // the separate store holding saved views, corner rulers and tape measurements (the camera is saved but is not a change).
   useEffect(() => {
     if (!nativeDocument) return;
     nativeTrackerRef.current ??= new DocumentRevisionTracker((state) => onNativeDocumentChangeRef.current?.(state));
-    nativeTrackerRef.current.update(nativeSignature());
-  }, [nativeDocument, nativeSignature, nativeStoreVersion, history, historyIndex, projectAttachments, visualGroups, workspaceSettings, snapGrid, placementElevation, placementWorkplane]);
-  useEffect(() => {
-    if (!nativeDocument) return;
-    // Saved views, corner rulers and tape measurements are document state kept in the in-memory store; the camera is not.
-    return subscribeTransientStore((key) => {
-      if (!key.startsWith("layerling.designView.")) setNativeStoreVersion((version) => version + 1);
+    const report = () => { nativeTrackerRef.current?.update(nativeSignature()); };
+    const stopDocument = documentStore.subscribe((commit) => {
+      if (SIGNATURE_KEYS.some((key) => commit.changed.has(key))) report();
     });
-  }, [nativeDocument]);
+    const stopSeparate = subscribeTransientStore((key) => {
+      if (!key.startsWith("layerling.designView.")) report();
+    });
+    report(); // whatever was accepted before these subscriptions
+    return () => {
+      stopDocument();
+      stopSeparate();
+    };
+  }, [documentStore, nativeDocument, nativeSignature]);
   useEffect(() => {
     if (!nativeDocument || !nativeApiRef) return;
     const api: NativeSaveApi = {
@@ -5211,10 +5219,15 @@ export function LayerlingEditor({
         if (signal.aborted) throw new NativeSaveError("cancelled", "The save was cancelled.");
         if (openGroupsRef.current.length > 0) throw new NativeSaveError("group-editing", groupEditingMessage("save"));
         // ---- the snapshot: one synchronous block. Everything below is an immutable view; edits made while packaging stay unsaved. ----
+        // A held arrow key's moves are in the scene before they are in a history step: write the step first, so that the
+        // package, its history entry and its signature are all of one state.
+        keyRepeatBatchRef.current?.flush();
+        finishLiveRunRef.current();
+        const saved = documentStore.getSnapshot(); // committed and immutable: later edits make new objects
         tracker.update(nativeSignature());
         const revision = tracker.revision;
         const signature = tracker.signature;
-        const entry = historyRef.current[historyIndexRef.current];
+        const entry = saved.history[saved.historyIndex];
         const runtimeId = projectInfoRef.current.projectId;
         const input = {
           projectId: nativeDocument.documentProjectId ?? undefined,
@@ -5222,19 +5235,19 @@ export function LayerlingEditor({
           createdAt: projectInfoRef.current.projectCreatedAt,
           modifiedAt: Date.now(),
           extraFiles: lylThumbnailFiles(png),
-          shapes: shapesRef.current,
-          notes: notesRef.current,
+          shapes: saved.shapes,
+          notes: saved.notes,
           // Only the current state is saved (D3); the live history is read, never changed.
           history: entry ? [entry] : [],
           historyIndex: 0,
-          assets: projectAssetsRef.current,
-          attachments: projectAttachmentsRef.current,
-          visualGroups: visualGroupsRef.current,
-          workspace: workspaceSettingsRef.current,
-          snapGrid: snapGridRef.current,
-          placementElevation: placementElevationRef.current,
-          placementWorkplane: placementWorkplaneRef.current,
-          sketchPlacementWorkplane: placementWorkplaneRef.current,
+          assets: saved.assets,
+          attachments: saved.attachments,
+          visualGroups: saved.visualGroups,
+          workspace: saved.workspace,
+          snapGrid: saved.snapGrid,
+          placementElevation: saved.placementElevation,
+          placementWorkplane: saved.placementWorkplane,
+          sketchPlacementWorkplane: saved.placementWorkplane,
           compressionLevel: 1 as const,
           // The camera and the saved views live under the runtime id; the file carries the document's own id (the camera fix).
           view: readDesignView(runtimeId),
@@ -5242,7 +5255,7 @@ export function LayerlingEditor({
           cornerRulers: readCornerRulers(runtimeId),
           tapeMeasurements: readTape(runtimeId),
         };
-        const stats = summarizeShapes(shapesRef.current);
+        const stats = summarizeShapes(saved.shapes);
         const t2 = performance.now();
         onPhase("serialize");
         // Build 0152: the document is written in Hundchen's own identity; Export writes a Layerling file instead (the document is not touched).
@@ -5258,7 +5271,7 @@ export function LayerlingEditor({
     return () => {
       if (nativeApiRef.current === api) nativeApiRef.current = null;
     };
-  }, [nativeApiRef, nativeDocument, nativeSignature]);
+  }, [documentStore, nativeApiRef, nativeDocument, nativeSignature]);
 
   const startMeshOfferRef = useRef<(() => void) | null>(null);
   // The host is told the document is open once the editor is on screen, not once the data is parsed.
@@ -5790,6 +5803,11 @@ export function LayerlingEditor({
   /** The arrow keys' last step in the 3D editor; a run of presses is one step of the history (#370). */
   const keyRunRef = useRef<KeyRun | null>(null);
 
+  /**
+   * TRANSITIONAL (L1-2, approved as such): takes a WHOLE scene. The write is transactional, but the caller composed that
+   * scene from whatever it read, which may be older than the document (ledger: L1-V04..V08, V14 and the rendered writes).
+   * Add no callers; L1-4 replaces it command by command with operations that compose from the store, then removes it.
+   */
   const commitShapes = useCallback(
     (next: WorkplaneShape[], nextSelection: string | string[] | null | typeof KEEP_SELECTION = selectedIds, message?: string, keyRunKey?: string, amendNewest = false): boolean => {
     return documentStore.transact("commit", () => {
