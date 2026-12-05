@@ -78,6 +78,34 @@
       "invariant": "I1",
       "mechanism": "M2 (sketch state)",
       "stage": "L1-3"
+    },
+    {
+      "id": "L1-V16",
+      "title": "Moves made by a held key after a Save do not mark the document modified until the key comes up",
+      "invariant": "I8",
+      "mechanism": "M4 (live run)",
+      "stage": "L1-3"
+    },
+    {
+      "id": "L1-V17",
+      "title": "A sidebar edit made while an Inspector field holds a typed value joins or reorders that value's history step",
+      "invariant": "I8",
+      "mechanism": "M4 (held field)",
+      "stage": "L1-3"
+    },
+    {
+      "id": "L1-V18",
+      "title": "A command arriving while a typed Inspector value is pending overwrites it without it ever being a step (the deferred half of D1)",
+      "invariant": "I1",
+      "mechanism": "deferred history",
+      "stage": "L1-3"
+    },
+    {
+      "id": "L1-V20",
+      "title": "Moves of two selections made by one held key share one history step",
+      "invariant": "I8",
+      "mechanism": "M4 (live run)",
+      "stage": "L1-3"
     }
   ],
   "randomInterleaved": {
