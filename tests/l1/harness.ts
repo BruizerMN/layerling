@@ -1,0 +1,232 @@
+/*
+ * The editor mounted AS THE NATIVE APP RUNS IT, over a stand-in host (tests/l1/README.md): the real NativeDocumentShell, the real
+ * LayerlingEditor, the real host bridge and protocol. Only the 3D viewport is replaced (no WebGL here), and the host is this file.
+ * The document is observed the way the app saves it: a `document.save` request, and the package that comes back.
+ */
+import { webcrypto } from "node:crypto";
+import { createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { strFromU8, unzipSync } from "fflate";
+import { editorHistoryEntry } from "@/lib/editorHistory";
+import { startHostBridge } from "@/lib/host/hostBridge";
+import { exportLylProject } from "@/lib/lylProject";
+import { DEFAULT_SNAP_GRID, DEFAULT_WORKPLANE_WORKSPACE } from "@/lib/workplaneSettings";
+import { NativeDocumentShell } from "@/components/NativeDocumentShell";
+import type { WorkplaneShape } from "@/types/layerling";
+
+const scheduler = (globalThis as unknown as { l1Scheduler: typeof import("./setup").scheduler }).l1Scheduler;
+const DOCUMENT_ID = "l1-document-0001";
+const SESSION = "l1-session-0001";
+const TOKEN = "L1documentTokenAbCdEfGhIjKlMnOpQrStUvWxYz01";
+
+export function box(name: string, extra: Partial<WorkplaneShape> = {}): WorkplaneShape {
+  return { id: name, name, kind: "box", color: "#cc4433", x: 0, z: 0, size: 20, width: 20, depth: 20, height: 20, rotation: 0, ...extra };
+}
+
+/** One object as a test compares it. */
+export type Seen = { name: string; x: number; width: number; height: number; locked: boolean; hidden: boolean };
+export type Scene = Record<string, Seen>;
+
+export function sceneOf(shapes: ReadonlyArray<Record<string, unknown>>): Scene {
+  const out: Scene = {};
+  for (const shape of shapes) {
+    out[String(shape.id)] = { name: String(shape.name), x: Number(shape.x), width: Number(shape.width), height: Number(shape.height), locked: Boolean(shape.locked), hidden: Boolean(shape.hidden) };
+  }
+  return out;
+}
+
+export interface Saved {
+  /** The root objects of the saved current state. */
+  scene: Scene;
+  ids: string[];
+  revision: number;
+  signature: string;
+  document: Record<string, any>;
+}
+
+type Post = { type: string; payload: Record<string, any> };
+
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function prepareDom() {
+  const g = globalThis as any;
+  window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as never;
+  g.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
+  Element.prototype.scrollTo ??= () => {};
+  Element.prototype.scrollIntoView ??= () => {};
+  if (!g.crypto?.subtle) Object.defineProperty(g, "crypto", { value: webcrypto, configurable: true });
+}
+
+export class App {
+  readonly posts: Post[] = [];
+  private seq = 0;
+  private uploads = new Map<string, Uint8Array[]>();
+  private root: Root | null = null;
+  private container!: HTMLDivElement;
+  private stopBridge: () => void = () => {};
+  private window_: any;
+
+  static async open(shapes: WorkplaneShape[]): Promise<App> {
+    const app = new App();
+    await app.start(shapes);
+    return app;
+  }
+
+  private async start(shapes: WorkplaneShape[]) {
+    prepareDom();
+    window.localStorage.clear();
+    const bytes = await exportLylProject({
+      identity: "hundchen", writerVersion: "Hundchen Layers 0.3.0", projectId: "l1-project", projectName: "L1", createdAt: 1_700_000_000_000, modifiedAt: 1_700_000_000_000,
+      shapes, history: [editorHistoryEntry(shapes, [])], historyIndex: 0, assets: [], workspace: DEFAULT_WORKPLANE_WORKSPACE, snapGrid: DEFAULT_SNAP_GRID, placementElevation: 0,
+    });
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/__host__/doc/")) return new Response(bytes.slice(), { status: 200, headers: { "content-length": String(bytes.byteLength) } });
+      const upload = url.match(/\/__host__\/save\/([^?]+)\?offset=(\d+)/);
+      if (upload) {
+        const chunk = new Uint8Array(init!.body as Uint8Array).slice();
+        const list = this.uploads.get(upload[1]) ?? [];
+        list.push(chunk);
+        this.uploads.set(upload[1], list);
+        return new Response(JSON.stringify({ next: Number(upload[2]) + chunk.byteLength }), { status: 200 });
+      }
+      return realFetch(input, init);
+    }) as typeof fetch;
+    this.window_ = {
+      location: { protocol: "layerling:" },
+      __layerlingHostBootstrap: { host: { name: "HundchenLayerling", version: "0.3.0" }, protocol: { min: 1, max: 3 }, session: SESSION },
+      webkit: { messageHandlers: { layerlingHost: { postMessage: async (message: any) => {
+        this.posts.push({ type: message.type, payload: message.payload });
+        const ok = (payload: unknown) => ({ id: message.id, ok: true, type: `${message.type}.ok`, payload });
+        if (message.type === "hello") return ok({ protocol: 3, host: { name: "HundchenLayerling", version: "0.3.0" }, capabilities: message.payload.capabilities });
+        if (message.type === "document.request") return ok({ document: { kind: "file", documentId: DOCUMENT_ID, fileName: "L1.hly", byteLength: bytes.byteLength, modifiedAt: 1, url: `layerling://app/__host__/doc/${TOKEN}` } });
+        return ok({});
+      } } } },
+    };
+    this.stopBridge = startHostBridge(this.window_);
+    this.container = document.createElement("div");
+    document.body.appendChild(this.container);
+    this.root = createRoot(this.container);
+    this.root.render(createElement(NativeDocumentShell));
+    await this.until(() => this.posts.some((post) => post.type === "document.opened" || post.type === "document.failed"), "the document to open", 60_000);
+    const failed = this.posts.find((post) => post.type === "document.failed");
+    if (failed) throw new Error(`harness: the document did not open: ${failed.payload.message}`);
+    await this.settle(600);
+  }
+
+  close() {
+    scheduler.release();
+    this.root?.unmount();
+    this.container?.remove();
+    this.stopBridge();
+  }
+
+  private async until(done: () => boolean, what: string, ms = 20_000) {
+    const end = Date.now() + ms;
+    while (!done()) {
+      if (Date.now() > end) throw new Error(`harness: timed out waiting for ${what}`);
+      await pause(10);
+    }
+  }
+
+  /** Delivers one host event, synchronously: two calls in a row are two messages with no render between them. */
+  send(type: string, payload: Record<string, unknown> = {}) {
+    const result = this.window_.layerlingHostBridge.receive({ session: SESSION, protocol: 3, id: `h${++this.seq}`, type, payload: { documentId: DOCUMENT_ID, ...payload } });
+    if (!result.ok) throw new Error(`harness: the page refused ${type}: ${result.message}`);
+  }
+
+  // ---- what the person (through the host) does ----
+  /** What the app sends with the native Inspector's development gate off: it presents the panes; one object stays the page's own Inspector. */
+  inspectorShown() { this.send("inspector.watch", { watching: true, handles: ["tabs", "project", "empty", "tool", "nested", "multi"] }); }
+  select(...ids: string[]) { this.send("objects.invoke", { op: "select", args: { ids, mode: "replace" } }); }
+  /** Reads the CURRENT objects (it looks the object up where the editor keeps them) and writes one name: an ordinary, unrelated edit. */
+  rename(id: string, name: string) { this.send("objects.invoke", { op: "rename", args: { id, name } }); }
+  setLocked(id: string, value: boolean) { this.send("objects.invoke", { op: "setLocked", args: { id, value } }); }
+  setHidden(id: string, value: boolean) { this.send("objects.invoke", { op: "setHidden", args: { id, value } }); }
+  command(command: string) { this.send("ui.command", { command }); }
+  inspector(objectId: string, rowId: string, op: string, extra: Record<string, unknown> = {}) {
+    const n = ++this.seq;
+    this.send("inspector.invoke", { opId: `op${n}`, seq: n, objectIds: [objectId], rowId, op, ...extra });
+    return `op${n}`;
+  }
+  async ack(opId: string): Promise<Record<string, any>> {
+    await this.until(() => this.posts.some((post) => post.type === "inspector.ack" && post.payload.opId === opId), `the answer to ${opId}`);
+    return this.posts.find((post) => post.type === "inspector.ack" && post.payload.opId === opId)!.payload;
+  }
+
+  // ---- rendering (setup.ts) ----
+  /** From here on React does nothing by itself: renders and effect flushes wait until the test runs them, or releases. */
+  hold() { scheduler.hold(); }
+  /** One render with its commit. False when React has none waiting. */
+  render() { return scheduler.run("render"); }
+  /** The effects of the last commit. False when none are waiting. */
+  effects() { return scheduler.run("effects"); }
+  waiting() { return scheduler.waiting(); }
+  release() { scheduler.release(); }
+  /** Runs held renders and effect flushes, oldest first, until React has nothing waiting. Stays held. */
+  async drain() {
+    for (let i = 0; i < 200; i += 1) {
+      const [next] = await this.waiting();
+      if (!next) return;
+      await (next === "render" ? this.render() : this.effects());
+    }
+    throw new Error("harness: React never ran out of work");
+  }
+  async settle(quiet = 150) {
+    scheduler.release();
+    await pause(quiet);
+  }
+
+  /** The DOM of the page's own (web) Inspector, for typing as a person does. */
+  field(label: string): HTMLInputElement {
+    const rows = [...this.container.querySelectorAll<HTMLElement>("label.range-property")];
+    const input = rows.find((row) => row.querySelector(".range-property-name")?.textContent === label)?.querySelector<HTMLInputElement>("input:not([type=range])");
+    if (!input) throw new Error(`harness: no Inspector field "${label}" (fields: ${rows.map((row) => row.querySelector(".range-property-name")?.textContent).join(", ")})`);
+    return input;
+  }
+  /** Types into a field and leaves it focused: nothing is committed yet. */
+  type(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
+    input.focus();
+    const prototype = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  // ---- observing the document ----
+  /** What a save taken now would write. Recovery reason: nothing is marked saved. */
+  async save(reason = "recovery"): Promise<Saved> {
+    const saveId = `save-${++this.seq}`;
+    this.send("document.save", { saveId, uploadToken: saveId, fileName: null, reason });
+    await this.until(() => this.posts.some((post) => (post.type === "document.save.commit" || post.type === "document.save.failed") && post.payload.saveId === saveId), "the save");
+    const answer = this.posts.find((post) => (post.type === "document.save.commit" || post.type === "document.save.failed") && post.payload.saveId === saveId)!;
+    if (answer.type === "document.save.failed") throw new Error(`harness: save failed: ${answer.payload.message}`);
+    const chunks = this.uploads.get(saveId)!;
+    const bytes = new Uint8Array(chunks.reduce((n, chunk) => n + chunk.byteLength, 0));
+    chunks.reduce((offset, chunk) => (bytes.set(chunk, offset), offset + chunk.byteLength), 0);
+    const document = JSON.parse(strFromU8(unzipSync(bytes)["project.json"]));
+    const state = document.states.find((entry: any) => entry.id === document.sceneStateId) ?? document.states.at(-1);
+    const byId = new Map(state.nodes.map((node: any) => [node.nodeId, node]));
+    const roots = state.rootNodeIds.map((id: string) => (byId.get(id) as any).definition);
+    return { scene: sceneOf(roots), ids: roots.map((shape: any) => String(shape.id)), revision: answer.payload.revision, signature: answer.payload.signature, document };
+  }
+  async scene(): Promise<Scene> { return (await this.save()).scene; }
+
+  async undo() { this.command("edit.undo"); await this.settle(); }
+  async redo() { this.command("edit.redo"); await this.settle(); }
+  /** Every distinct scene the person can get back to by undoing from here, newest first. Leaves the document at the oldest. */
+  async undoChain(limit = 12): Promise<Scene[]> {
+    const chain = [await this.scene()];
+    for (let i = 0; i < limit; i += 1) {
+      await this.undo();
+      const scene = await this.scene();
+      if (JSON.stringify(scene) === JSON.stringify(chain.at(-1))) break;
+      chain.push(scene);
+    }
+    return chain;
+  }
+  /** The revisions the page has told the host about, in order. */
+  revisions(): number[] {
+    return this.posts.filter((post) => post.type === "document.changed").map((post) => post.payload.revision);
+  }
+}

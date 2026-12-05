@@ -1,0 +1,193 @@
+// @vitest-environment jsdom
+/*
+ * The architectural invariants (docs/BUILD-L1-1.md). Those that hold today are ordinary tests and must stay green through the
+ * migration; those that do not are in the ledger.
+ */
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { modelView, perform } from "./actions";
+import { App, box, type Scene } from "./harness";
+import { expectViolation } from "./ledger";
+import { Model, type Op } from "./model";
+
+const gate = vi.hoisted(() => ({ wait: null as Promise<void> | null, open: null as (() => void) | null }));
+// The real QR builder needs the geometry worker. The stand-in keeps the property that matters: like the real one, it builds the
+// new body from the shape it is HANDED, taking that shape's place, name and state.
+vi.mock("@/lib/editorQrCode", async (original) => {
+  const actual = await original<typeof import("@/lib/editorQrCode")>();
+  return { ...actual, regeneratedQrCodeShape: async (old: Record<string, unknown>, settings: unknown) => { await gate.wait; return { ...old, qrCode: settings }; } };
+});
+
+let app: App;
+/** What the Undo walk does today: Undo reads past the end of a history that a late effect put back, and throws. */
+const RECORDED_V14 = ["Cannot read properties of undefined (reading 'fingerprint')"];
+afterEach(() => { gate.open?.(); app?.close(); });
+
+const three = () => [box("A", { x: -40 }), box("B"), box("C", { x: 40 })];
+const names = (scene: Scene) => Object.values(scene).map((object) => object.name);
+
+async function settledRun(steps: Op[]) {
+  app = await App.open(three());
+  const model = new Model(["A", "B", "C"]);
+  for (const step of steps) {
+    await perform(app, step, () => app.settle(200));
+    await app.settle(200);
+    model.apply(step);
+  }
+  return model;
+}
+
+describe("I1/I3: acknowledged edits and history stay consistent (settled)", () => {
+  it("every edit is one step; Undo and Redo restore exactly what was there", async () => {
+    const model = await settledRun([
+      { op: "rename", id: "A", name: "A1" }, { op: "lock", id: "B", value: true }, { op: "hide", id: "C", value: true },
+      { op: "undo" }, { op: "undo" }, { op: "redo" }, { op: "rename", id: "C", name: "C1" }, { op: "delete", id: "A" },
+    ]);
+    expect(modelView(await app.scene())).toEqual(model.state);
+    expect((await app.undoChain()).map(modelView)).toEqual(model.undoChain());
+  });
+});
+
+describe("I-revisions: revisions are not the history position", () => {
+  it("every change, Undo and Redo included, is a new, higher revision", async () => {
+    await settledRun([{ op: "rename", id: "A", name: "A1" }, { op: "rename", id: "B", name: "B1" }, { op: "undo" }, { op: "undo" }, { op: "redo" }]);
+    const revisions = app.revisions();
+    expect(revisions).toEqual([...revisions].sort((a, b) => a - b));
+    expect(new Set(revisions).size).toBe(revisions.length);
+    expect(revisions.at(-1)).toBe(5);
+    expect((await app.save()).revision).toBe(5);
+  });
+});
+
+describe("I4/I6: rendering and incidental activity do not write the document", () => {
+  it("selecting, showing the Inspector, changing tabs, saving and renaming the file change nothing", async () => {
+    app = await App.open(three());
+    app.rename("A", "A1");
+    await app.settle(300);
+    const before = await app.save();
+    app.select("A"); await app.settle();
+    app.inspectorShown(); await app.settle(300);
+    app.send("inspector.act", { opId: "t1", seq: 1, action: "tab.select", args: { tab: "project" } }); await app.settle();
+    app.select("B", "C"); await app.settle();
+    app.select(); await app.settle();
+    app.send("document.renamed", { fileName: "Other" }); await app.settle();
+    app.send("document.saved", { saveId: "s0", revision: before.revision, signature: before.signature, fileName: "Other" }); await app.settle(300);
+    const after = await app.save();
+    expect(after.scene).toEqual(before.scene);
+    expect(after.revision).toBe(before.revision);
+    expect((await app.undoChain()).map(names)).toEqual([["A1", "B", "C"], ["A", "B", "C"]]);
+  });
+});
+
+describe("I5: Save, recovery and export see one coherent revision", () => {
+  for (const [reason, id] of [["save", "L1-V09"], ["recovery", "L1-V10"], ["export-layerling", "L1-V11"]] as const) {
+    it(`a ${reason} package taken while a render is outstanding holds every accepted edit (${id})`, async () => {
+      app = await App.open(three());
+      app.rename("C", "C1");
+      await app.settle(400);
+      app.hold();
+      app.rename("A", "A2");
+      await app.render();
+      app.rename("B", "B2");
+      await app.effects();
+      const saved = await app.save(reason);
+      expectViolation(id, names(saved.scene), ["A2", "B2", "C1"], ["A2", "B", "C1"]);
+    });
+  }
+  it("control: after React has finished, the same edits are all there", async () => {
+    await settledRun([{ op: "rename", id: "A", name: "A2" }, { op: "rename", id: "B", name: "B2" }]);
+    for (const reason of ["save", "recovery", "export-layerling"]) expect(names((await app.save(reason)).scene)).toEqual(["A2", "B2", "C"]);
+  });
+});
+
+describe("I7: an asynchronous operation does not overwrite an edit made while it ran", () => {
+  async function run(editWhilePending: boolean) {
+    gate.wait = new Promise<void>((resolve) => { gate.open = resolve; });
+    app = await App.open([box("Q", { qrCode: { text: "one", errorCorrection: "M", style: "code", codeHeight: 2 } } as never), box("B", { x: 90 })]);
+    app.select("Q");
+    app.inspectorShown();
+    await app.settle(600);
+    const card = document.querySelector(".qr-code-card")!;
+    app.type(card.querySelector("textarea")!, "two");
+    await app.settle();
+    [...card.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Make again")!.click();
+    await app.settle();
+    if (editWhilePending) {
+      app.rename("Q", "Renamed");
+      await app.settle(300);
+    }
+    gate.open!();
+    await app.settle(600);
+    const saved = await app.save();
+    const state = saved.document.states.find((entry: any) => entry.id === saved.document.sceneStateId) ?? saved.document.states.at(-1);
+    const q = state.nodes.map((node: any) => node.definition).find((definition: any) => definition.id === "Q");
+    return { name: q.name, text: q.qrCode.text };
+  }
+  it("Make again keeps a rename made while the code was being built (L1-V12)", async () => {
+    // Either keeping the rename or refusing the rebuild would be correct; the contract chosen for L1 is refusal with a message,
+    // and this expectation is revisited with that decision. Silently dropping the rename is correct under neither.
+    expectViolation("L1-V12", await run(true), { name: "Renamed", text: "two" }, { name: "Q", text: "two" });
+  });
+  it("control: with nothing edited meanwhile", async () => {
+    expect(await run(false)).toEqual({ name: "Q", text: "two" });
+  });
+});
+
+describe("I8: gestures and live-edit sessions own their history step", () => {
+  it("a whole drag is one Undo step", async () => {
+    app = await App.open(three());
+    app.select("A");
+    app.send("inspector.watch", { watching: true, handles: ["object"] });
+    await app.settle(500);
+    const drag = (phase: string, extra: Record<string, unknown> = {}) => app.inspector("A", "width", "gesture", { gesture: { id: "g1", phase }, ...extra });
+    await app.ack(drag("begin"));
+    for (const value of [23, 26, 30]) { await app.ack(drag("change", { value })); await app.settle(); }
+    await app.ack(drag("end"));
+    await app.settle(300);
+    expect((await app.undoChain()).map((scene) => scene.A.width)).toEqual([30, 20]);
+  });
+
+  it("an unrelated edit during a held arrow key is a step of its own (L1-V13)", async () => {
+    app = await App.open(three());
+    app.select("A");
+    await app.settle(300);
+    const key = (type: string, repeat = false) => window.dispatchEvent(new KeyboardEvent(type, { key: "ArrowRight", code: "ArrowRight", bubbles: true, repeat }));
+    key("keydown"); await app.settle(100);
+    key("keydown", true); await app.settle(100);
+    key("keydown", true); await app.settle(100);
+    app.rename("B", "B2"); await app.settle(100);
+    key("keydown", true); await app.settle(100);
+    key("keyup"); await app.settle(400);
+    const chain = (await app.undoChain()).map((scene) => `${scene.A.x} ${scene.B.name}`);
+    // Correct: the keys before the edit, the edit, the keys after it are separable, and undoing the newest does not take the
+    // rename back together with movement made before it.
+    expectViolation("L1-V13", chain, ["-36 B2", "-37 B2", "-37 B", "-40 B"], ["-36 B2", "-39 B", "-40 B"]);
+  });
+});
+
+describe("I2: history and its position stay consistent with each other", () => {
+  async function run(interleaved: boolean) {
+    app = await App.open(three());
+    app.select("B");
+    await app.settle(300);
+    if (interleaved) app.hold();
+    app.command("edit.delete");
+    if (interleaved) await app.render();
+    else await app.settle(300);
+    app.setLocked("C", true);
+    await app.settle(500);
+    const steps: string[] = [];
+    try {
+      for (const scene of await app.undoChain()) steps.push(Object.entries(scene).map(([id, object]) => `${id}${object.locked ? " locked" : ""}`).join(", "));
+    } catch (error) {
+      steps.push((error as Error).message);
+    }
+    return steps;
+  }
+  const correct = ["A, C locked", "A, C", "A, B, C"];
+  it("Undo still works after an edit that landed between a render and its effects (L1-V14)", async () => {
+    expectViolation("L1-V14", await run(true), correct, RECORDED_V14);
+  });
+  it("control: with React finishing between them", async () => {
+    expect(await run(false)).toEqual(correct);
+  });
+});
