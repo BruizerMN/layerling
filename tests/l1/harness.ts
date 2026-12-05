@@ -15,7 +15,7 @@ import { NativeDocumentShell } from "@/components/NativeDocumentShell";
 import type { WorkplaneShape } from "@/types/layerling";
 
 const scheduler = (globalThis as unknown as { l1Scheduler: typeof import("./setup").scheduler }).l1Scheduler;
-const DOCUMENT_ID = "l1-document-0001";
+export const DOCUMENT_ID = "l1-document-0001";
 const SESSION = "l1-session-0001";
 const TOKEN = "L1documentTokenAbCdEfGhIjKlMnOpQrStUvWxYz01";
 
@@ -35,7 +35,12 @@ export function sceneOf(shapes: ReadonlyArray<Record<string, unknown>>): Scene {
   return out;
 }
 
+/** What else the opened file holds. */
+export type Extras = Partial<Pick<Parameters<typeof exportLylProject>[0], "notes" | "visualGroups">>;
+
 export interface Saved {
+  /** The package itself. */
+  bytes: Uint8Array;
   /** The root objects of the saved current state. */
   scene: Scene;
   ids: string[];
@@ -66,19 +71,23 @@ export class App {
   private stopBridge: () => void = () => {};
   private window_: any;
 
-  static async open(shapes: WorkplaneShape[]): Promise<App> {
+  static async open(shapes: WorkplaneShape[], extras: Extras = {}): Promise<App> {
+    return App.openBytes(await exportLylProject({
+      identity: "hundchen", writerVersion: "Hundchen Layers 0.3.0", projectId: "l1-project", projectName: "L1", createdAt: 1_700_000_000_000, modifiedAt: 1_700_000_000_000,
+      shapes, history: [editorHistoryEntry(shapes, [], extras.notes ?? [])], historyIndex: 0, assets: [], workspace: DEFAULT_WORKPLANE_WORKSPACE, snapGrid: DEFAULT_SNAP_GRID, placementElevation: 0, ...extras,
+    }));
+  }
+
+  /** Opens a package as a file document (a save's own bytes, to reopen what was written). */
+  static async openBytes(bytes: Uint8Array): Promise<App> {
     const app = new App();
-    await app.start(shapes);
+    await app.start(bytes);
     return app;
   }
 
-  private async start(shapes: WorkplaneShape[]) {
+  private async start(bytes: Uint8Array) {
     prepareDom();
     window.localStorage.clear();
-    const bytes = await exportLylProject({
-      identity: "hundchen", writerVersion: "Hundchen Layers 0.3.0", projectId: "l1-project", projectName: "L1", createdAt: 1_700_000_000_000, modifiedAt: 1_700_000_000_000,
-      shapes, history: [editorHistoryEntry(shapes, [])], historyIndex: 0, assets: [], workspace: DEFAULT_WORKPLANE_WORKSPACE, snapGrid: DEFAULT_SNAP_GRID, placementElevation: 0,
-    });
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -194,6 +203,27 @@ export class App {
   }
 
   // ---- observing the document ----
+  private watchingObjects = false;
+  /** The Objects Sidebar's own tree as the page describes it NOW (it works while a group is open, when saving is refused). */
+  async outline(): Promise<string> {
+    if (this.watchingObjects) this.send("objects.watch", { watching: false });
+    const before = this.posts.length;
+    this.watchingObjects = true;
+    this.send("objects.watch", { watching: true });
+    await this.until(() => this.posts.slice(before).some((post) => post.type === "objects.tree"), "the object tree");
+    const tree = this.posts.slice(before).find((post) => post.type === "objects.tree")!.payload;
+    const walk = (row: any): string => `${row.name}${row.editing ? "*" : ""}${row.items?.length ? `(${row.items.map(walk).join(",")})` : ""}`;
+    return tree.rows.map(walk).join(" ");
+  }
+  /** The ids by name, from the same tree. */
+  async ids(): Promise<Record<string, string>> {
+    await this.outline();
+    const out: Record<string, string> = {};
+    // The first row of a name, outermost first (a part of a group may share its group's name).
+    const walk = (row: any) => { out[row.name] ??= row.id; row.items?.forEach(walk); };
+    [...this.posts].reverse().find((post) => post.type === "objects.tree")!.payload.rows.forEach(walk);
+    return out;
+  }
   /** What a save taken now would write. Recovery reason: nothing is marked saved. */
   async save(reason = "recovery"): Promise<Saved> {
     const saveId = `save-${++this.seq}`;
@@ -208,7 +238,7 @@ export class App {
     const state = document.states.find((entry: any) => entry.id === document.sceneStateId) ?? document.states.at(-1);
     const byId = new Map(state.nodes.map((node: any) => [node.nodeId, node]));
     const roots = state.rootNodeIds.map((id: string) => (byId.get(id) as any).definition);
-    return { scene: sceneOf(roots), ids: roots.map((shape: any) => String(shape.id)), revision: answer.payload.revision, signature: answer.payload.signature, document };
+    return { bytes, scene: sceneOf(roots), ids: roots.map((shape: any) => String(shape.id)), revision: answer.payload.revision, signature: answer.payload.signature, document };
   }
   async scene(): Promise<Scene> { return (await this.save()).scene; }
 

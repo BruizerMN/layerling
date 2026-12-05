@@ -98,6 +98,13 @@
       "invariant": "I2",
       "mechanism": "M1",
       "stage": "L1-2"
+    },
+    {
+      "id": "L1-V15",
+      "title": "A sketch shape added before a render replaces the one added just before it",
+      "invariant": "I1",
+      "mechanism": "M2 (sketch state)",
+      "stage": "L1-3"
     }
   ],
   "randomInterleaved": {

@@ -13,6 +13,7 @@ host bridge and protocol, in jsdom, over a stand-in host (`harness.ts`). No prod
 | `model.ts`, `actions.ts` | The reference model (no production code) and the same operations performed through the host |
 | `reproductions.l1.ts` | D1 to D4, each with a control |
 | `invariants.l1.ts` | History, revisions, rendering, coherent packages, async, gestures and live runs |
+| `coverage.l1.ts` | Group Editing, Visual Groups, notes, sketch history, Save and reopen, information kept outside the scene |
 | `random.l1.ts` | 24 seeded sequences, settled (must match the model) and interleaved |
 | `ratchet.l1.ts`, `census.ts` | Static inventory of mirror effects and writes built from rendered state |
 | `violations.json` | **The ledger** |
