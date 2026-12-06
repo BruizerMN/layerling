@@ -2133,6 +2133,12 @@ export const MESSAGES_NL: Record<MessageKey, string> = {
   "status.separatedOutlines": "Gescheiden in {count} lichamen, één per omtrek - elk houdt zijn eigen schets",
   "status.copiedOne": "1 vorm gekopieerd",
   "status.copiedMany": "{count} vormen gekopieerd",
+  // English until translated
+  "status.clipboardNotWritten": "{done}, but the system clipboard could not be written ({reason}). Pasting inside Hundchen still works.",
+  "status.clipboardReasonRefused": "the system refused it",
+  "status.clipboardReasonRefusedFallbackFailed": "the system refused it and the fallback copy did not work either",
+  "status.clipboardReasonNoApi": "this page has no clipboard access",
+  "status.clipboardReasonNoApiFallbackFailed": "this page has no clipboard access and the fallback copy did not work",
   "status.alignAnchor": "Uitlijnanker: {name} (vergrendeld)",
   "status.measured": "{value} mm gemeten",
   "status.preparingEdges": "{kind}-randen worden voorbereid in de CAD-worker",

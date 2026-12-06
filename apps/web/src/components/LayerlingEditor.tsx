@@ -650,9 +650,10 @@ function systemClipboardShapes(value: string): ClipboardPayload<WorkplaneShape> 
   return parseClipboardShapes(text.slice(SYSTEM_CLIPBOARD_PREFIX.length));
 }
 
-function copyTextWithSelectionFallback(value: string) {
+/** Whether the selection-field fallback put the text on the system clipboard (`execCommand("copy")` says so); false when it could not run. */
+function copyTextWithSelectionFallback(value: string): boolean {
   if (typeof document === "undefined" || typeof document.execCommand !== "function") {
-    return;
+    return false;
   }
   const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const textarea = document.createElement("textarea");
@@ -665,18 +666,23 @@ function copyTextWithSelectionFallback(value: string) {
   textarea.style.opacity = "0";
   document.body.appendChild(textarea);
   textarea.select();
+  let copied = false;
   try {
-    document.execCommand("copy");
+    copied = document.execCommand("copy") === true;
   } catch {
     // The modern Clipboard API below may still succeed.
   }
   textarea.remove();
   previousFocus?.focus({ preventScroll: true });
+  return copied;
 }
 
-function writeSharedClipboard(shapes: WorkplaneShape[], copiedAt: number) {
+/** What became of the write to the system clipboard: whether it landed, and what each way of writing it said (the notice names them). */
+export type SystemClipboardWrite = { written: boolean; clipboardApi: "written" | "refused" | "unavailable"; selectionFallback: "written" | "failed" | "not tried" };
+
+function writeSharedClipboard(shapes: WorkplaneShape[], copiedAt: number): Promise<SystemClipboardWrite> {
   if (typeof window === "undefined") {
-    return;
+    return Promise.resolve({ written: false, clipboardApi: "unavailable", selectionFallback: "not tried" });
   }
   pageClipboard = { copiedAt, shapes };
   const serialized = encodeClipboardPayload(serializeShapesForSync(shapes), copiedAt);
@@ -697,12 +703,22 @@ function writeSharedClipboard(shapes: WorkplaneShape[], copiedAt: number) {
   }
   const systemPayload = `${SYSTEM_CLIPBOARD_PREFIX}${serialized}`;
   const hasClipboardApi = Boolean(navigator.clipboard?.writeText);
-  if (copyViaSelectionField(systemPayload.length, hasClipboardApi)) copyTextWithSelectionFallback(systemPayload);
-  if (hasClipboardApi) {
-    void navigator.clipboard.writeText(systemPayload).catch(() => {
-      // Same-origin tabs still have the local-storage fallback.
-    });
-  }
+  const selectionFallback: SystemClipboardWrite["selectionFallback"] = copyViaSelectionField(systemPayload.length, hasClipboardApi)
+    ? (copyTextWithSelectionFallback(systemPayload) ? "written" : "failed")
+    : "not tried";
+  if (!hasClipboardApi) return Promise.resolve({ written: selectionFallback === "written", clipboardApi: "unavailable", selectionFallback });
+  // A refusal is not an error of the copy: same-origin tabs still have the local-storage copy and this tab its own. It is REPORTED (the caller's notice).
+  return navigator.clipboard.writeText(systemPayload).then(
+    (): SystemClipboardWrite => ({ written: true, clipboardApi: "written", selectionFallback }),
+    (): SystemClipboardWrite => ({ written: selectionFallback === "written", clipboardApi: "refused", selectionFallback }),
+  );
+}
+
+/** The sentence that says why the system clipboard did not get a copy (empty when it did). */
+function systemClipboardFailureReason(result: SystemClipboardWrite): string {
+  if (result.written) return "";
+  if (result.clipboardApi === "unavailable") return result.selectionFallback === "failed" ? t("status.clipboardReasonNoApiFallbackFailed") : t("status.clipboardReasonNoApi");
+  return result.selectionFallback === "failed" ? t("status.clipboardReasonRefusedFallbackFailed") : t("status.clipboardReasonRefused");
 }
 
 /** A key ring hole (#215) is placed from the plate's real outline: the 2D kernel loads first. */
@@ -7956,13 +7972,18 @@ export function LayerlingEditor({
   }, [editShapes]);
 
   /** Puts objects on the clipboards. What was copied last is current for the very next Paste, drawn or not. */
-  const putOnClipboard = useCallback((shapes: WorkplaneShape[]) => {
+  const putOnClipboard = useCallback((shapes: WorkplaneShape[], done: string) => {
     // Never the same moment twice: the newest copy is told by it.
     const copiedAt = Math.max(Date.now(), clipboardHeldRef.current.copiedAt + 1);
     clipboardHeldRef.current = { copiedAt, shapes };
     setClipboard(shapes);
-    writeSharedClipboard(shapes, copiedAt);
-  }, []);
+    // The copy of this page is held at once; the system clipboard may refuse. Say so, once, if this is still the newest copy: the notice that "it is done" was true of the page only.
+    void writeSharedClipboard(shapes, copiedAt).then((result) => {
+      if (result.written || clipboardHeldRef.current.copiedAt !== copiedAt) return;
+      // shown in the native app too: nothing else says that the system clipboard did not get the copy
+      setNotice(t("status.clipboardNotWritten", { done, reason: systemClipboardFailureReason(result) }), true, null, true);
+    });
+  }, [setNotice]);
 
   // Copy changes nothing in the document: it reads the objects and the selection as they are.
   const copySelected = useCallback(() => {
@@ -7971,11 +7992,10 @@ export function LayerlingEditor({
       setNotice(t("status.selectShapeFirst"));
       return;
     }
-    putOnClipboard(taken);
-    setNotice(taken.length === 1
-      ? t("status.copiedOne")
-      : t("status.copiedMany", { count: taken.length }));
-  }, [putOnClipboard]);
+    const done = taken.length === 1 ? t("status.copiedOne") : t("status.copiedMany", { count: taken.length });
+    putOnClipboard(taken, done);
+    setNotice(done);
+  }, [putOnClipboard, setNotice]);
 
   /**
    * `systemText` is the system clipboard as the browser's paste event handed it over with Ctrl+V. Without it (the
@@ -10878,7 +10898,7 @@ export function LayerlingEditor({
         message: taken.length === 1 ? t("status.cutOne") : t("status.cutMany", { count: taken.length }),
       };
     });
-    if (outcome === "applied") putOnClipboard(taken);
+    if (outcome === "applied") putOnClipboard(taken, taken.length === 1 ? t("status.cutOne") : t("status.cutMany", { count: taken.length }));
   }, [editShapes, putOnClipboard]);
 
   const beginKeyRun = useCallback(() => beginKeyRunRef.current(), []);
