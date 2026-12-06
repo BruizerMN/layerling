@@ -333,6 +333,7 @@ describe("G. editing sessions and the first press", () => {
     await app.settle(600);
     const observed = await app.save().then(() => "saved", (error: Error) => error.message);
     expectViolation("L1-V59", observed, "saved", "harness: save failed: Cannot read properties of undefined (reading 'fingerprint')");
+    if (!listed("L1-V59")) expect(await walk((a) => a.width)).toEqual([25, 20]); // the drag is one step
   });
 });
 

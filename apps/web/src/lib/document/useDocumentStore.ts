@@ -45,9 +45,13 @@ export function useDocumentView<K extends DocumentKey>(store: DocumentStore, key
 
 /** The current history entry remembers what is selected, so Undo and Redo bring the selection back with the state. */
 export function recordSelectionInHistory(store: DocumentStore): void {
-  const { history, historyIndex, selectedIds } = store.state;
-  const index = Math.min(historyIndex, Math.max(0, history.length - 1));
-  const entry = history[index];
-  if (!entry || entry.selectedIds.join("\0") === selectedIds.join("\0")) return;
-  store.set("history", history.map((candidate, at) => (at === index ? { ...entry, selectedIds: [...selectedIds] } : candidate)));
+  // An updater, not a value: this write may complete an editing session first (a selection change ends a drag), and the session's own step must
+  // not be overwritten by a history computed before it (L1-V59: the index then pointed past the history and a save failed).
+  store.set("history", (history) => {
+    const { historyIndex, selectedIds } = store.state;
+    const index = Math.min(historyIndex, Math.max(0, history.length - 1));
+    const entry = history[index];
+    if (!entry || entry.selectedIds.join("\0") === selectedIds.join("\0")) return history;
+    return history.map((candidate, at) => (at === index ? { ...entry, selectedIds: [...selectedIds] } : candidate));
+  });
 }

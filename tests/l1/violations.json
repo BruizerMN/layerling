@@ -14,13 +14,6 @@
       "invariant": "I7",
       "mechanism": "M3",
       "stage": "L1-5"
-    },
-    {
-      "id": "L1-V59",
-      "title": "A package taken after a selection change ended an Inspector drag fails (the history index points past the history); on the accepted 0157, not placement",
-      "invariant": "I1",
-      "mechanism": "M3",
-      "stage": "L1-3"
     }
   ],
   "randomInterleaved": {},
