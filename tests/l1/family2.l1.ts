@@ -341,6 +341,14 @@ async function undosToStart(max = 8) {
   return -1;
 }
 describe("J. a command that changes nothing adds no Undo step", () => {
+  it("a Solid on a solid keeps what Redo holds (L1-V51)", async () => {
+    await opened();
+    await settled(() => key("t"));
+    await app.undo();
+    await settled(() => key("s"));
+    await app.redo();
+    expectViolation("L1-V51", await scene(), "A[T] B C", "A B C");
+  });
   it("Solid on a solid that is transparent (L1-V49)", async () => {
     await opened();
     await settled(() => key("t"));

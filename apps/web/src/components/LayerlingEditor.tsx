@@ -4,7 +4,7 @@ import { watchAutoTitles } from "@/lib/autoButtonTitles";
 import { deleteSketchDraft, loadSketchDraft, saveSketchDraft, sketchHasWork, type SketchDraft } from "@/lib/sketchDraftStore";
 import { normalizeNarrowStart, normalizeSlopeCurve, normalizeSlopeFrom, normalizeSlopeSide, shapeSupportsNarrow, shapeSupportsSlope } from "@/lib/slopeAlong";
 import { AlertTriangle, X } from "lucide-react";
-import { bodyLocked, firstHeldGroupOnPath, groupHeld, holdsShapeLock, patchFitsShapeLock, shapeLockBroken } from "@/lib/shapeLock";
+import { bodyLocked, firstHeldGroupOnPath, groupHeld, holdsShapeLock, shapeLockBroken } from "@/lib/shapeLock";
 import { ObjectListPanel } from "@/components/workplane/ObjectListPanel";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -10838,8 +10838,9 @@ export function LayerlingEditor({
       const patch = cleanShapePatch({ name });
       const renamed = shapeWithInspectorPatch(target, patch, false);
       if (workplaneShapesEqual(target, renamed)) return null;
-      // Lock Object takes a new name; Lock Properties does not (as `applyShapeUpdate` has it).
-      if (target.shapeLocked && !patchFitsShapeLock(patch)) return { refused: t("status.shapeLockRefused") };
+      // Lock Object takes a new name; Lock Properties does not: the one rule of what a patch may do to a locked object (commandRules.ts).
+      const refusal = patchRefusal(target, patch);
+      if (refusal) return { refused: t(PROPERTY_REFUSAL_KEYS[refusal] as never) };
       return { shapes: current.map((shape) => (shape === target ? renamed : shape)) };
     });
   }, [editShapes]);
