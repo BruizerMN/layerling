@@ -46,6 +46,14 @@ function mount(shapes: WorkplaneShape[], selected: string[] = []) {
       overhangs: [],
       roundPlate: false,
       commitShapes: (next, _selection, message) => commits.push({ shapes: next, message }),
+      // The editor's command boundary, reduced to what this test needs: the plan composed from the current scene and selection is the commit.
+      editShapes: (_label, compose) => {
+        const plan = compose(shapesRef.current, selectedIdsRef.current);
+        if (!plan || "refused" in plan) return "unchanged";
+        plan.effects?.();
+        commits.push({ shapes: [...plan.shapes], message: plan.message });
+        return "applied";
+      },
       updateWorkspace: () => {},
       setNotice: () => {},
     });
