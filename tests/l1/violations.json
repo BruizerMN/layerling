@@ -14,6 +14,48 @@
       "invariant": "I7",
       "mechanism": "M3",
       "stage": "L1-5"
+    },
+    {
+      "id": "L1-V42",
+      "title": "A selection property command (Solid/Hole, colour, transparency, updateShapesTogether) builds from the last drawn scene and loses an edit made just before it",
+      "invariant": "I1",
+      "mechanism": "M2",
+      "stage": "L1-4"
+    },
+    {
+      "id": "L1-V43",
+      "title": "After a Delete or a Duplicate not yet drawn, a selection property command brings a deleted object back or loses the copy",
+      "invariant": "I1",
+      "mechanism": "M2",
+      "stage": "L1-4"
+    },
+    {
+      "id": "L1-V44",
+      "title": "After a lock or hide not yet drawn, a selection property command undoes it (a locked object is changed and unlocked)",
+      "invariant": "I1",
+      "mechanism": "M2",
+      "stage": "L1-4"
+    },
+    {
+      "id": "L1-V45",
+      "title": "A selection property command acts on the selection as last drawn, not the one made just before it",
+      "invariant": "I1",
+      "mechanism": "M2",
+      "stage": "L1-4"
+    },
+    {
+      "id": "L1-V46",
+      "title": "A property command that changes nothing ends an Inspector drag or a held-key run",
+      "invariant": "I1",
+      "mechanism": "M2",
+      "stage": "L1-4"
+    },
+    {
+      "id": "L1-V47",
+      "title": "A package taken right after a property command lacks the edit made just before it",
+      "invariant": "I1",
+      "mechanism": "M2",
+      "stage": "L1-4"
     }
   ],
   "randomInterleaved": {},
