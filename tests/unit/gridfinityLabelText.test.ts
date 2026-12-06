@@ -736,8 +736,10 @@ describe("the editor's calls for letters on Gridfinity label shelves", () => {
 
   it("puts a font from the font window on a selected bin's letters, and on nothing while a selected object is locked or has its shape locked", () => {
     const apply = editor.slice(editor.indexOf("const applyCustomFontToSelection = useCallback("), editor.indexOf("const startSimplifyTool = useCallback("));
-    expect(apply).toContain("(fontId: string) => { if (refuseBodyLockedSelection()) return;");
-    expect(apply).toContain("}, [commitShapes, refuseBodyLockedSelection]);");
+    // L1-4 family 2: the same refusal (a locked selection, or one with Lock Properties, takes none), now decided on the document as it is, through the command boundary.
+    expect(apply).toContain('(fontId: string) => { editShapes("font", (current, selected) => {');
+    expect(apply).toContain("const refusal = selectionHoldRefusal(current, selected);");
+    expect(apply).toContain("}, [editShapes]);");
     expect(apply).toContain("{ ...shape, gridfinityLabelFont: fontId }");
     expect(editor).toContain("canApply={selectedShapes.some(takesCustomFont)}");
     // Only a shelf that is built takes letters, as the Font row shows.
