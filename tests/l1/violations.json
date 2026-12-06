@@ -28,6 +28,69 @@
       "invariant": "I7",
       "mechanism": "M3",
       "stage": "L1-5"
+    },
+    {
+      "id": "L1-V33",
+      "title": "A removal shares or loses the step of an edit not yet drawn",
+      "invariant": "I1",
+      "mechanism": "M2",
+      "stage": "L1-4 family 3"
+    },
+    {
+      "id": "L1-V34",
+      "title": "A duplicate shares or loses the step of an edit not yet drawn",
+      "invariant": "I1",
+      "mechanism": "M2",
+      "stage": "L1-4 family 3"
+    },
+    {
+      "id": "L1-V35",
+      "title": "Duplicate copies an object as last drawn",
+      "invariant": "I1",
+      "mechanism": "M2",
+      "stage": "L1-4 family 3"
+    },
+    {
+      "id": "L1-V36",
+      "title": "Delete takes the selection as last drawn",
+      "invariant": "I1",
+      "mechanism": "M2",
+      "stage": "L1-4 family 3"
+    },
+    {
+      "id": "L1-V37",
+      "title": "Duplicate takes the selection as last drawn",
+      "invariant": "I1",
+      "mechanism": "M2",
+      "stage": "L1-4 family 3"
+    },
+    {
+      "id": "L1-V38",
+      "title": "Copy then Paste at once pastes the previous contents",
+      "invariant": "I1",
+      "mechanism": "M2",
+      "stage": "L1-4 family 3"
+    },
+    {
+      "id": "L1-V39",
+      "title": "A package right after a command lacks an earlier edit",
+      "invariant": "I1",
+      "mechanism": "M2",
+      "stage": "L1-4 family 3"
+    },
+    {
+      "id": "L1-V40",
+      "title": "Family 1 and 3 random sequences diverge",
+      "invariant": "I1",
+      "mechanism": "M2",
+      "stage": "L1-4 family 3"
+    },
+    {
+      "id": "L1-V41",
+      "title": "A Duplicate right after a Delete brings the object back",
+      "invariant": "I1",
+      "mechanism": "M2",
+      "stage": "L1-4 family 3"
     }
   ],
   "randomInterleaved": {},
