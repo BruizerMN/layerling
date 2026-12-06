@@ -3087,7 +3087,8 @@ function readMcpEditorIdentity() {
 /** What a locked shape still lets through updateShape: none of it changes the body. */
 /** What a command asks `editShapes` for: a scene composed from the current one, a refusal, or null for nothing to do. */
 type EditPlan =
-  | { shapes: readonly WorkplaneShape[]; selectedIds?: string[]; message?: string }
+  /** `effects`: associated changes (Visual Group membership) queued with `afterCommit`; they happen only if the commit does. */
+  | { shapes: readonly WorkplaneShape[]; selectedIds?: string[]; message?: string; effects?: () => void }
   /** `refused: ""`: the reason was already shown. */
   | { refused: string; sticky?: boolean }
   | null;
@@ -3378,7 +3379,8 @@ export function LayerlingEditor({
   /** The objects the Workspace may not select because they are isolated away (null: none). The Objects Sidebar is never restricted by it. */
   const viewIsolatedAwayRef = useRef<ReadonlySet<string> | null>(null);
   const [clipboard, setClipboard] = useState<WorkplaneShape[]>([]);
-  const clipboardCopiedAtRef = useRef(0);
+  /** What was copied last (in this editor), current for the next reader at once; `clipboard` is what was rendered of it. */
+  const clipboardHeldRef = useRef<ClipboardPayload<WorkplaneShape>>({ copiedAt: 0, shapes: [] });
   // Ctrl+V waits for the browser's paste event (#1548): the press it belongs to, and the one still waiting for it.
   const pasteKeyPressRef = useRef(0);
   const pasteKeyPendingRef = useRef(0);
@@ -4314,8 +4316,8 @@ export function LayerlingEditor({
     setSystemClipboardSupported(Boolean(navigator.clipboard));
     const adoptShared = () => {
       const shared = newestClipboard([pageClipboard, readSharedClipboard()]);
-      if (shared && shared.copiedAt >= clipboardCopiedAtRef.current) {
-        clipboardCopiedAtRef.current = shared.copiedAt;
+      if (shared && shared.copiedAt >= clipboardHeldRef.current.copiedAt) {
+        clipboardHeldRef.current = shared;
         setClipboard(shared.shapes);
       }
     };
@@ -5960,7 +5962,12 @@ export function LayerlingEditor({
       if (review.outcome === "unchanged") return "unchanged";
       if (review.outcome === "refused") {
         if (review.reason === "context") return refuse(t("status.contextProtected"), true);
+        if (review.reason === "removeHeld") return refuse(t("status.shapeLockRefused"));
         return refuse(review.reason === "shapeLock" ? t("status.shapeLockHeld", { name: displayShapeName(review.shape) }) : t("status.objectLocked"));
+      }
+      if (plan.effects) {
+        membershipTickRef.current.committed = null; // they wait for THIS commit, whatever was committed before it
+        plan.effects();
       }
       return commitShapes(plan.shapes as WorkplaneShape[], plan.selectedIds ?? KEEP_SELECTION, plan.message) ? "applied" : "refused";
     });
@@ -7708,18 +7715,17 @@ export function LayerlingEditor({
   );
 
   const deleteSelected = useCallback(() => {
-    if (!hasSelection) {
-      setNotice(t("status.selectShapeFirst"));
-      return;
-    }
-    if (refuseBodyLockedSelection()) return;
-    const selected = new Set(selectedIds);
-    commitShapes(
-      shapes.filter((shape) => !selected.has(shape.id)),
-      [],
-      selected.size === 1 ? t("status.deletedOne") : t("status.deletedMany", { count: selected.size }),
-    );
-  }, [refuseLockedSelection, commitShapes, hasSelection, selectedIds, shapes, refuseBodyLockedSelection]);
+    editShapes("delete", (current, selected) => {
+      const gone = new Set(current.filter((shape) => selected.includes(shape.id)).map((shape) => shape.id));
+      if (gone.size === 0) return { refused: t("status.selectShapeFirst") };
+      // What a lock protects from removal is the boundary's to judge (commandRules.ts).
+      return {
+        shapes: current.filter((shape) => !gone.has(shape.id)),
+        selectedIds: [],
+        message: gone.size === 1 ? t("status.deletedOne") : t("status.deletedMany", { count: gone.size }),
+      };
+    });
+  }, [editShapes]);
 
   /*
    * darkwingbreydins Forenwunsch: wie in similar tools soll ein Duplizieren nach
@@ -7750,31 +7756,33 @@ export function LayerlingEditor({
   }, [selectedIds]);
 
   const duplicateSelected = useCallback(() => {
-    if (!hasSelection) {
-      setNotice(t("status.selectShapeFirst"));
-      return;
-    }
-    const chain = smartDuplicateRef.current;
-    const links = new Map((chain ?? []).map((link) => [link.id, link]));
-    const continuing = chain !== null && chain.length === selectedShapes.length && selectedShapes.every((shape) => links.has(shape.id));
-    const moved = selectedShapes.map((shape) => {
-      const link = continuing ? links.get(shape.id) : undefined;
-      return link ? shapeMoveDeltaBetween(link.baseline, shapeTransformSnapshot(shape)) : ZERO_MOVE_DELTA;
+    let made: { id: string; baseline: ShapeTransformSnapshot; delta: ShapeMoveDelta }[] = [];
+    const outcome = editShapes("duplicate", (current, selected) => {
+      const originals = current.filter((shape) => selected.includes(shape.id));
+      if (originals.length === 0) return { refused: t("status.selectShapeFirst") };
+      const chain = smartDuplicateRef.current;
+      const links = new Map((chain ?? []).map((link) => [link.id, link]));
+      const continuing = chain !== null && chain.length === originals.length && originals.every((shape) => links.has(shape.id));
+      const moved = originals.map((shape) => {
+        const link = continuing ? links.get(shape.id) : undefined;
+        return link ? shapeMoveDeltaBetween(link.baseline, shapeTransformSnapshot(shape)) : ZERO_MOVE_DELTA;
+      });
+      const repeatLast = continuing && moved.every(isZeroMoveDelta);
+      const takenNames = shapeNamesIn(current as WorkplaneShape[]);
+      const deltas = originals.map((shape, index) => (repeatLast ? links.get(shape.id)?.delta ?? ZERO_MOVE_DELTA : moved[index]));
+      const duplicates = originals.map((shape, index) =>
+        applyShapeMoveDelta(withCopyName(cloneWorkplaneShapeTreeWithFreshIds(shape, "copy"), takenNames, copyNamePatterns()), deltas[index]));
+      made = duplicates.map((duplicate, index) => ({ id: duplicate.id, baseline: shapeTransformSnapshot(duplicate), delta: deltas[index] }));
+      return {
+        shapes: [...current, ...duplicates],
+        selectedIds: duplicates.map((shape) => shape.id),
+        message: duplicates.length === 1 ? t("status.duplicatedOne") : t("status.duplicatedMany", { count: duplicates.length }),
+        // Visual Groups: a duplicate is in the group of its original.
+        effects: () => placeCopiesRef.current(duplicates.map((duplicate, index) => [originals[index].id, duplicate.id] as const)),
+      };
     });
-    const repeatLast = continuing && moved.every(isZeroMoveDelta);
-    const takenNames = shapeNamesIn(shapes);
-    const deltas = selectedShapes.map((shape, index) => (repeatLast ? links.get(shape.id)?.delta ?? ZERO_MOVE_DELTA : moved[index]));
-    const duplicates = selectedShapes.map((shape, index) =>
-      applyShapeMoveDelta(withCopyName(cloneWorkplaneShapeTreeWithFreshIds(shape, "copy"), takenNames, copyNamePatterns()), deltas[index]));
-    // Visual Groups: a duplicate is in the group of its original.
-    placeCopiesRef.current(duplicates.map((duplicate, index) => [selectedShapes[index].id, duplicate.id] as const));
-    commitShapes(
-      [...shapes, ...duplicates],
-      duplicates.map((shape) => shape.id),
-      duplicates.length === 1 ? t("status.duplicatedOne") : t("status.duplicatedMany", { count: duplicates.length }),
-    );
-    smartDuplicateRef.current = duplicates.map((duplicate, index) => ({ id: duplicate.id, baseline: shapeTransformSnapshot(duplicate), delta: deltas[index] }));
-  }, [commitShapes, hasSelection, selectedShapes, shapes]);
+    if (outcome === "applied") smartDuplicateRef.current = made;
+  }, [editShapes]);
 
   /** Scales the selection by a percentage (#179); the same code the MCP action uses. */
   const scaleSelectionByPercent = useCallback((ids: readonly string[], percent: number, mode: ScalePercentSettings["mode"]) => {
@@ -7899,49 +7907,65 @@ export function LayerlingEditor({
   }, [arrayFitAxis, arrayFitSpans, commitShapes, selectedIds, shapes]);
 
   const duplicateShapeAt = useCallback((id: string, position: { x: number; z: number }) => {
-    const shape = shapesRef.current.find((entry) => entry.id === id);
-    if (!shape) return;
-    const duplicate = { ...withCopyName(cloneWorkplaneShapeTreeWithFreshIds(shape, "copy"), shapeNamesIn(shapesRef.current), copyNamePatterns()), x: position.x, z: position.z };
-    placeCopiesRef.current([[id, duplicate.id]]);
-    commitShapes([...shapesRef.current, duplicate], [duplicate.id], t("status.duplicatedOne"));
-  }, [commitShapes]);
+    editShapes("duplicate at", (current) => {
+      const shape = current.find((entry) => entry.id === id);
+      if (!shape) return null;
+      const duplicate = { ...withCopyName(cloneWorkplaneShapeTreeWithFreshIds(shape, "copy"), shapeNamesIn(current as WorkplaneShape[]), copyNamePatterns()), x: position.x, z: position.z };
+      return {
+        shapes: [...current, duplicate],
+        selectedIds: [duplicate.id],
+        message: t("status.duplicatedOne"),
+        effects: () => placeCopiesRef.current([[id, duplicate.id]]),
+      };
+    });
+  }, [editShapes]);
 
   /** Alt-drag: copies of the dragged shapes at the place they were dropped, selected like the drag was. */
   const duplicateShapesMoved = useCallback((ids: string[], delta: { dx: number; dz: number; delevation: number }) => {
-    const takenNames = shapeNamesIn(shapesRef.current);
-    const duplicates = ids.flatMap((id) => {
-      const shape = shapesRef.current.find((entry) => entry.id === id);
-      return shape ? [applyShapeMoveDelta(withCopyName(cloneWorkplaneShapeTreeWithFreshIds(shape, "copy"), takenNames, copyNamePatterns()), { ...ZERO_MOVE_DELTA, ...delta })] : [];
+    editShapes("duplicate dragged", (current) => {
+      const originals = ids.flatMap((id) => current.find((entry) => entry.id === id) ?? []);
+      if (originals.length === 0) return null;
+      const takenNames = shapeNamesIn(current as WorkplaneShape[]);
+      const duplicates = originals.map((shape) => applyShapeMoveDelta(withCopyName(cloneWorkplaneShapeTreeWithFreshIds(shape, "copy"), takenNames, copyNamePatterns()), { ...ZERO_MOVE_DELTA, ...delta }));
+      smartDuplicateRef.current = null;
+      return {
+        shapes: [...current, ...duplicates],
+        selectedIds: duplicates.map((shape) => shape.id),
+        message: duplicates.length === 1 ? t("status.duplicatedOne") : t("status.duplicatedMany", { count: duplicates.length }),
+        effects: () => placeCopiesRef.current(duplicates.map((duplicate, index) => [originals[index].id, duplicate.id] as const)),
+      };
     });
-    if (duplicates.length === 0) return;
-    smartDuplicateRef.current = null;
-    const copiedIds = ids.filter((id) => shapesRef.current.some((entry) => entry.id === id));
-    placeCopiesRef.current(duplicates.map((duplicate, index) => [copiedIds[index], duplicate.id] as const));
-    commitShapes(
-      [...shapesRef.current, ...duplicates],
-      duplicates.map((shape) => shape.id),
-      duplicates.length === 1 ? t("status.duplicatedOne") : t("status.duplicatedMany", { count: duplicates.length }),
-    );
-  }, [commitShapes]);
+  }, [editShapes]);
 
+  /** Puts objects on the clipboards. What was copied last is current for the very next Paste, drawn or not. */
+  const putOnClipboard = useCallback((shapes: WorkplaneShape[]) => {
+    // Never the same moment twice: the newest copy is told by it.
+    const copiedAt = Math.max(Date.now(), clipboardHeldRef.current.copiedAt + 1);
+    clipboardHeldRef.current = { copiedAt, shapes };
+    setClipboard(shapes);
+    writeSharedClipboard(shapes, copiedAt);
+  }, []);
+
+  // Copy changes nothing in the document: it reads the objects and the selection as they are.
   const copySelected = useCallback(() => {
-    if (!hasSelection) {
+    const taken = shapesRef.current.filter((shape) => selectedIdsRef.current.includes(shape.id));
+    if (taken.length === 0) {
       setNotice(t("status.selectShapeFirst"));
       return;
     }
-    const copiedAt = Date.now();
-    clipboardCopiedAtRef.current = copiedAt;
-    setClipboard(selectedShapes);
-    writeSharedClipboard(selectedShapes, copiedAt);
-    setNotice(selectedShapes.length === 1
+    putOnClipboard(taken);
+    setNotice(taken.length === 1
       ? t("status.copiedOne")
-      : t("status.copiedMany", { count: selectedShapes.length }));
-  }, [hasSelection, selectedShapes]);
+      : t("status.copiedMany", { count: taken.length }));
+  }, [putOnClipboard]);
 
   /**
    * `systemText` is the system clipboard as the browser's paste event handed it over with Ctrl+V. Without it (the
    * Paste button, the context menu) the clipboard is asked for, which Firefox confirms each time with a small Paste
    * menu of its own (#1548).
+   *
+   * Reading the system clipboard takes a moment. The copies are added to the document as it is when they arrive, which
+   * only ever ADDS to it; a change of editing context meanwhile refuses the paste.
    */
   const pasteShape = useCallback(async (systemText?: string) => {
     const startedContext = contextActivation();
@@ -7949,7 +7973,7 @@ export function LayerlingEditor({
     // The newest copy wins, wherever it landed: this tab, another tab (local
     // storage) or another browser (system clipboard).
     const newest = newestClipboard([
-      { copiedAt: clipboardCopiedAtRef.current, shapes: clipboard },
+      clipboardHeldRef.current,
       pageClipboard,
       readSharedClipboard(),
       systemText === undefined ? await readSystemClipboard() : systemClipboardShapes(systemText),
@@ -7963,26 +7987,32 @@ export function LayerlingEditor({
       setNotice(t("status.pasteCancelled"));
       return;
     }
-    if (newest && newest.copiedAt !== clipboardCopiedAtRef.current) {
-      clipboardCopiedAtRef.current = newest.copiedAt;
+    if (newest && newest.copiedAt > clipboardHeldRef.current.copiedAt) {
+      clipboardHeldRef.current = { copiedAt: newest.copiedAt, shapes: sourceClipboard };
       setClipboard(sourceClipboard);
     }
-    const takenNames = shapeNamesIn(shapesRef.current);
-    const copies = sourceClipboard.map((shape) => withCopyName(cloneWorkplaneShapeTreeWithFreshIds(shape, "paste"), takenNames, copyNamePatterns(), true));
-    // With "Paste in the middle and drop" the parts come together to the middle of the workplane and stand on it,
-    // wherever the other program had them (#876); else each is moved a little from where it was.
-    const centering = workspaceSettings.pasteCentered ? pasteCenteringShift(copies, placementWorkplaneRef.current) : null;
-    const pasted = centering
-      ? copies.map((shape) => ({
-        ...shape,
-        x: cleanNearZero(shape.x + centering.x),
-        z: cleanNearZero(shape.z + centering.z),
-        elevation: cleanNearZero((shape.elevation ?? 0) + centering.y),
-      }))
-      : pasteNudged(copies, sourceClipboard);
-    if (contextChanged(startedContext)) { setNotice(t("status.contextChanged"), true); return; }
-    commitShapes([...shapesRef.current, ...pasted], pasted.map((shape) => shape.id), pasted.length === 1 ? t("status.pastedOne") : t("status.pastedMany", { count: pasted.length }));
-  }, [clipboard, commitShapes, workspaceSettings.pasteCentered]);
+    editShapes("paste", (current) => {
+      if (contextChanged(startedContext)) return { refused: t("status.contextChanged"), sticky: true };
+      const takenNames = shapeNamesIn(current as WorkplaneShape[]);
+      const copies = sourceClipboard.map((shape) => withCopyName(cloneWorkplaneShapeTreeWithFreshIds(shape, "paste"), takenNames, copyNamePatterns(), true));
+      // With "Paste in the middle and drop" the parts come together to the middle of the workplane and stand on it,
+      // wherever the other program had them (#876); else each is moved a little from where it was.
+      const centering = workspaceSettingsRef.current.pasteCentered ? pasteCenteringShift(copies, placementWorkplaneRef.current) : null;
+      const pasted = centering
+        ? copies.map((shape) => ({
+          ...shape,
+          x: cleanNearZero(shape.x + centering.x),
+          z: cleanNearZero(shape.z + centering.z),
+          elevation: cleanNearZero((shape.elevation ?? 0) + centering.y),
+        }))
+        : pasteNudged(copies, sourceClipboard);
+      return {
+        shapes: [...current, ...pasted],
+        selectedIds: pasted.map((shape) => shape.id),
+        message: pasted.length === 1 ? t("status.pastedOne") : t("status.pastedMany", { count: pasted.length }),
+      };
+    });
+  }, [contextActivation, contextChanged, editShapes]);
   pasteShapeRef.current = pasteShape;
 
   // The paste that follows Ctrl+V (#1548): its clipboard text is handed over with the key press, so Firefox does not
@@ -10880,23 +10910,22 @@ export function LayerlingEditor({
     [refuseLockedSelection, commitShapes, hasSelection, selectedIds, shapes, refuseBodyLockedSelection],
   );
 
+  // Cut: the objects reach the clipboard only when their removal is accepted, so a refused cut changes neither. The
+  // clipboard is not part of the document's transaction: Undo brings the objects back and leaves the clipboard as it is.
   const cutSelected = useCallback(() => {
-    if (!hasSelection) {
-      setNotice(t("status.selectShapeFirst"));
-      return;
-    }
-    if (refuseBodyLockedSelection()) return;
-    const selected = new Set(selectedIds);
-    const copiedAt = Date.now();
-    clipboardCopiedAtRef.current = copiedAt;
-    setClipboard(selectedShapes);
-    writeSharedClipboard(selectedShapes, copiedAt);
-    commitShapes(
-      shapes.filter((shape) => !selected.has(shape.id)),
-      [],
-      selectedShapes.length === 1 ? t("status.cutOne") : t("status.cutMany", { count: selectedShapes.length }),
-    );
-  }, [refuseLockedSelection, commitShapes, hasSelection, selectedIds, selectedShapes, shapes, refuseBodyLockedSelection]);
+    let taken: WorkplaneShape[] = [];
+    const outcome = editShapes("cut", (current, selected) => {
+      taken = current.filter((shape) => selected.includes(shape.id));
+      if (taken.length === 0) return { refused: t("status.selectShapeFirst") };
+      const gone = new Set(taken.map((shape) => shape.id));
+      return {
+        shapes: current.filter((shape) => !gone.has(shape.id)),
+        selectedIds: [],
+        message: taken.length === 1 ? t("status.cutOne") : t("status.cutMany", { count: taken.length }),
+      };
+    });
+    if (outcome === "applied") putOnClipboard(taken);
+  }, [editShapes, putOnClipboard]);
 
   const beginKeyRun = useCallback(() => beginKeyRunRef.current(), []);
 
@@ -15275,12 +15304,16 @@ export function LayerlingEditor({
 
       if (command.action === "delete_objects") {
         const requestedIds = mcpStringArray(params.ids ?? params.id);
-        const ids = requestedIds.length ? new Set(requestedIds) : new Set(selectedIdsRef.current);
-        const deleted = currentShapes().filter((shape) => ids.has(shape.id));
+        let deleted: WorkplaneShape[] = [];
+        const outcome = editShapes("mcp delete", (current, selected) => {
+          const ids = new Set(requestedIds.length ? requestedIds : selected);
+          deleted = current.filter((shape) => ids.has(shape.id));
+          if (deleted.length === 0) return null;
+          return { shapes: current.filter((shape) => !ids.has(shape.id)), selectedIds: [], message: deleted.length === 1 ? t("status.mcpDeletedOne") : t("status.mcpDeletedMany", { count: deleted.length }) };
+        });
         if (deleted.length === 0) throw new Error("No matching objects to delete");
         // A locked object stays, as the editor's Delete leaves it.
-        if (deleted.some((shape) => bodyLocked(shape))) throw new Error("Unlock the objects before deleting them");
-        commitShapes(currentShapes().filter((shape) => !ids.has(shape.id)), [], deleted.length === 1 ? t("status.mcpDeletedOne") : t("status.mcpDeletedMany", { count: deleted.length }));
+        if (outcome !== "applied") throw new Error(deleted.some((shape) => bodyLocked(shape)) ? "Unlock the objects before deleting them" : lastCommitRefusalRef.current);
         setSelectedIds([]);
         return { deletedIds: deleted.map((shape) => shape.id), deletedCount: deleted.length };
       }

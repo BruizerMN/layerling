@@ -2,20 +2,6 @@
   "_comment": "Known L1 violations on the Build 0152 baseline (web cee843f68). These lists only shrink. See tests/l1/README.md.",
   "behaviour": [
     {
-      "id": "L1-V06",
-      "title": "D4: Duplicate reverts an unrelated object",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4"
-    },
-    {
-      "id": "L1-V07",
-      "title": "D4: Delete reverts an unrelated object",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4"
-    },
-    {
       "id": "L1-V08",
       "title": "D4: Group builds from the old copy of a selected object",
       "invariant": "I1",
@@ -28,69 +14,6 @@
       "invariant": "I7",
       "mechanism": "M3",
       "stage": "L1-5"
-    },
-    {
-      "id": "L1-V33",
-      "title": "A removal shares or loses the step of an edit not yet drawn",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4 family 3"
-    },
-    {
-      "id": "L1-V34",
-      "title": "A duplicate shares or loses the step of an edit not yet drawn",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4 family 3"
-    },
-    {
-      "id": "L1-V35",
-      "title": "Duplicate copies an object as last drawn",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4 family 3"
-    },
-    {
-      "id": "L1-V36",
-      "title": "Delete takes the selection as last drawn",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4 family 3"
-    },
-    {
-      "id": "L1-V37",
-      "title": "Duplicate takes the selection as last drawn",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4 family 3"
-    },
-    {
-      "id": "L1-V38",
-      "title": "Copy then Paste at once pastes the previous contents",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4 family 3"
-    },
-    {
-      "id": "L1-V39",
-      "title": "A package right after a command lacks an earlier edit",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4 family 3"
-    },
-    {
-      "id": "L1-V40",
-      "title": "Family 1 and 3 random sequences diverge",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4 family 3"
-    },
-    {
-      "id": "L1-V41",
-      "title": "A Duplicate right after a Delete brings the object back",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4 family 3"
     }
   ],
   "randomInterleaved": {},
@@ -124,11 +47,8 @@
       "LayerlingEditor.tsx: centerSelectionOnWorkplane -> commitShapes",
       "LayerlingEditor.tsx: centerSelectionOnWorkplane -> commitShapes (2)",
       "LayerlingEditor.tsx: choosePortPresetWithScrewHoles -> commitShapes",
-      "LayerlingEditor.tsx: cutSelected -> commitShapes",
-      "LayerlingEditor.tsx: deleteSelected -> commitShapes",
       "LayerlingEditor.tsx: dropCarried -> commitShapes",
       "LayerlingEditor.tsx: dropSelectedToWorkplane -> commitShapes",
-      "LayerlingEditor.tsx: duplicateSelected -> commitShapes",
       "LayerlingEditor.tsx: editEdgeTreatment -> commitShapes",
       "LayerlingEditor.tsx: finishSketch -> commitShapes",
       "LayerlingEditor.tsx: fixKeyringTab -> commitShapes",
@@ -224,13 +144,8 @@
       "components/LayerlingEditor.tsx: commitShapes -> setShapes",
       "components/LayerlingEditor.tsx: createIconTag -> commitShapes",
       "components/LayerlingEditor.tsx: createQrCode -> commitShapes",
-      "components/LayerlingEditor.tsx: cutSelected -> commitShapes",
-      "components/LayerlingEditor.tsx: deleteSelected -> commitShapes",
       "components/LayerlingEditor.tsx: dropCarried -> commitShapes",
       "components/LayerlingEditor.tsx: dropSelectedToWorkplane -> commitShapes",
-      "components/LayerlingEditor.tsx: duplicateSelected -> commitShapes",
-      "components/LayerlingEditor.tsx: duplicateShapeAt -> commitShapes",
-      "components/LayerlingEditor.tsx: duplicateShapesMoved -> commitShapes",
       "components/LayerlingEditor.tsx: edgeTreatedShape -> commitShapes",
       "components/LayerlingEditor.tsx: editEdgeTreatment -> commitShapes",
       "components/LayerlingEditor.tsx: editShapes -> commitShapes",
@@ -290,7 +205,6 @@
       "components/LayerlingEditor.tsx: executeMcpCommand -> commitShapes (56)",
       "components/LayerlingEditor.tsx: executeMcpCommand -> commitShapes (57)",
       "components/LayerlingEditor.tsx: executeMcpCommand -> commitShapes (58)",
-      "components/LayerlingEditor.tsx: executeMcpCommand -> commitShapes (59)",
       "components/LayerlingEditor.tsx: executeMcpCommand -> commitShapes (6)",
       "components/LayerlingEditor.tsx: executeMcpCommand -> commitShapes (7)",
       "components/LayerlingEditor.tsx: executeMcpCommand -> commitShapes (8)",
@@ -327,7 +241,6 @@
       "components/LayerlingEditor.tsx: moveShapeInList -> commitShapes",
       "components/LayerlingEditor.tsx: nudgeSelected -> commitShapes",
       "components/LayerlingEditor.tsx: nudgeSelected -> writeSessionRef.current",
-      "components/LayerlingEditor.tsx: pasteShape -> commitShapes",
       "components/LayerlingEditor.tsx: placeFitTest -> commitShapes",
       "components/LayerlingEditor.tsx: placeSbcBoard -> commitShapes",
       "components/LayerlingEditor.tsx: plateResizeRef.current -> commitShapes",

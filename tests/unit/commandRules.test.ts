@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { objectLockBroken, reviewEdit, sceneDiffers } from "@/lib/document/commandRules";
+import { objectLockBroken, removalRefused, reviewEdit, sceneDiffers } from "@/lib/document/commandRules";
 import { canonicalizeShape } from "@/lib/workplaneShapes";
 import type { WorkplaneShape } from "@/types/layerling";
 
@@ -44,7 +44,7 @@ describe("Lock Object", () => {
   ] as const)("refuses %s", (_what, change) => {
     expect(review(locked, patch(locked, "A", change))).toMatchObject({ outcome: "refused", reason: "objectLock" });
   });
-  it("leaves other objects free, and does not judge a removal (the commands that remove still do)", () => {
+  it("leaves other objects free; a removal is judged by the removal rule, not this one", () => {
     expect(review(locked, patch(locked, "B", { x: 5 })).outcome).toBe("apply");
     expect(objectLockBroken(locked, [locked[1]])).toBeNull();
   });
@@ -68,3 +68,29 @@ describe("editing context", () => {
     expect(review(shapes, patch(shapes, "A", { hidden: true }), new Set(["A"])).outcome).toBe("apply");
   });
 });
+
+describe("removal (family 3)", () => {
+  const part = box("inner", { shapeLocked: true });
+  const shapes = [box("A", { locked: true }), box("B"), box("C", { shapeLocked: true }), box("G", { groupedShapes: [part, box("x")], groupOperation: "group" } as Partial<WorkplaneShape>), box("H", { hidden: true })];
+  const without = (...ids: string[]) => shapes.filter((shape) => !ids.includes(shape.id));
+
+  it.each([["A", "removeLocked"], ["C", "removeHeld"], ["G", "removeHeld"]] as const)("refuses taking away %s", (id, reason) => {
+    expect(review(shapes, without(id))).toMatchObject({ outcome: "refused", reason, shape: { id } });
+  });
+  it("allows taking away what no lock protects, hidden objects included", () => {
+    expect(review(shapes, without("B", "H")).outcome).toBe("apply");
+  });
+  it("refuses the whole change when one of several is protected, naming Lock Object first", () => {
+    expect(review(shapes, without("B", "C", "A"))).toMatchObject({ outcome: "refused", reason: "removeLocked" });
+    expect(removalRefused(shapes, without("B", "C"))).toMatchObject({ reason: "removeHeld" });
+  });
+  it("does not mind additions, reordering or changes of what stays", () => {
+    expect(removalRefused(shapes, [...shapes, box("D")])).toBeNull();
+    expect(removalRefused(shapes, [...shapes].reverse())).toBeNull();
+    expect(removalRefused(shapes, patch(shapes, "A", { hidden: true }))).toBeNull();
+  });
+  it("outside the editing context, the context is the reason", () => {
+    expect(review(shapes, without("B"), new Set(["H"]))).toEqual({ outcome: "refused", reason: "context" });
+  });
+});
+

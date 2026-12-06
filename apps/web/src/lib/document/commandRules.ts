@@ -7,7 +7,7 @@
  * them is wider than before.
  */
 import { prepareContextCommit } from "@/lib/editingContext";
-import { shapeLockBroken } from "@/lib/shapeLock";
+import { holdsShapeLock, shapeLockBroken } from "@/lib/shapeLock";
 import { workplaneShapesEqual } from "@/lib/workplaneShapes";
 import type { WorkplaneShape } from "@/types/layerling";
 
@@ -18,8 +18,7 @@ const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.s
 
 /**
  * The first object with Lock Object that `after` changes beyond what a lock allows, or null. An object whose lock goes
- * off in the same change is let through (that is how it is unlocked). An object that is GONE is not looked at here: the
- * commands that remove objects refuse locked ones themselves until their family moves behind the boundary.
+ * off in the same change is let through (that is how it is unlocked). An object that is GONE is judged by `removalRefused`.
  */
 export function objectLockBroken(before: readonly WorkplaneShape[], after: readonly WorkplaneShape[]): WorkplaneShape | null {
   if (!before.some((shape) => shape.locked)) return null;
@@ -36,6 +35,22 @@ export function objectLockBroken(before: readonly WorkplaneShape[], after: reado
   return null;
 }
 
+/**
+ * May the objects that are in `before` and not in `after` be taken away? Not one with Lock Object, and not one that has
+ * Lock Properties itself or holds a part that has: the rule Delete and Cut always had, with their two messages (Lock
+ * Object is named first). Returns the first offender, or null. Objects are matched at the top level, where they are
+ * removed. A command that REPLACES objects (ungroup, group, a Boolean) is not a removal in this sense and has its own
+ * rules; when such a family moves behind the boundary it has to say which of its absences are replacements.
+ */
+export function removalRefused(before: readonly WorkplaneShape[], after: readonly WorkplaneShape[]): { shape: WorkplaneShape; reason: "removeLocked" | "removeHeld" } | null {
+  const stays = new Set(after.map((shape) => shape.id));
+  const gone = before.filter((shape) => !stays.has(shape.id));
+  const locked = gone.find((shape) => shape.locked);
+  if (locked) return { shape: locked, reason: "removeLocked" };
+  const held = gone.find((shape) => holdsShapeLock(shape));
+  return held ? { shape: held, reason: "removeHeld" } : null;
+}
+
 /** Whether two scenes differ: another number or order of objects, or an object that is not equal. */
 export function sceneDiffers(before: readonly WorkplaneShape[], after: readonly WorkplaneShape[]): boolean {
   return before.length !== after.length || after.some((shape, index) => shape !== before[index] && !workplaneShapesEqual(before[index], shape));
@@ -45,7 +60,7 @@ export type EditReview =
   | { outcome: "unchanged" }
   | { outcome: "apply" }
   | { outcome: "refused"; reason: "context" }
-  | { outcome: "refused"; reason: "shapeLock" | "objectLock"; shape: WorkplaneShape };
+  | { outcome: "refused"; reason: "shapeLock" | "objectLock" | "removeLocked" | "removeHeld"; shape: WorkplaneShape };
 
 /**
  * May `next` replace `current`? `members` is the editing context's membership (null: no context). A change that changes
@@ -64,5 +79,7 @@ export function reviewEdit(
   if (held) return { outcome: "refused", reason: "shapeLock", shape: held };
   const locked = objectLockBroken(current, prepared.shapes);
   if (locked) return { outcome: "refused", reason: "objectLock", shape: locked };
+  const removal = removalRefused(current, prepared.shapes);
+  if (removal) return { outcome: "refused", ...removal };
   return { outcome: "apply" };
 }
