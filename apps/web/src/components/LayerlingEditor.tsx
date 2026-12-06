@@ -3102,10 +3102,13 @@ function readMcpEditorIdentity() {
 }
 
 /** What a locked shape still lets through updateShape: none of it changes the body. */
-/** What a command asks `editShapes` for: a scene composed from the current one, a refusal, or null for nothing to do. */
+/**
+ * What a command asks `editShapes` for: a scene composed from the current one, a refusal, or null for nothing to do.
+ * `keyRunKey` (placement by keys): presses of the same keys within the key-run window are one history step (`commitShapes`).
+ */
 type EditPlan =
   /** `effects`: associated changes (Visual Group membership) queued with `afterCommit`; they happen only if the commit does. */
-  | { shapes: readonly WorkplaneShape[]; selectedIds?: string[]; message?: string; effects?: () => void }
+  | { shapes: readonly WorkplaneShape[]; selectedIds?: string[]; message?: string; effects?: () => void; keyRunKey?: string }
   /** `refused: ""`: the reason was already shown. */
   | { refused: string; sticky?: boolean }
   | null;
@@ -5957,6 +5960,37 @@ export function LayerlingEditor({
   );
 
   /**
+   * The one review every placement or property command passes: composed from the document as it is NOW and the selection as it is NOW, then judged
+   * (history view, editing context, Lock Properties, Lock Object, removal). "refused" has shown its notice and changed nothing; "unchanged" is nothing at all.
+   */
+  const reviewedPlan = useCallback((compose: (current: readonly WorkplaneShape[], selected: readonly string[]) => EditPlan): "refused" | "unchanged" | { shapes: readonly WorkplaneShape[]; plan: Exclude<EditPlan, { refused: string } | null> } => {
+    const refuse = (message: string, sticky?: boolean): "refused" => {
+      if (message) {
+        lastCommitRefusalRef.current = message;
+        setNotice(message, sticky);
+      }
+      return "refused";
+    };
+    if (historyViewStateRef.current) return refuse(t("status.historyViewBlocksEdits"));
+    const current = shapesRef.current;
+    const plan = compose(current, selectedIdsRef.current);
+    if (!plan) return "unchanged";
+    if ("refused" in plan) return refuse(plan.refused, plan.sticky);
+    const levels = openGroupsRef.current;
+    const members = nativeDocument && levels.length > 0 && !openGroupTransitionRef.current
+      ? editableIds(levels.map((level) => level.childIds), new Set(current.map((shape) => shape.id)))
+      : null;
+    const review = reviewEdit(current, plan.shapes, { members, canonicalize: canonicalizeChanged });
+    if (review.outcome === "unchanged") return "unchanged";
+    if (review.outcome === "refused") {
+      if (review.reason === "context") return refuse(t("status.contextProtected"), true);
+      if (review.reason === "removeHeld") return refuse(t("status.shapeLockRefused"));
+      return refuse(review.reason === "shapeLock" ? t("status.shapeLockHeld", { name: displayShapeName(review.shape) }) : t("status.objectLocked"));
+    }
+    return { shapes: current, plan };
+  }, [nativeDocument, setNotice]);
+
+  /**
    * THE command boundary (L1-4). A command hands in no scene of its own: it is given the document as it is NOW and returns
    * what it should become. One transaction: composed, checked against the history view, the editing context, Lock
    * Properties and Lock Object (lib/document/commandRules.ts), and committed with notes, group membership, selection,
@@ -5965,36 +5999,31 @@ export function LayerlingEditor({
    */
   const editShapes = useCallback((label: string, compose: (current: readonly WorkplaneShape[], selected: readonly string[]) => EditPlan): EditOutcome => {
     return documentStore.transact(`edit: ${label}`, () => {
-      const refuse = (message: string, sticky?: boolean): EditOutcome => {
-        if (message) {
-          lastCommitRefusalRef.current = message;
-          setNotice(message, sticky);
-        }
-        return "refused";
-      };
-      if (historyViewStateRef.current) return refuse(t("status.historyViewBlocksEdits"));
-      const current = shapesRef.current;
-      const plan = compose(current, selectedIdsRef.current);
-      if (!plan) return "unchanged";
-      if ("refused" in plan) return refuse(plan.refused, plan.sticky);
-      const levels = openGroupsRef.current;
-      const members = nativeDocument && levels.length > 0 && !openGroupTransitionRef.current
-        ? editableIds(levels.map((level) => level.childIds), new Set(current.map((shape) => shape.id)))
-        : null;
-      const review = reviewEdit(current, plan.shapes, { members, canonicalize: canonicalizeChanged });
-      if (review.outcome === "unchanged") return "unchanged";
-      if (review.outcome === "refused") {
-        if (review.reason === "context") return refuse(t("status.contextProtected"), true);
-        if (review.reason === "removeHeld") return refuse(t("status.shapeLockRefused"));
-        return refuse(review.reason === "shapeLock" ? t("status.shapeLockHeld", { name: displayShapeName(review.shape) }) : t("status.objectLocked"));
-      }
+      const reviewed = reviewedPlan(compose);
+      if (reviewed === "refused" || reviewed === "unchanged") return reviewed;
+      const { plan } = reviewed;
       if (plan.effects) {
         membershipTickRef.current.committed = null; // they wait for THIS commit, whatever was committed before it
         plan.effects();
       }
-      return commitShapes(plan.shapes as WorkplaneShape[], plan.selectedIds ?? KEEP_SELECTION, plan.message) ? "applied" : "refused";
+      return commitShapes(plan.shapes as WorkplaneShape[], plan.selectedIds ?? KEEP_SELECTION, plan.message, plan.keyRunKey) ? "applied" : "refused";
     });
-  }, [commitShapes, documentStore, nativeDocument, setNotice]);
+  }, [commitShapes, documentStore, reviewedPlan]);
+
+  /**
+   * The same boundary for a change that a HELD key makes: judged exactly as `editShapes` judges it, but written into the key run's session (not committed;
+   * its step is written when the key comes up). Refused or unchanged, it begins nothing and ends nothing. `begin` opens the session.
+   */
+  const editHeld = useCallback((compose: (current: readonly WorkplaneShape[], selected: readonly string[]) => EditPlan, begin: () => void): EditOutcome => {
+    return documentStore.transact("edit: held", () => {
+      const reviewed = reviewedPlan(compose);
+      if (reviewed === "refused" || reviewed === "unchanged") return reviewed;
+      const { plan } = reviewed;
+      plan.effects?.();
+      begin();
+      return writeSessionRef.current(plan.shapes as WorkplaneShape[]) ? "applied" : "refused";
+    });
+  }, [documentStore, reviewedPlan]);
 
   /** A command of the selection's properties (lib/document/propertyCommands.ts) through the boundary: the scene and the selection are the ones of NOW. */
   const propertyEdit = useCallback((label: string, build: (current: readonly WorkplaneShape[], selected: readonly string[]) => PropertyPlan): EditOutcome => {
@@ -6018,6 +6047,7 @@ export function LayerlingEditor({
     overhangs,
     roundPlate: bedPrinter?.round === true,
     commitShapes,
+    editShapes,
     updateWorkspace: updateProjectWorkspaceSettings,
     setNotice,
     refuseWholeDesign,
@@ -7507,13 +7537,21 @@ export function LayerlingEditor({
     const ids = carryIdsRef.current;
     setCarryIds(null);
     if (!ids?.length) return;
-    const patches = carriedOntoFace(shapes, ids, target, ids[0], target.sunk);
-    const next = shapes.map((shape) => {
-      const patch = patches.get(shape.id);
-      return patch ? canonicalizeShape({ ...shape, ...patch }) : shape;
+    editShapes("carry placed", (current) => {
+      // The parts picked up are the ones that still exist (an object deleted since is not put back by being put down).
+      const carried = ids.filter((id) => current.some((shape) => shape.id === id));
+      if (carried.length === 0) return null;
+      const patches = carriedOntoFace(current as WorkplaneShape[], carried, target, carried[0], target.sunk);
+      return {
+        shapes: current.map((shape) => {
+          const patch = patches.get(shape.id);
+          return patch ? canonicalizeShape({ ...shape, ...patch }) : shape;
+        }),
+        selectedIds: carried,
+        message: t("status.carryPlaced", { count: carried.length }),
+      };
     });
-    commitShapes(next, ids, t("status.carryPlaced", { count: ids.length }));
-  }, [commitShapes, shapes]);
+  }, [editShapes]);
 
   /*
    * The fill of an extruded sketch body changed from outside sketch mode - area, a line round it
@@ -8305,48 +8343,50 @@ export function LayerlingEditor({
 
   const alignSelectionTo = useCallback(
     (axis: AlignAxis, target: AlignTarget, size = false, spread?: AlignSpread) => {
-      if (selectedShapes.length < 2) {
-        setNotice(t("status.selectTwoToAlign"));
-        return;
-      }
-
-      if (spread) {
-        const result = distributedShapesForSelection(shapes, alignSelection, effectiveAlignAnchorId, axis, alignAxes, spread.gap);
+      editShapes("align", (current, selected) => {
+        const chosen = current.filter((shape) => selected.includes(shape.id));
+        if (chosen.length < 2) return { refused: t("status.selectTwoToAlign") };
+        // What the tool measures: the selection as it is now (and the build plate, when that is the reference).
+        const anchorId = effectiveAlignmentAnchorId(chosen, alignAnchorId);
+        const settings = workspaceSettingsRef.current;
+        const measured = anchorId === ALIGN_PLATE_ID ? [...chosen, alignPlateShape(settings.width, settings.depth)] : chosen;
+        const axes = alignAxesForWorkplane(placementWorkplaneRef.current);
         setAlignPreview(null);
-        const message = spreadMessage(result, axis, workspaceSettingsRef.current);
-        if (result.moved === 0) {
-          setNotice(message);
-          return;
+
+        if (spread) {
+          const result = distributedShapesForSelection(current as WorkplaneShape[], measured, anchorId, axis, axes, spread.gap);
+          const message = spreadMessage(result, axis, settings);
+          if (result.moved === 0) {
+            setNotice(message);
+            return null;
+          }
+          return { shapes: result.nextShapes, message };
         }
-        commitShapes(result.nextShapes, selectedIds, message);
-        return;
-      }
 
-      if (size) {
-        const sized = sizedShapesForSelection(shapes, selectedIds, alignSelection, effectiveAlignAnchorId, axis, target, alignAxes, alignSizeLimit);
-        setAlignPreview(null);
-        const message = sizedAlignmentMessage(sized, sizeAlignmentLabel(axis, target));
-        if (sized.resized === 0) {
-          setNotice(message);
-          return;
+        if (size) {
+          const sized = sizedShapesForSelection(current as WorkplaneShape[], selected as string[], measured, anchorId, axis, target, axes, alignSizeLimit);
+          const message = sizedAlignmentMessage(sized, sizeAlignmentLabel(axis, target));
+          if (sized.resized === 0) {
+            setNotice(message);
+            return null;
+          }
+          return { shapes: sized.nextShapes, message };
         }
-        commitShapes(sized.nextShapes, selectedIds, message);
-        return;
-      }
 
-      const { nextShapes, moved } = alignedShapesForSelection(shapes, selectedIds, alignSelection, effectiveAlignAnchorId, axis, target, alignAxes);
-      setAlignPreview(null);
-
-      if (moved === 0) {
-        setNotice(t("status.alreadyAligned"));
-        return;
-      }
-
-      commitShapes(nextShapes, selectedIds, moved === 1
-        ? t("status.alignedOne", { alignment: alignmentLabel(axis, target) })
-        : t("status.alignedMany", { count: moved, alignment: alignmentLabel(axis, target) }));
+        const { nextShapes, moved } = alignedShapesForSelection(current as WorkplaneShape[], selected as string[], measured, anchorId, axis, target, axes);
+        if (moved === 0) {
+          setNotice(t("status.alreadyAligned"));
+          return null;
+        }
+        return {
+          shapes: nextShapes,
+          message: moved === 1
+            ? t("status.alignedOne", { alignment: alignmentLabel(axis, target) })
+            : t("status.alignedMany", { count: moved, alignment: alignmentLabel(axis, target) }),
+        };
+      });
     },
-    [alignAxes, alignSelection, alignSizeLimit, commitShapes, effectiveAlignAnchorId, selectedIds, selectedShapes, shapes],
+    [alignAnchorId, alignSizeLimit, editShapes, setNotice],
   );
 
   const previewAlignSelection = useCallback((axis: AlignAxis, target: AlignTarget, size = false, spread?: AlignSpread) => {
@@ -8380,21 +8420,24 @@ export function LayerlingEditor({
 
   const mirrorSelectionAcross = useCallback(
     (axis: AlignAxis) => {
-      if (!hasSelection) {
-        setNotice(t("status.selectShapeFirst"));
-        return;
-      }
-      const { nextShapes, moved } = mirroredShapesForSelection(shapes, selectedIds, selectedShapes, axis);
-      setMirrorPreviewAxis(null);
-      if (moved === 0) {
-        setNotice(t("status.nothingToMirror"));
-        return;
-      }
-      commitShapes(nextShapes, selectedIds, moved === 1
-        ? t("status.mirroredOne", { axis: mirrorAxisLabel(axis) })
-        : t("status.mirroredMany", { count: moved, axis: mirrorAxisLabel(axis) }));
+      editShapes("mirror", (current, selected) => {
+        const chosen = current.filter((shape) => selected.includes(shape.id));
+        if (chosen.length === 0) return { refused: t("status.selectShapeFirst") };
+        const { nextShapes, moved } = mirroredShapesForSelection(current as WorkplaneShape[], selected as string[], chosen, axis);
+        setMirrorPreviewAxis(null);
+        if (moved === 0) {
+          setNotice(t("status.nothingToMirror"));
+          return null;
+        }
+        return {
+          shapes: nextShapes,
+          message: moved === 1
+            ? t("status.mirroredOne", { axis: mirrorAxisLabel(axis) })
+            : t("status.mirroredMany", { count: moved, axis: mirrorAxisLabel(axis) }),
+        };
+      });
     },
-    [commitShapes, hasSelection, selectedIds, selectedShapes, shapes],
+    [editShapes, setNotice],
   );
 
   const previewMirrorSelection = useCallback((axis: AlignAxis) => {
@@ -10599,25 +10642,19 @@ export function LayerlingEditor({
   }, [discardPendingCadPreviews, edgeModifier?.amount, edgeModifier?.chamferAngle, edgeModifier?.concave, edgeModifier?.endAmount, edgeModifier?.kind, edgeModifier?.prepared, edgeModifier?.quality, edgeModifier?.selectedEdgeIds]);
 
   const snapSelected = useCallback(() => {
-    if (!hasSelection) {
-      setNotice(t("status.selectShapeFirst"));
-      return;
-    }
-    if (refuseLockedSelection()) return;
-    const selected = new Set(selectedIds);
-    const grid = visibleGridStep(workspaceSettings);
-    commitShapes(
-      shapes.map((shape) =>
-        selected.has(shape.id) && !shape.locked
-          ? snapShapeFootprintToVisibleGrid(shape, meshAabb(shape), workspaceSettings)
-          : shape,
-      ),
-      selectedIds,
-      selectedShapes.length === 1
-        ? t("status.snappedOne", { grid })
-        : t("status.snappedMany", { count: selectedShapes.length, grid }),
-    );
-  }, [refuseLockedSelection, commitShapes, hasSelection, selectedIds, selectedShapes.length, shapes, workspaceSettings]);
+    editShapes("snap", (current, selected) => {
+      const chosen = current.filter((shape) => selected.includes(shape.id));
+      if (chosen.length === 0) return { refused: t("status.selectShapeFirst") };
+      if (chosen.some((shape) => shape.locked)) return { refused: t("status.objectLocked") };
+      const ids = new Set(chosen.map((shape) => shape.id));
+      const settings = workspaceSettingsRef.current;
+      const grid = visibleGridStep(settings);
+      return {
+        shapes: current.map((shape) => (ids.has(shape.id) && !shape.locked ? snapShapeFootprintToVisibleGrid(shape, meshAabb(shape), settings) : shape)),
+        message: chosen.length === 1 ? t("status.snappedOne", { grid }) : t("status.snappedMany", { count: chosen.length, grid }),
+      };
+    });
+  }, [editShapes]);
 
   const toggleHidden = useCallback(() => {
     editShapes("hide selection", (current, selected) => {
@@ -10906,64 +10943,57 @@ export function LayerlingEditor({
   const raiseSelected = useCallback(
     (delta: number, live = false) => {
     return documentStore.transact("raise", () => {
-      if (!hasSelection) {
-        return;
-      }
-      if (refuseLockedSelection()) return;
-      const selected = new Set(selectedIds);
-      const normal = placementWorkplane.normal;
-      window.layerlingKeyboardMove?.(
-        shapesRef.current.filter((shape) => selected.has(shape.id) && !shape.locked).map((shape) => shape.id),
-        { x: normal.x * delta, y: normal.y * delta, z: normal.z * delta },
-        true,
-      );
-      // As last committed: a held Ctrl+arrow moves once a frame (keyRepeatBatch).
-      const next = translateSelectedShapes(shapesRef.current, selected, normal.x * delta, normal.y * delta, normal.z * delta);
-      if (live) {
-        beginKeyRun();
-        writeSessionRef.current(next);
-        return;
-      }
-      commitShapes(
-        next,
-        selectedIds,
-        t(delta > 0 ? "status.selectionRaisedBy" : "status.selectionLoweredBy", { distance: `${formatLengthMm(Math.abs(delta), workspaceSettingsRef.current.accuracy)} ${lengthDisplayUnit(workspaceSettingsRef.current).label}` }),
-        `move:${selectedIds.join(",")}`,
-      );
+      const compose = (current: readonly WorkplaneShape[], selected: readonly string[]): EditPlan => {
+        const chosen = current.filter((shape) => selected.includes(shape.id));
+        if (chosen.length === 0) return null;
+        if (chosen.some((shape) => shape.locked)) return { refused: t("status.objectLocked") };
+        const normal = placementWorkplaneRef.current.normal;
+        const movement = { x: normal.x * delta, y: normal.y * delta, z: normal.z * delta };
+        const movedIds = chosen.map((shape) => shape.id);
+        return {
+          // As it is now: a held Ctrl+arrow moves once a frame (keyRepeatBatch).
+          shapes: translateSelectedShapes(current as WorkplaneShape[], new Set(selected), normal.x * delta, normal.y * delta, normal.z * delta),
+          message: t(delta > 0 ? "status.selectionRaisedBy" : "status.selectionLoweredBy", { distance: `${formatLengthMm(Math.abs(delta), workspaceSettingsRef.current.accuracy)} ${lengthDisplayUnit(workspaceSettingsRef.current).label}` }),
+          keyRunKey: `move:${selected.join(",")}`,
+          effects: () => window.layerlingKeyboardMove?.(movedIds, movement, true),
+        };
+      };
+      if (live) editHeld(compose, beginKeyRun);
+      else editShapes("raise", compose);
       }); // end of the "raise" transaction
   },
-    [refuseLockedSelection, commitShapes, hasSelection, placementWorkplane, selectedIds],
+    [documentStore, editHeld, editShapes, beginKeyRun],
   );
 
   const dropSelectedToWorkplane = useCallback((modifiers?: { shift?: boolean; together?: boolean }) => {
     const top = modifiers?.shift === true;
-    if (!hasSelection) {
-      setNotice(t("status.selectShapeFirst"));
-      return;
-    }
-    if (refuseLockedSelection()) return;
-    const selected = new Set(selectedIds);
-    const vertices = (shape: WorkplaneShape) => meshForShape(shape).vertices.map(([x, y, z]) => ({ x, y, z }));
-    // Alt+D drops the selection as one piece, so the parts keep their heights to each other, as grouping, dropping and
-    // ungrouping did before (Discussion #1509); D drops every part on its own.
-    const shared = modifiers?.together === true
-      ? translationToWorkplane(placementWorkplane, shapes.filter((shape) => selected.has(shape.id) && !shape.locked).flatMap(vertices), top)
-      : null;
-    commitShapes(
-      shapes.map((shape) => {
-        if (!selected.has(shape.id) || shape.locked) return shape;
-        const translation = shared ?? translationToWorkplane(placementWorkplane, vertices(shape), top);
-        return {
-          ...shape,
-          x: cleanNearZero(shape.x + translation.x),
-          z: cleanNearZero(shape.z + translation.z),
-          elevation: cleanNearZero((shape.elevation ?? 0) + translation.y),
-        };
-      }),
-      selectedIds,
-      t("status.droppedToWorkplane"),
-    );
-  }, [refuseLockedSelection, commitShapes, hasSelection, placementWorkplane, selectedIds, shapes]);
+    editShapes("drop", (current, selected) => {
+      const chosen = current.filter((shape) => selected.includes(shape.id));
+      if (chosen.length === 0) return { refused: t("status.selectShapeFirst") };
+      if (chosen.some((shape) => shape.locked)) return { refused: t("status.objectLocked") };
+      const placementWorkplane = placementWorkplaneRef.current;
+      const ids = new Set(chosen.map((shape) => shape.id));
+      const vertices = (shape: WorkplaneShape) => meshForShape(shape).vertices.map(([x, y, z]) => ({ x, y, z }));
+      // Alt+D drops the selection as one piece, so the parts keep their heights to each other, as grouping, dropping and
+      // ungrouping did before (Discussion #1509); D drops every part on its own.
+      const shared = modifiers?.together === true
+        ? translationToWorkplane(placementWorkplane, current.filter((shape) => ids.has(shape.id) && !shape.locked).flatMap(vertices), top)
+        : null;
+      return {
+        shapes: current.map((shape) => {
+          if (!ids.has(shape.id) || shape.locked) return shape;
+          const translation = shared ?? translationToWorkplane(placementWorkplane, vertices(shape), top);
+          const x = cleanNearZero(shape.x + translation.x);
+          const z = cleanNearZero(shape.z + translation.z);
+          const elevation = cleanNearZero((shape.elevation ?? 0) + translation.y);
+          // Where it already stands, nothing changes (and no step is made for it).
+          if (x === shape.x && z === shape.z && elevation === (shape.elevation ?? 0)) return shape;
+          return { ...shape, x, z, elevation };
+        }),
+        message: t("status.droppedToWorkplane"),
+      };
+    });
+  }, [editShapes]);
 
   // "Lay flat": click a face of the selection, the selection turns so that
   // face lies on the workplane, and drops onto it - one undo step.
@@ -10990,18 +11020,13 @@ export function LayerlingEditor({
 
   const layFlatOnFace = useCallback((pick: LayFlatPick | null) => {
     setLayFlatPickMode(false);
-    const selected = new Set(selectedIds);
-    if (!pick || !selected.has(pick.shapeId)) {
-      setNotice(t("status.layFlatMissed"));
-      return;
-    }
-    const movable = selectedShapes;
-    if (movable.some((shape) => shape.locked)) {
-      setNotice(t("status.objectLocked"));
-      return;
-    }
-    commitShapes(laidFlatShapes(shapes, movable, pick.normal, placementWorkplane), selectedIds, t("status.laidFlat"));
-  }, [commitShapes, placementWorkplane, selectedIds, selectedShapes, shapes]);
+    editShapes("lay flat", (current, selected) => {
+      if (!pick || !selected.includes(pick.shapeId)) return { refused: t("status.layFlatMissed") };
+      const movable = current.filter((shape) => selected.includes(shape.id));
+      if (movable.some((shape) => shape.locked)) return { refused: t("status.objectLocked") };
+      return { shapes: laidFlatShapes(current as WorkplaneShape[], movable, pick.normal, placementWorkplaneRef.current), message: t("status.laidFlat") };
+    });
+  }, [editShapes]);
 
   const toggleMateFaces = useCallback(() => {
     if (mateTool) {
@@ -12392,61 +12417,57 @@ export function LayerlingEditor({
   }, [commitShapes, historyViewState, shapes]);
 
   const centerSelectionOnWorkplane = useCallback(() => {
-    if (!hasSelection) {
-      setNotice(t("status.selectShapeFirst"));
-      return;
-    }
-    if (refuseLockedSelection()) return;
-    const selected = new Set(selectedIds);
-    const movable = shapes.filter((shape) => selected.has(shape.id));
-    const workplane = placementWorkplaneRef.current;
-    if (!placementWorkplaneIsBase(workplane)) {
-      // On a face the middle is the point picked with W, and the move runs along that face (#805).
-      const toVector = (value: { x: number; y: number; z: number }) => new THREE.Vector3(value.x, value.y, value.z);
-      const { min, max } = projectShapesExtent(movable, toVector(workplane.xAxis), toVector(workplane.normal), toVector(workplane.zAxis), toVector(workplane.origin));
-      const shift = faceWorkplaneCenteringShift({ minX: min.x, maxX: max.x, minZ: min.z, maxZ: max.z }, workplane.xAxis, workplane.zAxis);
-      if (!shift) {
+    editShapes("center", (current, selected) => {
+      const movable = current.filter((shape) => selected.includes(shape.id));
+      if (movable.length === 0) return { refused: t("status.selectShapeFirst") };
+      if (movable.some((shape) => shape.locked)) return { refused: t("status.objectLocked") };
+      const workplane = placementWorkplaneRef.current;
+      const message = movable.length === 1 ? t("status.centeredOne") : t("status.centeredMany", { count: movable.length });
+      if (!placementWorkplaneIsBase(workplane)) {
+        // On a face the middle is the point picked with W, and the move runs along that face (#805).
+        const toVector = (value: { x: number; y: number; z: number }) => new THREE.Vector3(value.x, value.y, value.z);
+        const { min, max } = projectShapesExtent(movable, toVector(workplane.xAxis), toVector(workplane.normal), toVector(workplane.zAxis), toVector(workplane.origin));
+        const shift = faceWorkplaneCenteringShift({ minX: min.x, maxX: max.x, minZ: min.z, maxZ: max.z }, workplane.xAxis, workplane.zAxis);
+        if (!shift) {
+          setNotice(t("status.nothingMeasurable"));
+          return null;
+        }
+        if (Math.hypot(shift.x, shift.y, shift.z) < 1e-6) {
+          setNotice(t("status.alreadyCentered"));
+          return null;
+        }
+        const ids = new Set(movable.map((shape) => shape.id));
+        return {
+          shapes: current.map((shape) => (ids.has(shape.id)
+            ? { ...shape, x: cleanNearZero(shape.x + shift.x), z: cleanNearZero(shape.z + shift.z), elevation: cleanNearZero((shape.elevation ?? 0) + shift.y) }
+            : shape)),
+          message,
+        };
+      }
+      // With several build plates the middle is that of the plate the selection stands on, not always the first one.
+      const selectionBounds = boundsForShapes(movable);
+      const plates = workspaceSettingsRef.current;
+      const plateX = Number.isFinite(selectionBounds.minX + selectionBounds.maxX) ? plateCenterX(plates, plateIndexAt(plates, (selectionBounds.minX + selectionBounds.maxX) / 2)) : 0;
+      const offset = workplaneCenteringOffset(selectionBounds, { x: plateX, z: 0 });
+      if (!offset) {
         setNotice(t("status.nothingMeasurable"));
-        return;
+        return null;
       }
-      if (Math.hypot(shift.x, shift.y, shift.z) < 1e-6) {
+      const offsetX = cleanNearZero(offset.x);
+      const offsetZ = cleanNearZero(offset.z);
+      if (offsetX === 0 && offsetZ === 0) {
         setNotice(t("status.alreadyCentered"));
-        return;
+        return null;
       }
-      const ids = new Set(movable.map((shape) => shape.id));
-      commitShapes(
-        shapes.map((shape) => (ids.has(shape.id)
-          ? { ...shape, x: cleanNearZero(shape.x + shift.x), z: cleanNearZero(shape.z + shift.z), elevation: cleanNearZero((shape.elevation ?? 0) + shift.y) }
+      const movableIds = new Set(movable.map((shape) => shape.id));
+      return {
+        shapes: current.map((shape) => (movableIds.has(shape.id)
+          ? { ...shape, x: cleanNearZero(shape.x + offsetX), z: cleanNearZero(shape.z + offsetZ) }
           : shape)),
-        selectedIds,
-        movable.length === 1 ? t("status.centeredOne") : t("status.centeredMany", { count: movable.length }),
-      );
-      return;
-    }
-    // With several build plates the middle is that of the plate the selection stands on, not always the first one.
-    const selectionBounds = boundsForShapes(movable);
-    const plates = workspaceSettingsRef.current;
-    const plateX = Number.isFinite(selectionBounds.minX + selectionBounds.maxX) ? plateCenterX(plates, plateIndexAt(plates, (selectionBounds.minX + selectionBounds.maxX) / 2)) : 0;
-    const offset = workplaneCenteringOffset(selectionBounds, { x: plateX, z: 0 });
-    if (!offset) {
-      setNotice(t("status.nothingMeasurable"));
-      return;
-    }
-    const offsetX = cleanNearZero(offset.x);
-    const offsetZ = cleanNearZero(offset.z);
-    if (offsetX === 0 && offsetZ === 0) {
-      setNotice(t("status.alreadyCentered"));
-      return;
-    }
-    const movableIds = new Set(movable.map((shape) => shape.id));
-    commitShapes(
-      shapes.map((shape) => (movableIds.has(shape.id)
-        ? { ...shape, x: cleanNearZero(shape.x + offsetX), z: cleanNearZero(shape.z + offsetZ) }
-        : shape)),
-      selectedIds,
-      movable.length === 1 ? t("status.centeredOne") : t("status.centeredMany", { count: movable.length }),
-    );
-  }, [refuseLockedSelection, commitShapes, hasSelection, selectedIds, shapes]);
+        message,
+      };
+    });
+  }, [editShapes, setNotice]);
 
   const activateWorkplaneTool = useCallback(() => {
     stopCruise();
@@ -20617,45 +20638,42 @@ export function LayerlingEditor({
   const nudgeSelected = useCallback(
     (deltaX: number, deltaZ: number, rise = 0, live = false) => {
     return documentStore.transact("nudge", () => {
-      if (!hasSelection) {
-        return;
-      }
-      if (refuseLockedSelection()) return;
-      const selected = new Set(selectedIds);
-      const distance = `${formatLengthMm(Math.abs(deltaX) + Math.abs(deltaZ), workspaceSettingsRef.current.accuracy)} ${lengthDisplayUnit(workspaceSettingsRef.current).label}`;
-      // Right and up on the keys mean right and away on the screen: each picks
-      // the workplane axis that points that way most, so after turning the
-      // view the keys still go where the arrows point (as in similar tools).
-      const { xStep, zStep } = screenAlignedNudge(placementWorkplane, deltaX, deltaZ, window.layerlingScreenDirections?.());
-      // `rise` is a held Ctrl+arrow added up in the same frame (keyRepeatBatch).
-      const normal = placementWorkplane.normal;
-      const translation = {
-        x: placementWorkplane.xAxis.x * xStep + placementWorkplane.zAxis.x * zStep + normal.x * rise,
-        y: placementWorkplane.xAxis.y * xStep + placementWorkplane.zAxis.y * zStep + normal.y * rise,
-        z: placementWorkplane.xAxis.z * xStep + placementWorkplane.zAxis.z * zStep + normal.z * rise,
+      // L1-4 family 4: composed from the document and the selection as they are NOW. A held key writes into its session; a press commits (its step joins the key run's).
+      const compose = (current: readonly WorkplaneShape[], selected: readonly string[]): EditPlan => {
+        const chosen = current.filter((shape) => selected.includes(shape.id));
+        if (chosen.length === 0) return null;
+        if (chosen.some((shape) => shape.locked)) return { refused: t("status.objectLocked") };
+        const placementWorkplane = placementWorkplaneRef.current;
+        const distance = `${formatLengthMm(Math.abs(deltaX) + Math.abs(deltaZ), workspaceSettingsRef.current.accuracy)} ${lengthDisplayUnit(workspaceSettingsRef.current).label}`;
+        // Right and up on the keys mean right and away on the screen: each picks
+        // the workplane axis that points that way most, so after turning the
+        // view the keys still go where the arrows point (as in similar tools).
+        const { xStep, zStep } = screenAlignedNudge(placementWorkplane, deltaX, deltaZ, window.layerlingScreenDirections?.());
+        // `rise` is a held Ctrl+arrow added up in the same frame (keyRepeatBatch).
+        const normal = placementWorkplane.normal;
+        const translation = {
+          x: placementWorkplane.xAxis.x * xStep + placementWorkplane.zAxis.x * zStep + normal.x * rise,
+          y: placementWorkplane.xAxis.y * xStep + placementWorkplane.zAxis.y * zStep + normal.y * rise,
+          z: placementWorkplane.xAxis.z * xStep + placementWorkplane.zAxis.z * zStep + normal.z * rise,
+        };
+        const movedIds = chosen.map((shape) => shape.id);
+        return {
+          // The shapes as they are, not as last drawn: a held key moves once a frame, and the next move may come before React has drawn the last one.
+          shapes: translateSelectedShapes(current as WorkplaneShape[], new Set(selected), translation.x, translation.y, translation.z),
+          message: chosen.length === 1 ? t("status.movedOneBy", { distance }) : t("status.movedManyBy", { count: chosen.length, distance }),
+          keyRunKey: `move:${selected.join(",")}`,
+          effects: () => {
+            window.layerlingKeyboardMove?.(movedIds, translation, false);
+            window.layerlingFollowMove?.(movedIds, translation);
+          },
+        };
       };
-      const movedIds = selectedShapes.filter((shape) => !shape.locked).map((shape) => shape.id);
-      window.layerlingKeyboardMove?.(movedIds, translation, false);
-      window.layerlingFollowMove?.(movedIds, translation);
-      // The shapes as last committed, not as last drawn: a held key moves once a
-      // frame, and the next move may come before React has drawn the last one.
-      const next = translateSelectedShapes(shapesRef.current, selected, translation.x, translation.y, translation.z);
-      if (live) {
-        // A held arrow key: show the move as a mouse drag does; the run is a session,
-        // written to the history when it ends, so the scene is not committed on every repeat.
-        beginKeyRun();
-        writeSessionRef.current(next);
-        return;
-      }
-      commitShapes(
-        next,
-        selectedIds,
-        selectedShapes.length === 1 ? t("status.movedOneBy", { distance }) : t("status.movedManyBy", { count: selectedShapes.length, distance }),
-        `move:${selectedIds.join(",")}`,
-      );
+      // A held arrow key: show the move as a mouse drag does; the run is a session, written to the history when it ends, so the scene is not committed on every repeat.
+      if (live) editHeld(compose, beginKeyRun);
+      else editShapes("nudge", compose);
       }); // end of the "nudge" transaction
   },
-    [refuseLockedSelection, commitShapes, hasSelection, placementWorkplane, selectedIds, selectedShapes],
+    [documentStore, editHeld, editShapes, beginKeyRun],
   );
 
   const nudgeSelectedRef = useRef(nudgeSelected);
@@ -20715,41 +20733,34 @@ export function LayerlingEditor({
   }, []);
 
   const rotateSelectedBy = useCallback((angleDegrees: number) => {
-    if (!hasSelection) {
-      return;
-    }
-    if (refuseLockedSelection()) return;
+    if (selectedIdsRef.current.length === 0) return;
     if (projectInteractionActiveRef.current) {
       setNotice(t("status.finishBeforeRotate"));
       return;
     }
-
-    const selected = new Set(selectedIds);
-    const rotatableShapes = selectedShapes;
-
-    const rotationDelta = geometryRotationDelta(placementWorkplane, angleDegrees);
-    const pivot = activeRotationPivot
-      ? new THREE.Vector3(activeRotationPivot.x, activeRotationPivot.y, activeRotationPivot.z)
-      : rotatableShapes.length > 1 ? selectionCenterOnWorkplane(rotatableShapes, placementWorkplane) : null;
-
-    const nextShapes = shapes.map((shape) => {
-      if (!selected.has(shape.id) || shape.locked) {
-        return shape;
-      }
-
-      const rotated = canonicalizeShape({ ...shape, ...rotatedGeometryShapePatch(shape, rotationDelta, pivot) });
-      return canonicalizeShape(bakeShapeTransformIntoMesh(rotated));
+    editShapes("rotate", (current, selected) => {
+      const rotatableShapes = current.filter((shape) => selected.includes(shape.id));
+      if (rotatableShapes.length === 0) return null;
+      if (rotatableShapes.some((shape) => shape.locked)) return { refused: t("status.objectLocked") };
+      const placementWorkplane = placementWorkplaneRef.current;
+      const ids = new Set(rotatableShapes.map((shape) => shape.id));
+      const rotationDelta = geometryRotationDelta(placementWorkplane, angleDegrees);
+      const pivot = activeRotationPivot
+        ? new THREE.Vector3(activeRotationPivot.x, activeRotationPivot.y, activeRotationPivot.z)
+        : rotatableShapes.length > 1 ? selectionCenterOnWorkplane(rotatableShapes, placementWorkplane) : null;
+      const angleLabel = Number(angleDegrees.toFixed(1));
+      return {
+        shapes: current.map((shape) => {
+          if (!ids.has(shape.id) || shape.locked) return shape;
+          const rotated = canonicalizeShape({ ...shape, ...rotatedGeometryShapePatch(shape, rotationDelta, pivot) });
+          return canonicalizeShape(bakeShapeTransformIntoMesh(rotated));
+        }),
+        message: rotatableShapes.length === 1
+          ? t("status.rotatedOne", { angle: angleLabel })
+          : t("status.rotatedMany", { count: rotatableShapes.length, angle: angleLabel }),
+      };
     });
-
-    const angleLabel = Number(angleDegrees.toFixed(1));
-    commitShapes(
-      nextShapes,
-      selectedIds,
-      rotatableShapes.length === 1
-        ? t("status.rotatedOne", { angle: angleLabel })
-        : t("status.rotatedMany", { count: rotatableShapes.length, angle: angleLabel }),
-    );
-  }, [refuseLockedSelection, activeRotationPivot, commitShapes, hasSelection, placementWorkplane, selectedIds, selectedShapes, shapes]);
+  }, [activeRotationPivot, editShapes, setNotice]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -21016,13 +21027,13 @@ export function LayerlingEditor({
 
       // C without Ctrl picks the selection up, as the usual Cruise: it follows the pointer over
       // the faces of other bodies and a click sets it down there (#195).
-      if (!shortcut && !event.altKey && !event.shiftKey && key === "c" && hasSelection) {
+      if (!shortcut && !event.altKey && !event.shiftKey && key === "c" && selectedIdsRef.current.length > 0) {
         event.preventDefault();
-        if (selectedShapes.some((shape) => shape.locked)) {
+        if (shapesRef.current.some((shape) => selectedIdsRef.current.includes(shape.id) && shape.locked)) {
           setNotice(t("status.objectLocked"));
           return;
         }
-        const ids = selectedIds;
+        const ids = selectedIdsRef.current;
         setCruiseAsset(null);
         setCarryIds(ids);
         setNotice(t("status.carryPlace"));
@@ -21129,13 +21140,13 @@ export function LayerlingEditor({
       }
 
       const geometryRotationDegrees = geometryRotationDegreesForShortcut(event);
-      if (geometryRotationDegrees !== null && hasSelection) {
+      if (geometryRotationDegrees !== null && selectedIdsRef.current.length > 0) {
         event.preventDefault();
         rotateSelectedBy(geometryRotationDegrees);
         return;
       }
 
-      if (handleViewArrowKey(event, hasSelection)) {
+      if (handleViewArrowKey(event, selectedIdsRef.current.length > 0)) {
         event.preventDefault();
         return;
       }
@@ -21163,7 +21174,7 @@ export function LayerlingEditor({
       } else if (event.key === "ArrowDown") {
         event.preventDefault();
         nudge(0, step, 0);
-      } else if ((key === "d" || (event.altKey && event.code === "KeyD")) && hasSelection) {
+      } else if ((key === "d" || (event.altKey && event.code === "KeyD")) && selectedIdsRef.current.length > 0) {
         event.preventDefault();
         // Shift+D drops the top of the selection to the workplane, the body below it (#940); with Alt the selection
         // drops as one piece (#1509). The key code catches Alt+D on a Mac, where Option turns the key into another letter.

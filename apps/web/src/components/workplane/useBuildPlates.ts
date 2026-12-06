@@ -43,6 +43,7 @@ export function useBuildPlates({
   overhangs,
   roundPlate,
   commitShapes,
+  editShapes,
   updateWorkspace,
   setNotice,
   refuseWholeDesign,
@@ -57,6 +58,8 @@ export function useBuildPlates({
   overhangs: readonly BedOverhang[];
   roundPlate: boolean;
   commitShapes: (next: WorkplaneShape[], selection?: string | string[] | null, message?: string) => void;
+  /** The editor's command boundary (L1-4): Arrange is composed from the document and the selection as they are now. */
+  editShapes: (label: string, compose: (current: readonly WorkplaneShape[], selected: readonly string[]) => { shapes: readonly WorkplaneShape[]; selectedIds?: string[]; message?: string; effects?: () => void } | { refused: string } | null) => "applied" | "unchanged" | "refused";
   updateWorkspace: (settings: { workspace: WorkplaneWorkspaceSettings; snap: GridSize }) => void;
   setNotice: (message: string, warn?: boolean) => void;
   /** Build 0130 (native): the plates (their number, names, order, and what stands on each) are the whole design's: unavailable while a group is being edited. True when refused (the notice is said). */
@@ -187,24 +190,36 @@ export function useBuildPlates({
   /** "Arrange on plates": the selection, or every body, row by row onto the plates, adding plates as needed. */
   const arrange = useCallback((only?: readonly string[]) => {
     if (refuseWholeDesign?.()) return { arranged: 0, plates: plateCount(workspaceRef.current), leftOver: [] as string[] };
-    const workspaceNow = workspaceRef.current;
-    const selection = only ? [...only] : selectedIdsRef.current;
-    const ids = new Set(selection.length ? selection : shapesRef.current.map((shape) => shape.id));
-    const packed = packOntoPlates(workspaceNow, shapesRef.current, ids, { round: roundPlate });
-    const moved = ids.size - packed.leftOver.length;
-    if (moved <= 0) {
-      setNotice(t("status.platesArrangeNothing"), true);
-      return { arranged: 0, plates: plateCount(workspaceNow), leftOver: packed.leftOver };
-    }
-    const names = Array.from({ length: packed.plateCount }, (_, index) => plateName(workspaceNow, index));
-    if (packed.plateCount !== plateCount(workspaceNow)) writePlates(names);
-    const leftOver = packed.leftOver.length ? ` ${t("status.platesArrangedLeftOver", { count: packed.leftOver.length })}` : "";
-    commitShapes(packed.shapes, selection, t("status.platesArranged", { count: moved, plates: packed.plateCount }) + leftOver);
-    setWanted(true);
-    setHidden(false);
-    frame(0, packed.plateCount - 1);
-    return { arranged: moved, plates: packed.plateCount, leftOver: packed.leftOver };
-  }, [commitShapes, frame, refuseWholeDesign, roundPlate, selectedIdsRef, setNotice, shapesRef, workspaceRef, writePlates]);
+    let result = { arranged: 0, plates: plateCount(workspaceRef.current), leftOver: [] as string[] };
+    const outcome = editShapes("arrange", (current, selectedNow) => {
+      const workspaceNow = workspaceRef.current;
+      const selection = only ? [...only] : [...selectedNow];
+      const ids = new Set(selection.length ? selection : current.map((shape) => shape.id));
+      const packed = packOntoPlates(workspaceNow, current as WorkplaneShape[], ids, { round: roundPlate });
+      const moved = ids.size - packed.leftOver.length;
+      if (moved <= 0) {
+        setNotice(t("status.platesArrangeNothing"), true);
+        result = { arranged: 0, plates: plateCount(workspaceNow), leftOver: packed.leftOver };
+        return null;
+      }
+      const names = Array.from({ length: packed.plateCount }, (_, index) => plateName(workspaceNow, index));
+      const leftOver = packed.leftOver.length ? ` ${t("status.platesArrangedLeftOver", { count: packed.leftOver.length })}` : "";
+      result = { arranged: moved, plates: packed.plateCount, leftOver: packed.leftOver };
+      return {
+        shapes: packed.shapes,
+        selectedIds: selection,
+        message: t("status.platesArranged", { count: moved, plates: packed.plateCount }) + leftOver,
+        // Only if the arrangement is accepted: the plates it needs are named, and shown.
+        effects: () => {
+          if (packed.plateCount !== plateCount(workspaceNow)) writePlates(names);
+          setWanted(true);
+          setHidden(false);
+          frame(0, packed.plateCount - 1);
+        },
+      };
+    });
+    return outcome === "applied" ? result : { ...result, arranged: 0 };
+  }, [editShapes, frame, refuseWholeDesign, roundPlate, setNotice, workspaceRef, writePlates]);
 
   const toggleBar = useCallback(() => {
     if (barOpen) {
