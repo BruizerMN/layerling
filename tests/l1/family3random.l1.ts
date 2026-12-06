@@ -31,13 +31,15 @@ class Model {
     this.index += 1;
   }
   private copyOf(thing: Thing): Thing { return { ...thing, id: `copy-${++this.copies}`, copy: true }; }
-  apply({ kind, id, value }: Step) {
+  apply(step: Step) {
+    const { kind, id, value } = step;
     const it = this.state.find((thing) => thing.id === id);
     const change = (patch: Partial<Thing>) => {
       if (it && (Object.keys(patch) as Array<keyof Thing>).some((k) => it[k] !== patch[k])) this.commit(this.state.map((thing) => (thing === it ? { ...it, ...patch } : thing)));
     };
     const held = Boolean(it && (it.locked || it.shapeLocked));
-    if (kind === "rename") { /* a name keeps its letter: the visible state of the model does not change, so no step is modelled */ }
+    // a name starts a new "letter" (what the object and its copies are called from now on); refused for Lock Properties
+    if (kind === "rename") { if (it && !it.shapeLocked) change({ letter: value ? `${id}${step.name}` : id }); }
     else if (kind === "lock") change({ locked: value });
     else if (kind === "hide") change({ hidden: value });
     else if (kind === "shield") { if (!(value && it?.locked)) change({ shapeLocked: value }); }
@@ -56,8 +58,8 @@ function sequence(seed: number, length: number): Step[] {
   const random = seeded(seed);
   const pick = <T,>(list: readonly T[]) => list[Math.floor(random() * list.length)];
   return Array.from({ length }, (_, i) => ({
-    kind: pick(["lock", "hide", "shield", "duplicate", "duplicate", "delete", "delete", "copy", "cut", "paste", "paste", "undo", "undo", "redo"] as const),
-    id: pick(IDS), value: random() < 0.5, name: `n${i}`,
+    kind: pick(["rename", "rename", "lock", "hide", "shield", "duplicate", "duplicate", "delete", "delete", "copy", "cut", "paste", "paste", "undo", "undo", "redo"] as const),
+    id: pick(IDS), value: random() < 0.8, name: `r${i}`,
   }));
 }
 
@@ -67,7 +69,8 @@ afterEach(() => app?.close());
 async function perform(step: Step, seen: () => Promise<unknown>) {
   const key = (name: string, shiftKey = false) => window.dispatchEvent(new KeyboardEvent("keydown", { key: name, code: name.length === 1 ? `Key${name.toUpperCase()}` : name, ctrlKey: name !== "Delete", shiftKey, bubbles: true, cancelable: true }));
   const { kind, id, value } = step;
-  if (kind === "lock") app.setLocked(id, value);
+  if (kind === "rename") app.rename(id, value ? `${id}${step.name}` : id);
+  else if (kind === "lock") app.setLocked(id, value);
   else if (kind === "hide") app.setHidden(id, value);
   else if (kind === "shield") app.send("objects.invoke", { op: "setShapeLocked", args: { id, value } });
   else if (kind === "undo" || kind === "redo") app.command(kind === "undo" ? "edit.undo" : "edit.redo");
