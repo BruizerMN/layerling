@@ -127,12 +127,26 @@ describe("C. a lock, a hide or a rename the screen has not drawn", () => {
     await app.settle(900);
     expect(await chain()).toEqual(["A[L] B C", "A B C"]);
   });
-  it("Hide then T: the hidden object keeps its flag and takes the change (as it always did)", async () => {
+  it("Hide then T: hiding leaves the selection, so T finds nothing to change (L1-V44)", async () => {
     await opened();
     app.setHidden("A", true);
     key("t");
     await app.settle(900);
-    expectViolation("L1-V44", await chain(), ["A[T,H] B C", "A[H] B C", "A B C"], ["A[T] B C", "A[H] B C", "A B C"]);
+    expectViolation("L1-V44", await chain(), ["A[H] B C", "A B C"], ["A[T] B C", "A[H] B C", "A B C"]);
+  });
+});
+
+describe("A2. Multicolor of a group", () => {
+  it("Shift+M after a rename of C: the rename is kept, the group takes the flag, one step each", async () => {
+    await opened(["A", "B"]);
+    app.send("ribbon.invoke", { toolId: "group" });
+    await app.settle(2500);
+    app.select((await app.ids()).Group);
+    await app.settle(400);
+    app.rename("C", "C2");
+    key("m", { shift: true });
+    await app.settle(900);
+    expect(await chain()).toEqual(["C2 Group*[M]", "C2 Group*", "C Group*", "A B C"]);
   });
 });
 
@@ -150,6 +164,16 @@ describe("D. the selection at the moment of the command (L1-V45)", () => {
     key("t");
     await app.settle(900);
     expectViolation("L1-V45", await chain(), ["A B[T] C[T]", "A B C"], ["A[T] B C", "A B C"]);
+  });
+});
+
+describe("D2. a selection made while nothing was drawn as selected (L1-V50)", () => {
+  it("T acts on an object selected just before it, though the screen still shows no selection", async () => {
+    await opened([]);
+    app.select("B");
+    key("t");
+    await app.settle(900);
+    expectViolation("L1-V50", await chain(), ["A B[T] C", "A B C"], ["A B C"]);
   });
 });
 
@@ -279,11 +303,16 @@ describe("G. editing sessions", () => {
     await app.settle(500);
     return walk((a) => a.x);
   }
-  it("a Solid on a solid during an Inspector drag leaves it one step (L1-V46)", async () => {
-    expectViolation("L1-V46", await dragWith(() => key("s")), [30, 20], [25, 20]);
+  it("an applied T during an Inspector drag ends the drag first: the drag is one step, the T another", async () => {
+    const widths = await dragWith(() => key("t"));
+    expect(widths).toEqual([25, 20]);
+    expect((await app.scene()).A).toBeDefined();
   });
-  it("a Solid on a solid does not split a held key's run (L1-V46)", async () => {
-    expectViolation("L1-V46", await heldKey(() => key("s")), [-37, -40], [-37, -38, -40]);
+  it("a Solid on a solid during an Inspector drag leaves it one step", async () => {
+    expect(await dragWith(() => key("s"))).toEqual([30, 20]);
+  });
+  it("a Solid on a solid does not split a held key's run", async () => {
+    expect(await heldKey(() => key("s"))).toEqual([-37, -40]);
   });
   it("a refused H (Lock Properties) does not split a held key's run", async () => {
     expect(await heldKey(() => key("h"), async () => { await settled(() => objects("setShapeLocked", { id: "A", value: true })); })).toEqual([-37, -40]);
@@ -300,6 +329,72 @@ describe("H. a package taken right after the command", () => {
     key("h");
     const saved = await app.save("recovery");
     expectViolation("L1-V47", nodes(saved).map(brief).join(" "), "A[hole] B2 C", "A[hole] B C");
+  });
+});
+
+/** How many Undos it takes to get back to the opening scene "A B C". */
+async function undosToStart(max = 8) {
+  for (let i = 0; i <= max; i += 1) {
+    if ((await scene()) === "A B C") return i;
+    await app.undo();
+  }
+  return -1;
+}
+describe("J. a command that changes nothing adds no Undo step", () => {
+  it("Solid on a solid that is transparent (L1-V49)", async () => {
+    await opened();
+    await settled(() => key("t"));
+    await settled(() => key("s"));
+    expectViolation("L1-V49", await undosToStart(), 1, 2);
+  });
+});
+
+describe("K. several commands before anything is drawn", () => {
+  it("different properties of the same objects, one after the other, each its own step", async () => {
+    await openedMulti();
+    app.hold();
+    key("h");
+    multi("multi.setColor", { color: "#112233" }, ["A", "B"]);
+    await new Promise((resolve) => setTimeout(resolve, 80)); // an act of the multi-selection panel is answered through the host's queue
+    key("t");
+    app.release();
+    await app.settle(900);
+    // the colour makes a solid of the hole, and T then makes the solids see-through
+    expect(await chain()).toEqual(["A#112233[T] B#112233[T] C", "A#112233 B#112233 C", "A[hole] B[hole] C", "A B C"]);
+  });
+  it("the same property on three objects selected one after the other", async () => {
+    await opened([]);
+    app.hold();
+    for (const id of ["A", "B", "C"]) {
+      app.select(id);
+      key("h");
+    }
+    app.release();
+    await app.settle(900);
+    expect(await chain()).toEqual(["A[hole] B[hole] C[hole]", "A[hole] B[hole] C", "A[hole] B C", "A B C"]);
+  });
+  it("a Cut, a Paste and then H: the pasted copy, which is selected, is the hole", async () => {
+    await opened();
+    app.hold();
+    key("x", { ctrl: true });
+    key("v", { ctrl: true });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    key("h");
+    app.release();
+    await app.settle(900);
+    expect(await chain()).toEqual(["B C A*[hole]", "B C A*", "B C", "A B C"]);
+  });
+  it("a colour, a Delete and an Undo of the Delete: the colour is still there", async () => {
+    await openedMulti();
+    app.hold();
+    multi("multi.setColor", { color: "#112233" }, ["A", "B"]);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    app.select("C");
+    app.command("edit.delete");
+    app.release();
+    await app.settle(700);
+    await app.undo();
+    expect(await scene()).toBe("A#112233 B#112233 C");
   });
 });
 

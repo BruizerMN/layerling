@@ -14,48 +14,6 @@
       "invariant": "I7",
       "mechanism": "M3",
       "stage": "L1-5"
-    },
-    {
-      "id": "L1-V42",
-      "title": "A selection property command (Solid/Hole, colour, transparency, updateShapesTogether) builds from the last drawn scene and loses an edit made just before it",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4"
-    },
-    {
-      "id": "L1-V43",
-      "title": "After a Delete or a Duplicate not yet drawn, a selection property command brings a deleted object back or loses the copy",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4"
-    },
-    {
-      "id": "L1-V44",
-      "title": "After a lock or hide not yet drawn, a selection property command undoes it (a locked object is changed and unlocked)",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4"
-    },
-    {
-      "id": "L1-V45",
-      "title": "A selection property command acts on the selection as last drawn, not the one made just before it",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4"
-    },
-    {
-      "id": "L1-V46",
-      "title": "A property command that changes nothing ends an Inspector drag or a held-key run",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4"
-    },
-    {
-      "id": "L1-V47",
-      "title": "A package taken right after a property command lacks the edit made just before it",
-      "invariant": "I1",
-      "mechanism": "M2",
-      "stage": "L1-4"
     }
   ],
   "randomInterleaved": {},
@@ -129,14 +87,9 @@
       "LayerlingEditor.tsx: separateSelectedParts -> commitShapes",
       "LayerlingEditor.tsx: separateSelectedParts -> commitShapes (2)",
       "LayerlingEditor.tsx: setArrayFitGap -> commitShapes",
-      "LayerlingEditor.tsx: setSelectionColor -> commitShapes",
-      "LayerlingEditor.tsx: setSelectionHoleMode -> commitShapes",
       "LayerlingEditor.tsx: snapSelected -> commitShapes",
       "LayerlingEditor.tsx: textureSelectedSurface -> commitShapes",
-      "LayerlingEditor.tsx: toggleSelectionMulticolor -> commitShapes",
-      "LayerlingEditor.tsx: toggleSelectionTransparency -> commitShapes",
       "LayerlingEditor.tsx: ungroupSelected -> commitShapes",
-      "LayerlingEditor.tsx: updateShapesTogether -> commitShapes",
       "LayerlingEditor.tsx: wrapSelectionAroundCylinder -> commitShapes"
     ],
     "wholeSceneWriters": [
@@ -153,7 +106,6 @@
       "components/LayerlingEditor.tsx: applyArrayTool -> commitShapes",
       "components/LayerlingEditor.tsx: applyArrayTool -> commitShapes (2)",
       "components/LayerlingEditor.tsx: applyArrayTool -> commitShapes (3)",
-      "components/LayerlingEditor.tsx: applyCustomFontToSelection -> commitShapes",
       "components/LayerlingEditor.tsx: applyCutOutTool -> commitShapes",
       "components/LayerlingEditor.tsx: applyDeleteFaceTool -> commitShapes",
       "components/LayerlingEditor.tsx: applyEdgeModifier -> commitShapes",
@@ -164,7 +116,6 @@
       "components/LayerlingEditor.tsx: applyMateFaces -> commitShapes (2)",
       "components/LayerlingEditor.tsx: applyMateFaces -> commitShapes (3)",
       "components/LayerlingEditor.tsx: applyPunchTool -> commitShapes",
-      "components/LayerlingEditor.tsx: applyShapeUpdate -> commitShapes",
       "components/LayerlingEditor.tsx: applyShapeUpdate -> writeHeld",
       "components/LayerlingEditor.tsx: applyShellTool -> commitShapes",
       "components/LayerlingEditor.tsx: applyShellTool -> commitShapes (2)",
@@ -312,16 +263,11 @@
       "components/LayerlingEditor.tsx: setArrayFitGap -> commitShapes",
       "components/LayerlingEditor.tsx: setGroupHoleDiameters -> commitShapes",
       "components/LayerlingEditor.tsx: setHullKeepHoles -> commitShapes",
-      "components/LayerlingEditor.tsx: setSelectionColor -> commitShapes",
-      "components/LayerlingEditor.tsx: setSelectionHoleMode -> commitShapes",
       "components/LayerlingEditor.tsx: snapSelected -> commitShapes",
       "components/LayerlingEditor.tsx: splitGridfinityPlate -> commitShapes",
       "components/LayerlingEditor.tsx: textureSelectedSurface -> commitShapes",
-      "components/LayerlingEditor.tsx: toggleSelectionMulticolor -> commitShapes",
-      "components/LayerlingEditor.tsx: toggleSelectionTransparency -> commitShapes",
       "components/LayerlingEditor.tsx: undo -> setShapes",
       "components/LayerlingEditor.tsx: ungroupSelected -> commitShapes",
-      "components/LayerlingEditor.tsx: updateShapesTogether -> commitShapes",
       "components/LayerlingEditor.tsx: wrapSelectionAroundCylinder -> commitShapes",
       "components/LayerlingEditor.tsx: writeHeld -> writeSessionRef.current",
       "components/LayerlingEditor.tsx: writeHeldShapeRef.current -> writeHeld",

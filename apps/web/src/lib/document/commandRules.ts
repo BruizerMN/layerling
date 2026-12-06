@@ -7,7 +7,7 @@
  * them is wider than before.
  */
 import { prepareContextCommit } from "@/lib/editingContext";
-import { holdsShapeLock, shapeLockBroken } from "@/lib/shapeLock";
+import { holdsShapeLock, patchFitsShapeLock, shapeLockBroken } from "@/lib/shapeLock";
 import { workplaneShapesEqual } from "@/lib/workplaneShapes";
 import type { WorkplaneShape } from "@/types/layerling";
 
@@ -32,6 +32,17 @@ export function objectLockBroken(before: readonly WorkplaneShape[], after: reado
       if (!OBJECT_LOCK_KEYS.has(key) && !same(shape[key], now[key])) return shape;
     }
   }
+  return null;
+}
+
+/**
+ * May this update of ONE object (an Inspector edit, a drag preview, a typed value) reach it, judged from the patch it asks for? Lock Object takes only the
+ * locks, visibility and the name, or a change that unlocks it too; Lock Properties takes only what `patchFitsShapeLock` lists. The same rule
+ * everywhere an object is updated by a patch (`applyShapeUpdate` and its previews); a command that builds a scene is judged by `reviewEdit` instead.
+ */
+export function patchRefusal(base: Pick<WorkplaneShape, "locked" | "shapeLocked"> | null | undefined, patch: Record<string, unknown>): "objectLocked" | "shapeLockRefused" | null {
+  if (base?.locked && patch.locked !== false && Object.keys(patch).some((key) => !OBJECT_LOCK_KEYS.has(key))) return "objectLocked";
+  if (base?.shapeLocked && !patchFitsShapeLock(patch)) return "shapeLockRefused";
   return null;
 }
 

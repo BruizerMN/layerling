@@ -302,9 +302,10 @@ import { useSketchNotes } from "@/lib/useSketchNotes";
 import { useEditorNotes } from "@/lib/useEditorNotes";
 import { DocumentStore, sameElements, type DocumentKey } from "@/lib/document/store";
 import { EditSessions } from "@/lib/document/editSessions";
-import { reviewEdit } from "@/lib/document/commandRules";
+import { reviewEdit, patchRefusal } from "@/lib/document/commandRules";
 import { SketchStore } from "@/lib/document/sketchStore";
 import { canonicalizeChanged } from "@/lib/document/canonicalOnce";
+import { colorPlan, holeModePlan, multicolorPlan, propertyPatchChangesNothing, selectionHoldRefusal, transparencyPlan, type PropertyPlan, type PropertyRefusal } from "@/lib/document/propertyCommands";
 import { DOCUMENT_CHANGE_RULES, freezeDocuments, recordSelectionInHistory, useDocumentSetter, useDocumentSnapshot, useDocumentView } from "@/lib/document/useDocumentStore";
 import { separatesBySketch, sketchOutlineParts } from "@/lib/sketchOutlineParts";
 import { sketchOutlineBounds } from "@/lib/sketchKeyring";
@@ -3100,7 +3101,13 @@ function withFlag(shapes: readonly WorkplaneShape[], ids: ReadonlySet<string>, f
   return shapes.map((shape) => (ids.has(shape.id) && Boolean(shape[flag]) !== value ? { ...shape, [flag]: flag === "shapeLocked" ? value || undefined : value } : shape));
 }
 
-const LOCKED_SHAPE_PATCH_KEYS = new Set(["locked", "shapeLocked", "hidden", "name"]);
+/** The notice of each reason a selection-property command did nothing (lib/document/propertyCommands.ts). */
+const PROPERTY_REFUSAL_KEYS: Record<PropertyRefusal, string> = {
+  selectFirst: "status.selectShapeFirst",
+  objectLocked: "status.objectLocked",
+  shapeLockRefused: "status.shapeLockRefused",
+  multicolorNeedsGroup: "status.multicolorNeedsGroup",
+};
 
 /** What update_object still takes for a part of locked shape, or a group holding one (#1277): where it is, how it turns, the locks. */
 const MCP_SHAPE_LOCK_PARAMS = new Set(["id", "editorNumber", "editorId", "timeoutMs", "x", "z", "elevation", "rotation", "rotationX", "rotationZ", "rotationPivot", "hidden", "transparent", "locked", "shapeLocked"]);
@@ -5973,6 +5980,16 @@ export function LayerlingEditor({
     });
   }, [commitShapes, documentStore, nativeDocument, setNotice]);
 
+  /** A command of the selection's properties (lib/document/propertyCommands.ts) through the boundary: the scene and the selection are the ones of NOW. */
+  const propertyEdit = useCallback((label: string, build: (current: readonly WorkplaneShape[], selected: readonly string[]) => PropertyPlan): EditOutcome => {
+    return editShapes(label, (current, selected) => {
+      const result = build(current, selected);
+      if (!result) return null;
+      if ("refused" in result) return { refused: t(PROPERTY_REFUSAL_KEYS[result.refused] as never) };
+      return { shapes: result.shapes, message: t(result.message.key, result.message.params as never) };
+    });
+  }, [editShapes]);
+
   // Several build plates side by side (Discussion #456): the bar, the active plate and what its buttons do.
   const buildPlates = useBuildPlates({
     workspace: workspaceSettings,
@@ -7604,16 +7621,11 @@ export function LayerlingEditor({
   const applyShapeUpdate = useCallback(
     (id: string, patch: ShapeUpdatePatch): InspectorUpdateOutcome => {
     return documentStore.transact("update", () => {
-      // A locked shape takes only locking, hiding and its name - or a change that unlocks it too.
-      const patchTarget = shapesRef.current.find((shape) => shape.id === id);
-      if (patchTarget?.locked && patch.locked !== false && Object.keys(patch).some((key) => !LOCKED_SHAPE_PATCH_KEYS.has(key))) {
-        setNotice(t("status.objectLocked"));
-        return { status: "refused", message: t("status.objectLocked") };
-      }
-      // A part of locked shape (#1277) takes where it is and the locks; a group holding one keeps its size.
-      if (patchTarget?.shapeLocked && !patchFitsShapeLock(patch)) {
-        setNotice(t("status.shapeLockRefused"));
-        return { status: "refused", message: t("status.shapeLockRefused") };
+      // The rule of what a locked object takes by a patch is one function (commandRules.ts), the one the drag previews use as well.
+      const refusal = patchRefusal(shapesRef.current.find((shape) => shape.id === id), patch);
+      if (refusal) {
+        setNotice(t(PROPERTY_REFUSAL_KEYS[refusal] as never));
+        return { status: "refused", message: t(PROPERTY_REFUSAL_KEYS[refusal] as never) };
       }
       const bakeTransform = Boolean(patch.bakeTransform);
       const cleanedPatch = cleanShapePatch(patch);
@@ -7642,7 +7654,7 @@ export function LayerlingEditor({
           }
 
           const canonical = shapeWithInspectorPatch(shape, cleanedPatch, bakeTransform);
-          if (workplaneShapesEqual(shape, canonical)) {
+          if (workplaneShapesEqual(shape, canonical) || propertyPatchChangesNothing(shape, canonical, cleanedPatch)) {
             return shape;
           }
           changed = true;
@@ -7661,20 +7673,23 @@ export function LayerlingEditor({
         return writeHeld(next) ? { status: "applied" } : { status: "refused", message: lastCommitRefusalRef.current };
       }
 
-      // `commitShapes` completes the session, after its checks.
-      const { changed, next } = applyPatch(shapesRef.current);
-      if (!changed) return { status: "unchanged" };
+      // A discrete edit goes through the command boundary like every other command (the patch is applied to the object as it is NOW; the boundary judges
+      // the result, completes any session after its checks, and changes nothing on a refusal).
       lastCommitRefusalRef.current = "";
-      return commitShapes(next, KEEP_SELECTION) ? { status: "applied" } : { status: "refused", message: lastCommitRefusalRef.current };
+      const outcome = editShapes("update", (current) => {
+        const { changed, next } = applyPatch(current);
+        return changed ? { shapes: next } : null;
+      });
+      return outcome === "applied" ? { status: "applied" } : outcome === "unchanged" ? { status: "unchanged" } : { status: "refused", message: lastCommitRefusalRef.current };
       }); // end of the "update" transaction
   },
-    [commitShapes, scheduleRevolveShapeUpdate, scheduleSketchFillUpdate, setNotice],
+    [editShapes, scheduleRevolveShapeUpdate, scheduleSketchFillUpdate, setNotice, writeHeld],
   );
   applyShapeUpdateRef.current = applyShapeUpdate;
   /** Build 0150: what a patch would make of an object, with the refusals of `applyShapeUpdate`, changing nothing: a drag computes each value from the object as it was when it began. */
   previewShapeUpdateRef.current = (base, patch) => {
-    if (base.locked && patch.locked !== false && Object.keys(patch).some((key) => !LOCKED_SHAPE_PATCH_KEYS.has(key))) return { refused: t("status.objectLocked") };
-    if (base.shapeLocked && !patchFitsShapeLock(patch)) return { refused: t("status.shapeLockRefused") };
+    const refusal = patchRefusal(base, patch);
+    if (refusal) return { refused: t(PROPERTY_REFUSAL_KEYS[refusal] as never) };
     const cleaned = cleanShapePatch(patch);
     // A body that is built again in the background cannot be dragged.
     if ((cleaned.sketchRevolve || cleaned.sketchProfile) && base.sketchProfile && base.sketchOperation !== "sweep") return { refused: "That value cannot be changed by dragging." };
@@ -7698,20 +7713,23 @@ export function LayerlingEditor({
   );
   writeOwnPivotRef.current = (shapeId, value) => updateShape(shapeId, { rotationPivot: value });
 
-  /** Changes to several shapes in one undo step, from the panel of a selection - "Fit module" for two gears (#645). */
+  /** Changes to several shapes in one undo step, from the panel of a selection - "Fit module" for two gears (#645). The objects are the ones the changes name; the selection decides what may be refused. */
   const updateShapesTogether = useCallback(
     (changes: readonly { id: string; patch: ShapeUpdatePatch }[], message?: string) => {
-      if (refuseBodyLockedSelection()) return;
-      const byId = new Map(changes.map((change) => [change.id, cleanShapePatch(change.patch)]));
-      const next = shapes.map((shape) => {
-        const patch = byId.get(shape.id);
-        if (!patch) return shape;
-        const canonical = shapeWithInspectorPatch(shape, patch);
-        return workplaneShapesEqual(shape, canonical) ? shape : canonical;
+      editShapes("update together", (current, selected) => {
+        const refusal = selectionHoldRefusal(current, selected);
+        if (refusal) return { refused: t(PROPERTY_REFUSAL_KEYS[refusal] as never) };
+        const byId = new Map(changes.map((change) => [change.id, cleanShapePatch(change.patch)]));
+        const next = current.map((shape) => {
+          const patch = byId.get(shape.id);
+          if (!patch) return shape;
+          const canonical = shapeWithInspectorPatch(shape, patch);
+          return workplaneShapesEqual(shape, canonical) ? shape : canonical;
+        });
+        return next.some((shape, index) => shape !== current[index]) ? { shapes: next, message } : null;
       });
-      if (next.some((shape, index) => shape !== shapes[index])) commitShapes(next, selectedIds, message);
     },
-    [commitShapes, refuseLockedSelection, selectedIds, shapes, refuseBodyLockedSelection],
+    [editShapes],
   );
 
   const deleteSelected = useCallback(() => {
@@ -10826,89 +10844,24 @@ export function LayerlingEditor({
     });
   }, [editShapes]);
 
-  const setSelectionHoleMode = useCallback(
-    (hole: boolean) => {
-      if (!hasSelection) {
-        setNotice(t("status.selectShapeFirst"));
-        return;
-      }
-      if (refuseBodyLockedSelection()) return;
-      const selected = new Set(selectedIds);
-      commitShapes(
-        shapes.map((shape) =>
-          selected.has(shape.id) && !bodyLocked(shape)
-            ? withHoleMode(shape, hole)
-            : shape,
-        ),
-        selectedIds,
-        hole ? t("status.selectionToHole") : t("status.selectionToSolid"),
-      );
-    },
-    [refuseLockedSelection, commitShapes, hasSelection, selectedIds, shapes, refuseBodyLockedSelection],
-  );
+  const setSelectionHoleMode = useCallback((hole: boolean) => {
+    propertyEdit(hole ? "hole" : "solid", (current, selected) => holeModePlan(current, selected, hole));
+  }, [propertyEdit]);
 
   /** The T key (#276): every selected part see-through, or, when any already is, every part opaque. */
   const toggleSelectionTransparency = useCallback(() => {
-    if (!hasSelection) {
-      setNotice(t("status.selectShapeFirst"));
-      return;
-    }
-    if (refuseLockedSelection()) return;
-    const selected = new Set(selectedIds);
-    const eligible = (shape: WorkplaneShape) => selected.has(shape.id) && !isNonSolidShape(shape);
-    const transparent = nextSelectionTransparency(shapes.filter(eligible));
-    if (transparent === null) return;
-    commitShapes(
-      shapes.map((shape) => (eligible(shape) && !shape.locked && !shape.hole ? { ...shape, transparent: transparent || undefined } : shape)),
-      selectedIds,
-      transparent ? t("status.selectionTransparent") : t("status.selectionOpaque"),
-    );
-  }, [refuseLockedSelection, commitShapes, hasSelection, selectedIds, shapes, refuseBodyLockedSelection]);
+    propertyEdit("transparency", transparencyPlan);
+  }, [propertyEdit]);
 
   /** Multicolor for the selected groups (Shift+M): each part in its own colour, or one colour for the group (#367). */
   const toggleSelectionMulticolor = useCallback(() => {
-    if (!hasSelection) {
-      setNotice(t("status.selectShapeFirst"));
-      return;
-    }
-    if (refuseLockedSelection()) return;
-    const selected = new Set(selectedIds);
-    const eligible = (shape: WorkplaneShape) => selected.has(shape.id) && !shape.locked && canToggleGroupColors(shape);
-    const groups = shapes.filter(eligible);
-    if (groups.length === 0) {
-      setNotice(t("status.multicolorNeedsGroup"));
-      return;
-    }
-    // If every group shows its parts' colours, switch to one colour; otherwise to the parts' colours.
-    const multicolor = !groups.every((shape) => groupShowsPartColors(shape));
-    commitShapes(
-      shapes.map((shape) => (eligible(shape) ? { ...shape, multicolor } : shape)),
-      selectedIds,
-      multicolor ? t("status.selectionMulticolor") : t("status.selectionOneColor"),
-    );
-  }, [refuseLockedSelection, commitShapes, hasSelection, selectedIds, shapes]);
+    propertyEdit("multicolor", multicolorPlan);
+  }, [propertyEdit]);
 
   /** One colour for every selected part (#183); a group shows it whole. */
-  const setSelectionColor = useCallback(
-    (color: string) => {
-      if (!hasSelection) {
-        setNotice(t("status.selectShapeFirst"));
-        return;
-      }
-      if (refuseBodyLockedSelection()) return;
-      const selected = new Set(selectedIds);
-      commitShapes(
-        shapes.map((shape) => {
-          if (!selected.has(shape.id) || isNonSolidShape(shape)) return shape;
-          const solid = withHoleMode(shape, false, colorForParts(shape, color));
-          return canonicalizeShape({ ...solid, color, ...(canToggleGroupColors(solid) ? { multicolor: false } : {}) });
-        }),
-        selectedIds,
-        t("status.selectionColored", { count: selected.size }),
-      );
-    },
-    [refuseLockedSelection, commitShapes, hasSelection, selectedIds, shapes, refuseBodyLockedSelection],
-  );
+  const setSelectionColor = useCallback((color: string) => {
+    propertyEdit("colour", (current, selected) => colorPlan(current, selected, color));
+  }, [propertyEdit]);
 
   // Cut: the objects reach the clipboard only when their removal is accepted, so a refused cut changes neither. The
   // clipboard is not part of the document's transaction: Undo brings the objects back and leaves the clipboard as it is.
@@ -14672,17 +14625,18 @@ export function LayerlingEditor({
 
   /** Puts a font of one's own on every selected text and on the letters of every selected bin with a text, as one step. */
   const applyCustomFontToSelection = useCallback((fontId: string) => {
-    if (refuseBodyLockedSelection()) return;
-    const selected = new Set(selectedIdsRef.current);
-    const targets = shapesRef.current.filter((shape) => selected.has(shape.id) && takesCustomFont(shape));
-    if (!targets.length) return;
-    const name = textFontLabel(fontId) ?? fontId;
-    commitShapes(
-      shapesRef.current.map((shape) => (selected.has(shape.id) && takesCustomFont(shape) ? canonicalizeShape(shape.kind === "text" ? { ...shape, font: fontId } : { ...shape, gridfinityLabelFont: fontId }) : shape)),
-      selectedIdsRef.current,
-      t("font.usedOnText", { name }),
-    );
-  }, [commitShapes, refuseBodyLockedSelection]);
+    editShapes("font", (current, selected) => {
+      const refusal = selectionHoldRefusal(current, selected);
+      if (refusal) return { refused: t(PROPERTY_REFUSAL_KEYS[refusal] as never) };
+      const chosen = new Set(selected);
+      if (!current.some((shape) => chosen.has(shape.id) && takesCustomFont(shape))) return null;
+      const name = textFontLabel(fontId) ?? fontId;
+      return {
+        shapes: current.map((shape) => (chosen.has(shape.id) && takesCustomFont(shape) ? canonicalizeShape(shape.kind === "text" ? { ...shape, font: fontId } : { ...shape, gridfinityLabelFont: fontId }) : shape)),
+        message: t("font.usedOnText", { name }),
+      };
+    });
+  }, [editShapes]);
 
   const startSimplifyTool = useCallback(() => {
     if (simplifyToolShape) {
@@ -21199,7 +21153,7 @@ export function LayerlingEditor({
       } else if (key === "s") {
         event.preventDefault();
         setSelectionHoleMode(false);
-      } else if (key === "t" && !shortcut && !event.altKey && hasSelection) {
+      } else if (key === "t" && !shortcut && !event.altKey && selectedIdsRef.current.length > 0) {
         event.preventDefault();
         toggleSelectionTransparency();
       } else if (key === "m" && event.shiftKey && !shortcut && !event.altKey) {
