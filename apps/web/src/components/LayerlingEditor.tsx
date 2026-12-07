@@ -20720,7 +20720,16 @@ export function LayerlingEditor({
   // exactly the functions its props hold (align dots, mirror axes, Lay flat's pick, Cruise's click, the plates bar), so that a test can give them the inputs the
   // viewport would: a click is a request that names a scene. It is the production path, not a parallel one (docs/VIEWPORT-VERIFICATION.md).
   const viewportHandlersRef = useRef<Record<string, unknown>>({});
-  viewportHandlersRef.current = { align: alignSelectionTo, mirror: mirrorSelectionAcross, layFlat: layFlatOnFace, carryDrop: dropCarried, arrange: buildPlates.arrange };
+  // The production handlers the L1 tests call where the native app reaches them through the viewport or a panel (decision 5: compiled out of every built bundle,
+  // the object included). Family 6 adds the panel handlers of the synchronous tools; each is the very closure the panel holds after the last render.
+  if (process.env.LAYERLING_L1_TEST === "1") {
+    viewportHandlersRef.current = {
+      align: alignSelectionTo, mirror: mirrorSelectionAcross, layFlat: layFlatOnFace, carryDrop: dropCarried, arrange: buildPlates.arrange,
+      wrap: wrapSelectionAroundCylinder, textBlock: makeTextBlock, iconTags: makeIconTags, removeTexture: removeSelectedSurfaceTexture,
+      portScrews: choosePortPresetWithScrewHoles, vaseAccessories: layOutVaseAccessories, scalePercent: scaleSelectionByPercent, moveInList: moveShapeInList,
+      addShape, plateMove: buildPlates.move, plateRemove: buildPlates.remove, toPlate: buildPlates.moveSelectionToPlate,
+    };
+  }
   useEffect(() => {
     if (process.env.LAYERLING_L1_TEST !== "1") return;
     (window as unknown as { __layerlingViewportHandlers?: unknown }).__layerlingViewportHandlers = viewportHandlersRef;

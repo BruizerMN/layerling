@@ -7,6 +7,27 @@
       "invariant": "I7",
       "mechanism": "M3",
       "stage": "L1-5"
+    },
+    {
+      "id": "L1-V71",
+      "title": "A tool writes the scene as last drawn and discards an edit accepted just before it (Add shape, Wrap around cylinder; the rendered writes of family 6)",
+      "invariant": "I3",
+      "mechanism": "M2",
+      "stage": "L1-4"
+    },
+    {
+      "id": "L1-V72",
+      "title": "A panel tool judges the selection as last drawn: a lock made just before is broken (Wrap reverts it; Text block and Port with screw holes replace the locked object)",
+      "invariant": "I2",
+      "mechanism": "M2",
+      "stage": "L1-4"
+    },
+    {
+      "id": "L1-V73",
+      "title": "Move to plate moves a locked object (its commit is not reviewed: Lock Object is never consulted)",
+      "invariant": "I2",
+      "mechanism": "unreviewed commit",
+      "stage": "L1-4"
     }
   ],
   "randomInterleaved": {},
