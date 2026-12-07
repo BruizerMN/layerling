@@ -6,7 +6,7 @@
  */
 import { afterEach, describe, expect, it } from "vitest";
 import { App, box, type Extras, type Saved } from "./harness";
-import { expectViolation } from "./ledger";
+import { expectViolation, listed } from "./ledger";
 
 let app: App;
 afterEach(() => app?.close());
@@ -200,6 +200,134 @@ describe("E. Visual Groups membership comes with the command, in the same step",
     ribbon("group");
     await app.settle(GEOMETRY);
     expect(await members()).toBe(before);
+  });
+});
+
+async function groupsByName(): Promise<Record<string, string>> {
+  app.send("visualGroups.watch", { watching: true });
+  await app.settle(500);
+  const payload = [...app.posts].reverse().find((post) => post.type === "visualGroups.state")!.payload as any;
+  app.send("visualGroups.watch", { watching: false });
+  return Object.fromEntries(payload.state.groups.map((g: any) => [g.name, g.id]));
+}
+const lastPick = () => [...app.posts].reverse().find((post) => post.type === "visualGroups.pick")?.payload as any;
+
+describe("I. Visual Groups conflict: the question, and what is true after it", () => {
+  async function conflict() {
+    await opened(["A", "B"]);
+    await settled(() => vg("assign", { objectIds: ["A"], newName: "V1" }), 400);
+    await settled(() => vg("assign", { objectIds: ["B"], newName: "V2" }), 400);
+    return groupsByName();
+  }
+  it("objects of different groups are asked about: the answer decides where the group goes", async () => {
+    const groups = await conflict();
+    ribbon("group");
+    await app.settle(800);
+    const pick = lastPick();
+    expect(pick?.operation).toBe("Group");
+    vg("pickResult", { requestId: pick.requestId, cancelled: false, groupId: groups.V2 });
+    await app.settle(GEOMETRY);
+    expect(await scene()).toBe("C Group(A,B)");
+    expect(await members()).toBe(JSON.stringify([["V1", 0], ["V2", 1]]));
+  });
+  it("Cancel stops the merge: nothing changes, no step", async () => {
+    await conflict();
+    ribbon("group");
+    await app.settle(800);
+    vg("pickResult", { requestId: lastPick().requestId, cancelled: true });
+    await app.settle(1200);
+    expect(await chain()).toEqual(["A B C"]);
+  });
+  it("an edit accepted while the question is open is in the group (the operands are read after the answer) (L1-V68)", async () => {
+    const groups = await conflict();
+    ribbon("group");
+    await app.settle(800);
+    app.rename("B", "B2");
+    vg("pickResult", { requestId: lastPick().requestId, cancelled: false, groupId: groups.V1 });
+    await app.settle(GEOMETRY);
+    expectViolation("L1-V68", (await chain())[0], "C Group(A,B2)", "C Group(A,B)");
+  });
+  it("a lock accepted while the question is open refuses the group, and the Visual Groups stay as they were (L1-V68)", async () => {
+    const groups = await conflict();
+    const before = await members();
+    ribbon("group");
+    await app.settle(800);
+    app.setLocked("B", true);
+    vg("pickResult", { requestId: lastPick().requestId, cancelled: false, groupId: groups.V1 });
+    await app.settle(GEOMETRY);
+    expectViolation("L1-V68", (await chain())[0], "A B[L] C", "C Group(A,B)");
+    if (!listed("L1-V68")) expect(await members()).toBe(before);
+  });
+});
+
+describe("J. Add to a group, Take out of a group (the Objects Sidebar's drops)", () => {
+  async function grouped() {
+    await opened(["A", "B"]);
+    await settled(() => ribbon("group"));
+    return (await app.ids()).Group;
+  }
+  it("a loose object dropped on the group joins it, one step, and an edit accepted a moment before is in it", async () => {
+    const group = await grouped();
+    app.rename("C", "C2");
+    objects("addToGroup", { ids: ["C"], groupId: group });
+    await app.settle(3000);
+    expect(await chain()).toEqual(["Group(A,B,C2)", "C2 Group(A,B)", "C Group(A,B)", "A B C"]);
+  });
+  it("a group with Lock Object takes nothing in", async () => {
+    const group = await grouped();
+    app.setLocked(group, true);
+    objects("addToGroup", { ids: ["C"], groupId: group });
+    await app.settle(2500);
+    expect((await chain())[0]).toBe("C Group[L](A,B)");
+  });
+  it("a locked object does not join a group", async () => {
+    const group = await grouped();
+    app.setLocked("C", true);
+    objects("addToGroup", { ids: ["C"], groupId: group });
+    await app.settle(2500);
+    expect((await chain())[0]).toBe("C[L] Group(A,B)");
+  });
+  it("a part taken out lies loose, one step, and Undo and Redo bring it back", async () => {
+    await opened(["A", "B", "C"]);
+    await settled(() => ribbon("group"), 3000);
+    const ids = await app.ids();
+    objects("takeOutOfGroup", { groupId: ids.Group, partId: ids.B, beforeId: null });
+    await app.settle(3000);
+    expect(await scene()).toBe("Group(A,C) B");
+    await app.undo();
+    expect(await scene()).toBe("Group(A,B,C)");
+    await app.redo();
+    expect(await scene()).toBe("Group(A,C) B");
+  });
+});
+
+describe("K. Group Editing and isolation", () => {
+  const four = () => [box("A", { x: -40 }), box("B"), box("C", { x: 40 }), box("D", { x: 80 })];
+  it("inside an open group, Group makes a group inside it, and Done keeps the hierarchy", async () => {
+    await opened(["A", "B", "C"], undefined, four());
+    await settled(() => ribbon("group"), 3000);
+    objects("openGroup", { rootId: (await app.ids()).Group, indices: [] });
+    await app.settle(2000);
+    const ids = await app.ids();
+    app.select(ids.A, ids.B);
+    await app.settle(500);
+    await settled(() => ribbon("group"), 3000);
+    expect(await app.outline()).toBe("D Group*(C,Group(A,B))");
+    objects("finishGroup");
+    await app.settle(3500);
+    expect(await scene()).toBe("D Group(Group(A,B),C)");
+  });
+  it("outside the open group nothing is grouped: the outer level is protected, and says so", async () => {
+    await opened(["A", "B"], undefined, four());
+    await settled(() => ribbon("group"), 3000);
+    objects("openGroup", { rootId: (await app.ids()).Group, indices: [] });
+    await app.settle(2000);
+    const before = await app.outline();
+    app.select("C", "D");
+    await app.settle(500);
+    ribbon("group");
+    await app.settle(2500);
+    expect(await app.outline()).toBe(before);
   });
 });
 
