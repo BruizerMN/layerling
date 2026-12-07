@@ -20577,6 +20577,17 @@ export function LayerlingEditor({
     return { key, rowId, shape: placed, placement, card: nestedFocusCard(nestedFocusTarget, displayShapeName(nestedFocusTarget.stored)), onRename: inContext ? undefined : renameNestedFocus, onEditGroup: inContext ? undefined : editNestedFocusGroup };
   }, [nestedFocusTarget, editNestedFocusGroup, renameNestedFocus, contextSelectableIds]);
 
+  // TEST HOOK (inert in the product: it needs `LAYERLING_L1_TEST`, which only the L1 test configuration sets, as it sets `LAYERLING_FREEZE_DOCUMENT`). The viewport's command handlers,
+  // exactly the functions its props hold (align dots, mirror axes, Lay flat's pick, Cruise's click, the plates bar), so that a test can give them the inputs the
+  // viewport would: a click is a request that names a scene. It is the production path, not a parallel one (docs/VIEWPORT-VERIFICATION.md).
+  const viewportHandlersRef = useRef<Record<string, unknown>>({});
+  viewportHandlersRef.current = { align: alignSelectionTo, mirror: mirrorSelectionAcross, layFlat: layFlatOnFace, carryDrop: dropCarried, arrange: buildPlates.arrange };
+  useEffect(() => {
+    if (process.env.LAYERLING_L1_TEST !== "1") return;
+    (window as unknown as { __layerlingViewportHandlers?: unknown }).__layerlingViewportHandlers = viewportHandlersRef;
+    return () => { delete (window as unknown as { __layerlingViewportHandlers?: unknown }).__layerlingViewportHandlers; };
+  }, []);
+
   // Build 0143 (Native Inspector, Stage 1b): the Inspector's whole-panel contexts for the native Inspector's bridge. Every function reads current state; the object is rebuilt each render
   // because the handlers it names are (they are the very ones the page's own Inspector calls).
   surfaceEnvRef.current = {
