@@ -3130,9 +3130,6 @@ const PROPERTY_REFUSAL_KEYS: Record<PropertyRefusal, string> = {
   multicolorNeedsGroup: "status.multicolorNeedsGroup",
 };
 
-/** What update_object still takes for a part of locked shape, or a group holding one (#1277): where it is, how it turns, the locks. */
-const MCP_SHAPE_LOCK_PARAMS = new Set(["id", "editorNumber", "editorId", "timeoutMs", "x", "z", "elevation", "rotation", "rotationX", "rotationZ", "rotationPivot", "hidden", "transparent", "locked", "shapeLocked"]);
-
 /** A preview of an intersection is not calculated for more triangles than this: it would stutter while a shape is moved (#372). */
 const INTERSECT_PREVIEW_MAX_TRIANGLES = 40000;
 const intersectPreviewTriangles = (shapes: WorkplaneShape[]) =>
@@ -7540,9 +7537,10 @@ export function LayerlingEditor({
         // Put in without a spot, it lands on the active build plate (#456).
         ...placementPatchForNewShape(shape, workplane, point ?? buildPlates.newShapeOrigin(workplane), sunk && onFace !== undefined),
       });
-      commitShapes([...shapes, nextShape], nextShape.id, t("status.shapeAdded", { name: shapeAssetLabel(asset) }));
+      // L1-4 family 6a (V71): added to the document as it is NOW, not to the scene of the last render.
+      editShapes("add shape", (current) => ({ shapes: [...current, nextShape], selectedIds: [nextShape.id], message: t("status.shapeAdded", { name: shapeAssetLabel(asset) }) }));
     },
-    [buildPlates, commitShapes, placementWorkplane, shapes],
+    [buildPlates, editShapes, placementWorkplane],
   );
 
   /** Sets the parts picked up with C down on the face (or the workplane) that was clicked, as one step. */
@@ -7884,14 +7882,16 @@ export function LayerlingEditor({
       return { ok: false as const, message };
     }
     const byId = new Map(result.patches.map((entry) => [entry.id, entry.patch]));
-    const next = shapesRef.current.map((shape) => {
+    const composedFrom = shapesRef.current;
+    const next = composedFrom.map((shape) => {
       const patch = byId.get(shape.id);
       return patch ? canonicalizeShape({ ...shape, ...patch }) : shape;
     });
     const skipped = ids.length - targets.length;
-    commitShapes(next, selectedIdsRef.current, t(skipped > 0 ? "status.scaledByPercentSkipped" : "status.scaledByPercent", { percent: Math.round(percent * 100) / 100, count: targets.length, skipped }));
+    const outcome = editShapes("scale by percent", (current) => (current === composedFrom ? { shapes: next, message: t(skipped > 0 ? "status.scaledByPercentSkipped" : "status.scaledByPercent", { percent: Math.round(percent * 100) / 100, count: targets.length, skipped }) } : null));
+    if (outcome === "refused") return { ok: false as const, message: lastCommitRefusalRef.current || t("status.objectLocked") };
     return { ok: true as const, count: targets.length, skipped };
-  }, [commitShapes]);
+  }, [editShapes]);
 
   const toggleScalePercentTool = useCallback(() => {
     if (scalePercentTool) {
@@ -7988,10 +7988,12 @@ export function LayerlingEditor({
     if (!arrayFitSpans || !arrayFitAxis) return;
     const shift = arrayFitShift(arrayFitSpans.piece, arrayFitSpans.body, gap);
     if (Math.abs(shift) < 1e-9) return;
-    const selected = new Set(selectedIds);
-    const moved = shapes.map((shape) => (!selected.has(shape.id) ? shape : arrayFitAxis === "x" ? { ...shape, x: shape.x + shift } : { ...shape, z: shape.z + shift }));
-    commitShapes(moved, selectedIds, undefined, "array-fit-gap");
-  }, [arrayFitAxis, arrayFitSpans, commitShapes, selectedIds, shapes]);
+    // L1-4 family 6a: the selection and the objects as they are NOW, judged at the boundary; a run of changes is still one step (the key run).
+    editShapes("array fit gap", (current, selected) => {
+      const ids = new Set(selected);
+      return { shapes: current.map((shape) => (!ids.has(shape.id) ? shape : arrayFitAxis === "x" ? { ...shape, x: shape.x + shift } : { ...shape, z: shape.z + shift })), keyRunKey: "array-fit-gap" };
+    });
+  }, [arrayFitAxis, arrayFitSpans, editShapes]);
 
   const duplicateShapeAt = useCallback((id: string, position: { x: number; z: number }) => {
     editShapes("duplicate at", (current) => {
@@ -10508,15 +10510,17 @@ export function LayerlingEditor({
       edgeModifier.preserveEdgeSize,
       createdAt,
     );
-    commitShapes(
-      shapes.map((shape) => shape.id === base.id ? modifiedShape : shape),
-      base.id,
-      edgeModifier.selectedEdgeIds.length === 1
+    // L1-4 family 6a: composed from the document as it is (not the last render), judged at the boundary; the tool goes on only if the step is taken.
+    const outcome = editShapes("edge treatment", (current) => ({
+      shapes: current.map((shape) => shape.id === base.id ? modifiedShape : shape),
+      selectedIds: [base.id],
+      message: edgeModifier.selectedEdgeIds.length === 1
         ? t(edgeModifier.kind === "fillet" ? "status.filletedOne" : edgeModifier.kind === "chamfillet" ? "status.chamfilletedOne" : "status.chamferedOne")
         : t(edgeModifier.kind === "fillet" ? "status.filletedMany" : edgeModifier.kind === "chamfillet" ? "status.chamfilletedMany" : "status.chamferedMany", {
             count: edgeModifier.selectedEdgeIds.length,
           }),
-    );
+    }));
+    if (outcome !== "applied") return;
     invalidateCadModifierSession();
     // The tool stays open for the next feature (#538): again on the new body, with the same kind and size and no edge
     // picked, as if it had been closed and opened anew. "Done", Esc or the cross closes it.
@@ -10526,7 +10530,7 @@ export function LayerlingEditor({
       preset: { kind: edgeModifier.kind, amount: edgeModifier.amount, chamferAngle: edgeModifier.chamferAngle, endAmount: edgeModifier.endAmount ?? null, concave: edgeModifier.concave === true, edgeIds: [] },
     };
     setEdgeEditRound((round) => round + 1);
-  }, [commitShapes, edgeModifier, invalidateCadModifierSession, shapes]);
+  }, [editShapes, edgeModifier, invalidateCadModifierSession]);
 
   /*
    * The largest size up to the refused one that the picked edges still take (Discussion #1635). On a click only, never by
@@ -10917,8 +10921,8 @@ export function LayerlingEditor({
     if (!target) return;
     const moved = moveShapeBefore(current, id, beforeId);
     if (moved === current) return;
-    commitShapes([...moved], selectedIdsRef.current, t("status.shapeMoved", { name: displayShapeName(target) }));
-  }, [commitShapes]);
+    editShapes("move in list", (now) => (now === current ? { shapes: [...moved], message: t("status.shapeMoved", { name: displayShapeName(target) }) } : null));
+  }, [editShapes]);
 
   const renameShapeById = useCallback((id: string, name: string) => {
     editShapes("rename", (current) => {
@@ -11135,7 +11139,8 @@ export function LayerlingEditor({
         if (!(axes.x || axes.y || axes.z)) return;
         // The tool stays open: a second pair may turn the body about the point that just landed.
         const landed = new THREE.Vector3(sourcePoint.point.x, sourcePoint.point.y, sourcePoint.point.z).add(pointMotion(sourcePoint.point, targetPoint.point, axes));
-        commitShapes(pointMatedShapes(shapes, sourceId, sourcePoint.point, targetPoint.point, axes), [sourceId], t("status.matedPoint"));
+        // L1-4 family 6a: composed from the document as it is, judged at the boundary; the tool moves on only if the step is taken.
+        if (editShapes("mate point", (current) => ({ shapes: pointMatedShapes(current as WorkplaneShape[], sourceId, sourcePoint.point, targetPoint.point, axes), selectedIds: [sourceId], message: t("status.matedPoint") })) !== "applied") return;
         setMateTool({ ...mateTool, ...nextPair, pair: 2, pivot: { x: landed.x, y: landed.y, z: landed.z } });
         return;
       }
@@ -11148,7 +11153,7 @@ export function LayerlingEditor({
         setNotice(t(pair === 2 ? "status.matePointOnPivot" : "status.matePointOnAxis"));
         return;
       }
-      commitShapes(pointTurnedShapes(shapes, sourceId, rotation, pivot), [sourceId], t("status.matePointTurned"));
+      if (editShapes("mate turn", (current) => ({ shapes: pointTurnedShapes(current as WorkplaneShape[], sourceId, rotation, pivot), selectedIds: [sourceId], message: t("status.matePointTurned") })) !== "applied") return;
       if (pair === 2) {
         // The third pair turns about the line the first two fixed: from the pivot through the second target.
         setMateTool({ ...mateTool, ...nextPair, pair: 3, axisPoint: targetPoint.point });
@@ -11160,8 +11165,8 @@ export function LayerlingEditor({
     if (!mateTool?.source || !mateTool.target) return;
     const { source, target, mode, gap } = mateTool;
     setMateTool(null);
-    commitShapes(matedShapes(shapes, source, target, mode, gap), [source.shapeId], t("status.mated"));
-  }, [commitShapes, mateTool, shapes]);
+    editShapes("mate faces", (current) => ({ shapes: matedShapes(current as WorkplaneShape[], source, target, mode, gap), selectedIds: [source.shapeId], message: t("status.mated") }));
+  }, [editShapes, mateTool]);
 
   // The tool belongs to the body it was started for.
   useEffect(() => {
@@ -11674,8 +11679,8 @@ export function LayerlingEditor({
       refuseLockedSelection();
       return;
     }
-    commitShapes(shapesRef.current.map((shape) => (shape.id === source.id ? { ...shape, paint: undefined } : shape)), source.id, t("status.paintCleared"));
-  }, [commitShapes, paintTool, refuseLockedSelection]);
+    editShapes("clear paint", (current) => ({ shapes: current.map((shape) => (shape.id === source.id ? { ...shape, paint: undefined } : shape)), selectedIds: [source.id], message: t("status.paintCleared") }));
+  }, [editShapes, paintTool, refuseLockedSelection]);
 
   // The tool belongs to the body it was started for, and gives way to the tools that pick faces or open panels of their own.
   useEffect(() => {
@@ -12661,13 +12666,20 @@ export function LayerlingEditor({
    * two screw holes become one group in its place, selected, in one step to undo.
    */
   const choosePortPresetWithScrewHoles = useCallback((patch: Partial<WorkplaneShape>) => {
-    const port = selectedShapes.length === 1 ? selectedShape : null;
-    if (!port || bodyLocked(port) || !shapesRef.current.some((shape) => shape.id === port.id)) return;
+    // L1-4 family 6a (V72): the port as it is NOW; a lock made since the panel was drawn refuses.
+    const [port] = selectedNow();
+    if (selectedIdsRef.current.length !== 1 || !port) return;
+    if (bodyLocked(port)) { setNotice(t("status.objectLocked")); return; }
     const group = portWithScrewHolesGroup(canonicalizeShape({ ...port, ...patch }));
     if (!group) return;
-    placeReplacementRef.current([port.id], [group.id]);
-    commitShapes(shapesRef.current.map((shape) => (shape.id === port.id ? group : shape)), group.id, t("status.portScrewHolesAdded"));
-  }, [commitShapes, selectedShape, selectedShapes.length]);
+    editShapes("port with screw holes", (current) => ({
+      shapes: current.map((shape) => (shape.id === port.id ? group : shape)),
+      selectedIds: [group.id],
+      message: t("status.portScrewHolesAdded"),
+      // Visual Groups: the group takes the port's place, only if the step is accepted.
+      effects: () => placeReplacementRef.current([port.id], [group.id]),
+    }));
+  }, [editShapes, selectedNow]);
 
   /**
    * A key ring tab of its own (#598) fixed to the nearest tag in one click, where it was put: the
@@ -14179,26 +14191,28 @@ export function LayerlingEditor({
   }, []);
 
   const wrapSelectionAroundCylinder = useCallback((diameter: number, inward: boolean) => {
-    if (selectedShapes.length !== 1 || !selectedShape) {
+    // L1-4 family 6a (V71, V72): the selection and the object as they are NOW; composed from the document, judged at the boundary.
+    const [target] = selectedNow();
+    if (selectedIdsRef.current.length !== 1 || !target) {
       setNotice(t("status.selectOneToWrap"));
       return;
     }
-    if (!canWrapAroundCylinder(selectedShape)) {
-      setNotice(t(bodyLocked(selectedShape) ? "status.objectLocked" : selectedShape.cylinderWrap ? "status.alreadyWrapped" : "status.selectOneToWrap"));
+    if (!canWrapAroundCylinder(target)) {
+      setNotice(t(bodyLocked(target) ? "status.objectLocked" : target.cylinderWrap ? "status.alreadyWrapped" : "status.selectOneToWrap"));
       return;
     }
-    const wrapped = cylinderWrappedShape(selectedShape, diameter, inward);
+    const wrapped = cylinderWrappedShape(target, diameter, inward);
     if (typeof wrapped === "string") {
-      setNotice(cylinderWrapErrorText(wrapped, selectedShape, diameter));
+      setNotice(cylinderWrapErrorText(wrapped, target, diameter));
       return;
     }
     const workspace = workspaceSettingsRef.current;
-    commitShapes(
-      shapes.map((shape) => (shape.id === selectedShape.id ? wrapped : shape)),
-      [wrapped.id],
-      t(inward ? "status.wrappedInward" : "status.wrappedAround", { diameter: `${formatLengthMm(diameter, workspace.accuracy)} ${lengthDisplayUnit(workspace).label}` }),
-    );
-  }, [commitShapes, cylinderWrapErrorText, selectedShape, selectedShapes.length, shapes]);
+    editShapes("wrap around cylinder", (current) => ({
+      shapes: current.map((shape) => (shape.id === target.id ? wrapped : shape)),
+      selectedIds: [wrapped.id],
+      message: t(inward ? "status.wrappedInward" : "status.wrappedAround", { diameter: `${formatLengthMm(diameter, workspace.accuracy)} ${lengthDisplayUnit(workspace).label}` }),
+    }));
+  }, [editShapes, cylinderWrapErrorText, selectedNow]);
 
   /**
    * Lays a surface texture onto the selected body. The texture is computed on its worker; when the
@@ -14308,19 +14322,21 @@ export function LayerlingEditor({
 
   /** Takes the texture off the selected body: the body under it comes back, where the textured one stands. */
   const removeSelectedSurfaceTexture = useCallback(() => {
-    if (selectedShapes.length !== 1 || !selectedShape) return;
-    if (bodyLocked(selectedShape)) {
+    // L1-4 family 6a: the body as it is NOW; composed from the document, judged at the boundary.
+    const [target] = selectedNow();
+    if (selectedIdsRef.current.length !== 1 || !target) return;
+    if (bodyLocked(target)) {
       setNotice(t("status.objectLocked"));
       return;
     }
-    const under = shapeUnderSurfaceTexture(selectedShape);
+    const under = shapeUnderSurfaceTexture(target);
     if (!under) {
       setNotice(t("status.alreadyTextured"));
       return;
     }
-    const pattern = surfacePatternLabel(selectedShape.surfaceTexture?.pattern ?? "knurl");
-    commitShapes(sceneWithSurfaceBody(shapesRef.current, selectedShape.id, under, null), [under.id], t("status.surfaceRemoved", { pattern }));
-  }, [commitShapes, selectedShape, selectedShapes.length]);
+    const pattern = surfacePatternLabel(target.surfaceTexture?.pattern ?? "knurl");
+    editShapes("remove surface texture", (current) => ({ shapes: sceneWithSurfaceBody(current as WorkplaneShape[], target.id, under, null), selectedIds: [under.id], message: t("status.surfaceRemoved", { pattern }) }));
+  }, [editShapes, selectedNow]);
 
   /**
    * A Swallowtail plate's keys (#1061), laid flat in a row in front of it, 4 mm apart, as sketch bodies ready to print: one for
@@ -14393,16 +14409,18 @@ export function LayerlingEditor({
    * and the kinds asked for that this vase does not allow.
    */
   const layOutVaseAccessories = useCallback((vaseId: string) => {
-    const { shapes, parts, missing } = sceneWithVaseAccessories(shapesRef.current, vaseId, (vase, accessory) => `${displayShapeName(vase)} – ${vaseAccessoryName(accessory)}`);
+    const composedFrom = shapesRef.current;
+    const { shapes, parts, missing } = sceneWithVaseAccessories(composedFrom, vaseId, (vase, accessory) => `${displayShapeName(vase)} – ${vaseAccessoryName(accessory)}`);
     // Asked for but not possible with this vase (an insert through a narrow neck): said, not left out silently.
     const missingText = missing.length ? t("status.vaseAccessoriesMissing", { parts: missing.map(vaseAccessoryKindName).join(", ") }) : "";
     if (!parts.length) {
       setNotice(missingText || t("status.vaseNoAccessories"));
       return { parts, missing };
     }
-    commitShapes(shapes, parts.map((part) => part.id), [t("status.vaseAccessoriesMade", { count: parts.length }), missingText].filter(Boolean).join(" "));
-    return { parts, missing };
-  }, [commitShapes]);
+    // L1-4 family 6a: composed from the document in this same run, judged at the boundary (a locked accessory laid out before is not removed).
+    const outcome = editShapes("vase accessories", (current) => (current === composedFrom ? { shapes, selectedIds: parts.map((part) => part.id), message: [t("status.vaseAccessoriesMade", { count: parts.length }), missingText].filter(Boolean).join(" ") } : null));
+    return outcome === "applied" ? { parts, missing } : { parts: [], missing, refused: lastCommitRefusalRef.current || undefined };
+  }, [editShapes]);
 
   /** The selected name tag as its panel shows it: words, font and layers read from its layers as they stand (#215). */
   const selectedNameTag = useMemo(
@@ -14465,14 +14483,21 @@ export function LayerlingEditor({
    * one above, aligned left, centred or right. All of them are selected afterwards, so they move as one.
    */
   const makeTextBlock = useCallback((lines: string[], options: TextBlockOptions) => {
-    if (selectedShapes.length !== 1 || !offersTextBlock(selectedShape) || lines.length === 0) return;
-    const block = textBlockFor(selectedShape, lines, options);
+    // L1-4 family 6a (V72): the text as it is NOW; a lock made since the panel was drawn refuses (the boundary judges the replacement too).
+    const [target] = selectedNow();
+    if (selectedIdsRef.current.length !== 1 || !target || lines.length === 0) return;
+    if (bodyLocked(target)) { setNotice(t("status.objectLocked")); return; }
+    if (!offersTextBlock(target)) return;
+    const block = textBlockFor(target, lines, options);
     if (!block.length) return;
-    const index = shapesRef.current.findIndex((shape) => shape.id === selectedShape.id);
-    const next = [...shapesRef.current];
-    next.splice(index < 0 ? next.length : index, index < 0 ? 0 : 1, ...block);
-    commitShapes(next, block.map((line) => line.id), t("status.textBlockMade", { count: block.length }));
-  }, [commitShapes, selectedShape, selectedShapes.length]);
+    editShapes("text block", (current) => {
+      const index = current.findIndex((shape) => shape.id === target.id);
+      if (index < 0) return { refused: t("status.selectShapeFirst") };
+      const next = [...current];
+      next.splice(index, 1, ...block);
+      return { shapes: next, selectedIds: block.map((line) => line.id), message: t("status.textBlockMade", { count: block.length }) };
+    });
+  }, [editShapes, selectedNow]);
 
   /** The selected icon tag, or a sketch body that can become one, as its card shows it. */
   const selectedIconStack = useMemo(
@@ -14543,15 +14568,19 @@ export function LayerlingEditor({
 
   /** `count` tags like the selected one in a grid on the plate's middle; the first is the tag itself. */
   const makeIconTags = useCallback((count: number) => {
-    if (selectedShapes.length !== 1 || !selectedShape || !offersIconLayers(selectedShape)) return;
+    // L1-4 family 6a: the tag as it is NOW (a lock made since the card was drawn refuses).
+    const [target] = selectedNow();
+    if (selectedIdsRef.current.length !== 1 || !target) return;
+    if (bodyLocked(target)) { setNotice(t("status.objectLocked")); return; }
+    if (!offersIconLayers(target)) return;
     const plate = workspaceSettingsRef.current;
-    const tags = iconTagCopies(selectedShape, count, { width: plate.width, depth: plate.depth });
-    commitShapes(
-      [...shapesRef.current.filter((shape) => shape.id !== selectedShape.id), ...tags],
-      tags.map((tag) => tag.id),
-      t("status.iconTagsMade", { count: tags.length }),
-    );
-  }, [commitShapes, selectedShape, selectedShapes.length]);
+    const tags = iconTagCopies(target, count, { width: plate.width, depth: plate.depth });
+    editShapes("icon tags", (current) => ({
+      shapes: [...current.filter((shape) => shape.id !== target.id), ...tags],
+      selectedIds: tags.map((tag) => tag.id),
+      message: t("status.iconTagsMade", { count: tags.length }),
+    }));
+  }, [editShapes, selectedNow]);
 
   /** Another SVG on the selected icon tag: its layers, width and place stay, the icon and the name change. */
   const replaceIconSvg = useCallback(async (file: File) => {
@@ -14852,16 +14881,20 @@ export function LayerlingEditor({
 
   const applySimplifyTool = useCallback((positions: number[], keepEdges: boolean) => {
     const target = simplifyToolShape;
-    if (!target?.importedMesh || bodyLocked(target)) return;
+    if (!target?.importedMesh) return;
+    // L1-4 family 6a: the body as it is NOW (a lock made since the tool was drawn refuses); composed from the document, judged at the boundary.
+    if (bodyLocked(shapesRef.current.find((shape) => shape.id === target.id) ?? target)) { setNotice(t("status.objectLocked")); return; }
     const simplified = simplifiedMeshShape(target, positions);
     if (!simplified?.importedMesh) return;
-    commitShapes(
-      shapes.map((shape) => (shape.id === target.id ? simplified : shape)),
-      [simplified.id],
-      t(keepEdges ? "status.meshSimplifiedEdgesKept" : "status.meshSimplified", { before: formatTriangleCount(target.importedMesh.triangleCount), after: formatTriangleCount(simplified.importedMesh.triangleCount) }),
-    );
+    const message = t(keepEdges ? "status.meshSimplifiedEdgesKept" : "status.meshSimplified", { before: formatTriangleCount(target.importedMesh.triangleCount), after: formatTriangleCount(simplified.importedMesh.triangleCount) });
+    const outcome = editShapes("simplify mesh", (current) => ({
+      shapes: current.map((shape) => (shape.id === target.id ? simplified : shape)),
+      selectedIds: [simplified.id],
+      message,
+    }));
+    if (outcome !== "applied") return;
     setSimplifyToolId(null);
-  }, [commitShapes, shapes, simplifyToolShape]);
+  }, [editShapes, simplifyToolShape]);
 
   const separateSelectedParts = useCallback(() => {
     const chosen = selectedNow();
@@ -15292,6 +15325,23 @@ export function LayerlingEditor({
     const params = command.params ?? {};
     const currentShapes = () => shapesRef.current;
     const findShape = (id: unknown) => (typeof id === "string" ? currentShapes().find((shape) => shape.id === id) ?? null : null);
+    /**
+     * L1-4 family 6a: every MCP write is a command at the boundary (`editShapes`), judged exactly as the app's own commands are: history view, editing
+     * context, Lock Object, Lock Properties, removal, declared replacements. A refusal is this command's error, in MCP's own response; nothing else of MCP's
+     * invocation or answers changes. Each site hands in the scene it composed from the document in the SAME synchronous run as this call (audited site by
+     * site: docs/L1-4-FAMILY6-CENSUS.md §4), so the boundary judges it against exactly the document it was composed from.
+     */
+    const mcpCommit = (next: readonly WorkplaneShape[], selection: string | readonly string[] | null, message?: string, declared: { replaces?: readonly Replacement[] } = {}) => {
+      lastCommitRefusalRef.current = "";
+      const outcome = editShapes(`mcp ${command.action}`, () => ({
+        shapes: next,
+        selectedIds: selection === null ? [] : typeof selection === "string" ? [selection] : [...selection],
+        message,
+        ...declared,
+      }));
+      if (outcome === "refused") throw new Error(lastCommitRefusalRef.current || "The change was refused");
+      return outcome;
+    };
 
     try {
       lastMcpErrorRef.current = null;
@@ -15609,10 +15659,10 @@ export function LayerlingEditor({
         if (committedShape.kind === "port" && params.portScrewHoles === true && !withScrewHoles) throw new Error("portScrewHoles needs a port opening whose socket has screw holes (portPreset dsub9)");
         if (params.gridfinityKeys === true && gridfinitySwallowtailKeyCount({ ...committedShape, depth: shapeDepth(committedShape) }) === 0) throw new Error(MCP_GRIDFINITY_KEYS_NEEDS);
         if (withScrewHoles) {
-          commitShapes([...currentShapes(), withScrewHoles], withScrewHoles.id, t("status.shapeAddedMcp", { name: displayShapeName(withScrewHoles) }));
+          mcpCommit([...currentShapes(), withScrewHoles], withScrewHoles.id, t("status.shapeAddedMcp", { name: displayShapeName(withScrewHoles) }));
           return { object: mcpShapeSummary(withScrewHoles) };
         }
-        commitShapes([...currentShapes(), committedShape], committedShape.id, t("status.shapeAddedMcp", { name: displayShapeName(committedShape) }));
+        mcpCommit([...currentShapes(), committedShape], committedShape.id, t("status.shapeAddedMcp", { name: displayShapeName(committedShape) }));
         if (committedShape.kind === "vase" && params.vaseParts === true) {
           const { parts, missing } = layOutVaseAccessories(committedShape.id);
           return { object: mcpShapeSummary(committedShape), parts: parts.map(mcpShapeSummary), ...(missing.length ? { notPossible: missing } : {}) };
@@ -15677,7 +15727,7 @@ export function LayerlingEditor({
           locked: false,
           hidden: false,
         } satisfies WorkplaneShape);
-        commitShapes([...currentShapes(), shape], shape.id, t("status.shapeImportedMcp", { name: displayShapeName(shape) }));
+        mcpCommit([...currentShapes(), shape], shape.id, t("status.shapeImportedMcp", { name: displayShapeName(shape) }));
         return { object: mcpShapeSummary(shape) };
       }
 
@@ -15688,22 +15738,6 @@ export function LayerlingEditor({
         // die Werte an seiner Urform - sonst kennt das Netz weder Durchmesser
         // noch Seitenzahl, und der Befehl faellt still unter den Tisch.
         const target = shapeWithParametricSource(gefunden);
-        // Ein gesperrtes Objekt bleibt unantastbar - es sei denn, der Befehl
-        // hebt die Sperre gerade auf. Sonst fuehrt von aussen kein Weg zurueck:
-        // Sperren kann die Oberflaeche, entsperren konnte hier bisher niemand.
-        if (target.locked && params.locked !== false) {
-          throw new Error("Unlock the object before updating it, or pass locked: false");
-        }
-        // Lock shape (#1277): where it stands and how it turns may change, nothing else - unless the call unlocks the shape too.
-        const unlocksShapeFully = params.shapeLocked === false && target.shapeLocked && !target.groupedShapes?.some(holdsShapeLock);
-        if (holdsShapeLock(target) && !unlocksShapeFully) {
-          const refused = Object.keys(params).filter((key) => params[key] !== undefined && !MCP_SHAPE_LOCK_PARAMS.has(key));
-          if (refused.length) {
-            throw new Error(target.shapeLocked
-              ? `The shape of this object is locked: it can be moved and turned, but ${refused.join(", ")} would change it. Pass shapeLocked: false to change it.`
-              : `This group holds a part whose shape is locked: it can be moved and turned, but ${refused.join(", ")} would change that part. Unlock the part's shape first.`);
-          }
-        }
         const patch: ShapeUpdatePatch = {};
         const rotationWasRequested = [params.rotation, params.rotationX, params.rotationZ].some(
           (value) => typeof value === "number" && Number.isFinite(value),
@@ -15892,9 +15926,14 @@ export function LayerlingEditor({
           return rotationWasRequested ? canonicalizeShape(bakeShapeTransformIntoMesh(canonical)) : canonical;
         });
         let updated = nextShapes.find((shape) => shape.id === target.id) as WorkplaneShape;
+        // L1-4 family 6a: the locks are judged by the app's own rule (patchRefusal, the Inspector's) and then by the boundary (a group holding a part with
+        // Lock Properties included), no longer by a table of MCP's own. Lock Object takes the locks, visibility and the name, as it does in the app.
+        const lockRefusal = patchRefusal(target, cleanShapePatch(patch) as Record<string, unknown>);
+        if (lockRefusal === "objectLocked") throw new Error("Unlock the object before updating it, or pass locked: false");
+        if (lockRefusal === "shapeLockRefused") throw new Error("The shape of this object is locked: it can be moved and turned, but not changed. Pass shapeLocked: false to change it.");
         mcpGridfinitySplitCheck({ ...updated, depth: shapeDepth(updated) }, params, printerPresetById(workspaceSettingsRef.current.printer));
         if (params.gridfinityKeys === true && gridfinitySwallowtailKeyCount({ ...updated, depth: shapeDepth(updated) }) === 0) throw new Error(MCP_GRIDFINITY_KEYS_NEEDS);
-        commitShapes(nextShapes, target.id, t("status.shapeUpdatedMcp", { name: displayShapeName(updated) }));
+        mcpCommit(nextShapes, target.id, t("status.shapeUpdatedMcp", { name: displayShapeName(updated) }));
         // A group that keeps its holes and small parts is built again at its new size (#526); the answer waits for it.
         const keepingParts = groupsToKeepParts(new Map([[target.id, target]]), [updated]);
         if (keepingParts.length) {
@@ -15907,7 +15946,7 @@ export function LayerlingEditor({
           : null;
         if (fillProfile) {
           updated = await rebuildSketchBodyFill(target.id, fillProfile);
-          commitShapes(currentShapes().map((shape) => shape.id === target.id ? updated : shape), target.id, t("status.sketchUpdated"));
+          mcpCommit(currentShapes().map((shape) => shape.id === target.id ? updated : shape), target.id, t("status.sketchUpdated"));
         }
         // Another kind of body from the same sketch (#655), as the sketch's badge makes it.
         const operationRequest = params.sketchOperation;
@@ -15920,7 +15959,7 @@ export function LayerlingEditor({
             const rebuilt = await sketchBodyAsOperation(updated, profile, operationRequest);
             if (!rebuilt) throw new Error(t("status.closeProfile"));
             updated = rebuilt;
-            commitShapes(currentShapes().map((shape) => shape.id === target.id ? rebuilt : shape), target.id, t("status.sketchUpdated"));
+            mcpCommit(currentShapes().map((shape) => shape.id === target.id ? rebuilt : shape), target.id, t("status.sketchUpdated"));
           }
         }
         // How finely an exact revolved body is cut into facets (Discussion #1426), as its Smoothness field sets it.
@@ -15933,7 +15972,7 @@ export function LayerlingEditor({
             const rebuilt = await revolvedShapeWithSettings(target.id, settings);
             if (!rebuilt) throw new Error(t("status.revolveSettingsFailed"));
             updated = rebuilt;
-            commitShapes(currentShapes().map((shape) => shape.id === target.id ? rebuilt : shape), target.id, t("status.revolveUpdated"));
+            mcpCommit(currentShapes().map((shape) => shape.id === target.id ? rebuilt : shape), target.id, t("status.revolveUpdated"));
           }
         }
         if (updated.kind === "vase" && params.vaseParts === true) {
@@ -16033,7 +16072,7 @@ export function LayerlingEditor({
           axisPoint = to;
           turns.push({ pair, degrees: Number((2 * Math.acos(Math.min(1, Math.abs(rotation.w))) * 180 / Math.PI).toFixed(3)) });
         }
-        commitShapes(nextShapes, [mover.id], t(turns.length ? "status.matePointTurned" : "status.matedPoint"));
+        mcpCommit(nextShapes, [mover.id], t(turns.length ? "status.matePointTurned" : "status.matedPoint"));
         return {
           mode: "point",
           axes: named,
@@ -16081,7 +16120,7 @@ export function LayerlingEditor({
           const source = roundOf(mover, params.facePoint, "facePoint");
           const goal = roundOf(target, params.targetFacePoint, "targetFacePoint");
           const nextShapes = matedShapes(all, source, goal, "concentric", 0);
-          commitShapes(nextShapes, [mover.id], t("status.mated"));
+          mcpCommit(nextShapes, [mover.id], t("status.mated"));
           const axisSummary = (axis: NonNullable<FacePick["axis"]>) => ({
             point: { x: Number(axis.point.x.toFixed(4)), z: Number(axis.point.z.toFixed(4)), elevation: Number(axis.point.y.toFixed(4)) },
             direction: [axis.direction.x, axis.direction.y, axis.direction.z].map((value) => Number(value.toFixed(6))),
@@ -16097,7 +16136,7 @@ export function LayerlingEditor({
         const mode: MateMode = params.mode === "flush" ? "flush" : "against";
         const gap = typeof params.gap === "number" && Number.isFinite(params.gap) ? params.gap : 0;
         const nextShapes = matedShapes(all, faceOf(mover, params.face, "face"), faceOf(target, params.targetFace, "targetFace"), mode, gap);
-        commitShapes(nextShapes, [mover.id], t("status.mated"));
+        mcpCommit(nextShapes, [mover.id], t("status.mated"));
         return { mode, gap, object: mcpShapeSummary(nextShapes.find((shape) => shape.id === mover.id) as WorkplaneShape) };
       }
 
@@ -16155,7 +16194,7 @@ export function LayerlingEditor({
         const normal = nearestFaceNormal(reference, direction);
         if (!normal) throw new Error("lay_flat found no face on that object");
         const nextShapes = laidFlatShapes(all, movable, { x: normal.x, y: normal.y, z: normal.z }, placementWorkplaneRef.current);
-        commitShapes(nextShapes, movable.map((shape) => shape.id), t("status.laidFlat"));
+        mcpCommit(nextShapes, movable.map((shape) => shape.id), t("status.laidFlat"));
         const movedIds = new Set(movable.map((shape) => shape.id));
         return {
           normal: [normal.x, normal.y, normal.z].map((value) => Number(value.toFixed(4))),
@@ -16195,7 +16234,7 @@ export function LayerlingEditor({
           const patch = patches.get(shape.id);
           return patch ? canonicalizeShape({ ...shape, ...patch }) : shape;
         });
-        commitShapes(nextShapes, movable.map((shape) => shape.id), t("status.carryPlaced", { count: movable.length }));
+        mcpCommit(nextShapes, movable.map((shape) => shape.id), t("status.carryPlaced", { count: movable.length }));
         return {
           point: [point.x, point.y, point.z].map((value) => Number(value.toFixed(4))),
           normal: [normal.x, normal.y, normal.z].map((value) => Number(value.toFixed(4))),
@@ -16299,7 +16338,7 @@ export function LayerlingEditor({
         if (!result.group) throw new Error(result.failureNotice);
         const editableGroup = canonicalizeShape({ ...result.group, groupOperation: "group" });
         placeReplacementRef.current([target.id], [editableGroup.id]);
-        commitShapes(
+        mcpCommit(
           [...currentShapes().filter((shape) => shape.id !== target.id), editableGroup],
           editableGroup.id,
           t(custom && !custom.hole ? "status.holePatternCreatedPieces" : "status.holePatternCreated", { count: plan.holes.length }),
@@ -16406,7 +16445,7 @@ export function LayerlingEditor({
         if (!result.group) throw new Error(result.failureNotice);
         const editableGroup = canonicalizeShape({ ...result.group, groupOperation: "group" });
         placeReplacementRef.current([target.id], [editableGroup.id]);
-        commitShapes(
+        mcpCommit(
           [...currentShapes().filter((shape) => shape.id !== target.id), editableGroup],
           editableGroup.id,
           t("threadInsert.status.created", { size: spec.name === CUSTOM_THREAD_INSERT ? `Ø${spec.d3}` : spec.name, diameter: spec.d3, depth: spec.L }),
@@ -16475,7 +16514,7 @@ export function LayerlingEditor({
         }
         if (strokes.length > PAINT_MAX_STROKES) throw new Error(`A body carries ${PAINT_MAX_STROKES} strokes at most; pass clear: true to start again`);
         const painted = { ...target, paint: strokes.length ? strokes : undefined };
-        commitShapes(currentShapes().map((shape) => (shape.id === target.id ? painted : shape)), target.id, t(strokes.length ? "status.paintAdded" : "status.paintCleared"));
+        mcpCommit(currentShapes().map((shape) => (shape.id === target.id ? painted : shape)), target.id, t(strokes.length ? "status.paintAdded" : "status.paintCleared"));
         const laid = strokes.length ? paintedBodyMesh(painted) : null;
         return {
           object: mcpShapeSummary(painted),
@@ -16532,7 +16571,7 @@ export function LayerlingEditor({
         const message = built.plan.unheld > 0
           ? t("status.stencilBridgesCreatedUnheld", { count: built.bridges.length, parts: built.plan.parts, unheld: built.plan.unheld })
           : t("status.stencilBridgesCreated", { count: built.bridges.length, parts: built.plan.parts });
-        commitShapes([...currentShapes().filter((shape) => !removed.has(shape.id)), built.group], built.group.id, message);
+        mcpCommit([...currentShapes().filter((shape) => !removed.has(shape.id)), built.group], built.group.id, message);
         const levels = stencilBridgeLevels(built.plan.minY, built.plan.maxY, settings);
         const round = (value: number) => Number(value.toFixed(4));
         return {
@@ -16620,8 +16659,8 @@ export function LayerlingEditor({
         const message = t("status.supportRibCreated", { count: built.plan.bridges.length });
         const group = settings.bundle ? groupedShape([target, rib]) : null;
         const bundle = group ? canonicalizeShape({ ...group, name: target.name, groupOperation: "bundle" }) : null;
-        if (bundle) commitShapes([...currentShapes().filter((shape) => shape.id !== target.id), bundle], bundle.id, message);
-        else commitShapes([...currentShapes(), rib], rib.id, message);
+        if (bundle) mcpCommit([...currentShapes().filter((shape) => shape.id !== target.id), bundle], bundle.id, message);
+        else mcpCommit([...currentShapes(), rib], rib.id, message);
         const round = (value: number) => Number(value.toFixed(4));
         return {
           object: mcpShapeSummary(bundle ?? rib),
@@ -16687,7 +16726,7 @@ export function LayerlingEditor({
           if (projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(currentShapes()) !== sourceFingerprint || contextChanged(startedContext)) {
             throw new Error("The scene changed while pushing the face; run the command again");
           }
-          commitShapes([...currentShapes(), body], body.id, pushedMessage);
+          mcpCommit([...currentShapes(), body], body.id, pushedMessage);
           return {
             object: mcpShapeSummary(body),
             settings: faceToolSettingsOn(read.face, settings),
@@ -16701,7 +16740,7 @@ export function LayerlingEditor({
         if (!result.group) throw new Error(result.failureNotice);
         const editableGroup = canonicalizeShape({ ...result.group, groupOperation: "group" });
         placeReplacementRef.current([target.id], [editableGroup.id]);
-        commitShapes(
+        mcpCommit(
           [...currentShapes().filter((shape) => shape.id !== target.id), editableGroup],
           editableGroup.id,
           pushedMessage,
@@ -16739,7 +16778,7 @@ export function LayerlingEditor({
             setSelectedIds(gateSelectionIds(validIds));
             setNotice(message);
           } else {
-            commitShapes(result.nextShapes, validIds, message);
+            mcpCommit(result.nextShapes, validIds, message);
           }
           return {
             moved: result.moved,
@@ -16760,7 +16799,7 @@ export function LayerlingEditor({
             setSelectedIds(gateSelectionIds(validIds));
             setNotice(message);
           } else {
-            commitShapes(sized.nextShapes, validIds, message);
+            mcpCommit(sized.nextShapes, validIds, message);
           }
           return {
             resized: sized.resized,
@@ -16783,7 +16822,7 @@ export function LayerlingEditor({
             objects: selectedForAlign.map(mcpShapeSummary),
           };
         }
-        commitShapes(nextShapes, validIds, moved === 1
+        mcpCommit(nextShapes, validIds, moved === 1
           ? t("status.mcpAlignedOne", { alignment: alignmentLabel(axis, target) })
           : t("status.mcpAlignedMany", { count: moved, alignment: alignmentLabel(axis, target) }));
         return {
@@ -16798,6 +16837,7 @@ export function LayerlingEditor({
         const ids = new Set(mcpStringArray(params.ids));
         const groupable = currentShapes().filter((shape) => ids.has(shape.id));
         if (groupable.length < 2) throw new Error("Select at least two objects to group");
+        // The same eligibility check as the app's Group (before the worker, with its own words); the boundary judges the commit (family 5 declaration).
         if (groupable.some((shape) => shape.locked)) throw new Error("Unlock every selected object before grouping");
         if (groupable.some((shape) => isNonSolidShape(shape))) throw new Error("A ruler isn't a solid and can't be grouped");
         // Visual Groups: nobody to ask here, so objects in different groups give an unassigned result.
@@ -16812,13 +16852,13 @@ export function LayerlingEditor({
         }
         if (!result.group) {
           if (result.consumed) {
-            commitShapes(currentShapes().filter((shape) => !ids.has(shape.id)), null, t("status.mcpGroupConsumed"));
+            mcpCommit(currentShapes().filter((shape) => !ids.has(shape.id)), null, t("status.mcpGroupConsumed"), { replaces: [{ kind: "merge", from: [...ids], to: [] }] });
             return { consumed: true, objects: currentShapes().filter((shape) => !ids.has(shape.id)).map(mcpShapeSummary) };
           }
           throw new Error(result.failureNotice);
         }
         const editableGroup = canonicalizeShape({ ...result.group, groupOperation: "group" });
-        commitShapes([...currentShapes().filter((shape) => !ids.has(shape.id)), editableGroup], editableGroup.id, result.mergeWarning ?? withClosedHolesNote(t("status.mcpGrouped", { count: groupable.length }), result.closedHoles));
+        mcpCommit([...currentShapes().filter((shape) => !ids.has(shape.id)), editableGroup], editableGroup.id, result.mergeWarning ?? withClosedHolesNote(t("status.mcpGrouped", { count: groupable.length }), result.closedHoles), { replaces: [{ kind: "group", from: [...ids], to: [editableGroup.id] }] });
         placeMergeResultRef.current(mergeSources, editableGroup.id, place.groupId);
         const closedHoles = result.closedHoles ? { closedHoles: result.closedHoles } : {};
         return result.mergeWarning
@@ -16830,6 +16870,7 @@ export function LayerlingEditor({
         const ids = new Set(mcpStringArray(params.ids));
         const parts = currentShapes().filter((shape) => ids.has(shape.id));
         if (parts.length < 2) throw new Error("Pass at least two objects to bundle");
+        // The same eligibility check as the app's Bundle; the boundary judges the commit (family 5 declaration).
         if (parts.some((shape) => shape.locked)) throw new Error("Unlock every object before bundling");
         if (parts.some((shape) => isNonSolidShape(shape))) throw new Error("A ruler isn't a solid and can't be bundled");
         const mergeSources = parts.map((shape) => shape.id);
@@ -16837,7 +16878,7 @@ export function LayerlingEditor({
         const group = groupedShape(parts);
         if (!group) throw new Error("Could not bundle these objects");
         const bundle = canonicalizeShape({ ...group, name: "Bundle", groupOperation: "bundle" });
-        commitShapes([...currentShapes().filter((shape) => !ids.has(shape.id)), bundle], bundle.id, t("status.mcpBundled", { count: parts.length }));
+        mcpCommit([...currentShapes().filter((shape) => !ids.has(shape.id)), bundle], bundle.id, t("status.mcpBundled", { count: parts.length }), { replaces: [{ kind: "bundle", from: [...ids], to: [bundle.id] }] });
         placeMergeResultRef.current(mergeSources, bundle.id, place.groupId);
         return { object: mcpShapeSummary(bundle) };
       }
@@ -16860,7 +16901,7 @@ export function LayerlingEditor({
         const index = currentShapes().findIndex((shape) => shape.id === target.id);
         const next = [...currentShapes()];
         next.splice(index, 1, ...block);
-        commitShapes(next, block.map((line) => line.id), t("status.textBlockMade", { count: block.length }));
+        mcpCommit(next, block.map((line) => line.id), t("status.textBlockMade", { count: block.length }));
         return { objects: block.map(mcpShapeSummary) };
       }
 
@@ -16906,11 +16947,11 @@ export function LayerlingEditor({
             stack.source.text,
             keyring,
           ));
-          commitShapes([...currentShapes().filter((shape) => shape.id !== target.id), ...tags], tags.map((tag) => tag.id), t("status.mcpTextTagsMade", { count: tags.length }));
+          mcpCommit([...currentShapes().filter((shape) => shape.id !== target.id), ...tags], tags.map((tag) => tag.id), t("status.mcpTextTagsMade", { count: tags.length }));
           return { objects: tags.map(mcpShapeSummary) };
         }
         const next = layeredTextShape(source, layers, wasText ? [] : stack.ids, target.id, target, stack.source.text, keyring);
-        commitShapes(currentShapes().map((shape) => (shape.id === target.id ? next : shape)), next.id, t("status.mcpTextLayered", { count: layers.length }));
+        mcpCommit(currentShapes().map((shape) => (shape.id === target.id ? next : shape)), next.id, t("status.mcpTextLayered", { count: layers.length }));
         return { object: mcpShapeSummary(next), layers, keyring };
       }
 
@@ -16927,7 +16968,7 @@ export function LayerlingEditor({
           ...(typeof params.color === "string" && params.color.trim() ? { color: params.color.trim() } : {}),
         };
         const placed = placeSketchShape(named, placementWorkplaneRef.current, null);
-        commitShapes([...currentShapes(), placed], placed.id, t("status.sweepCreated"));
+        mcpCommit([...currentShapes(), placed], placed.id, t("status.sweepCreated"));
         return { object: mcpShapeSummary(placed) };
       }
 
@@ -16987,8 +17028,12 @@ export function LayerlingEditor({
         if (typeof params.name === "string" && params.name.trim() && id) image = { ...image, name: params.name.trim().slice(0, 60) };
         if (typeof params.locked === "boolean") image = { ...image, locked: params.locked };
         image = canonicalizeShape(image);
-        const others = currentShapes().filter((shape) => shape.id !== image.id);
-        const withImage = id ? currentShapes().map((shape) => (shape.id === image.id ? image : shape)) : [...others, image];
+        // The scene with the picture is composed when it is written (never before the trace's awaits), and a picture edited meanwhile is not overwritten.
+        const imageBefore = id ? currentShapes().find((shape) => shape.id === image.id) : undefined;
+        const withImage = () => {
+          if (id && currentShapes().find((shape) => shape.id === image.id) !== imageBefore) throw new Error("The reference image changed while the command ran; run it again");
+          return id ? currentShapes().map((shape) => (shape.id === image.id ? image : shape)) : [...currentShapes().filter((shape) => shape.id !== image.id), image];
+        };
         if (params.trace !== undefined) {
           // Tracing the picture (#1060), as the sketch's Trace does: its dark or light part becomes a sketch body standing on it.
           const trace = (params.trace === true ? {} : params.trace) as { part?: unknown; threshold?: unknown; height?: unknown } | null;
@@ -17014,10 +17059,10 @@ export function LayerlingEditor({
             elevation: (image.elevation ?? 0) + image.height,
             rotation: image.rotation ?? 0,
           });
-          commitShapes([...withImage, body], body.id, t("status.mcpReferenceImageTraced", { outlines: traced.outlines, lines: traced.segments.length }));
+          mcpCommit([...withImage(), body], body.id, t("status.mcpReferenceImageTraced", { outlines: traced.outlines, lines: traced.segments.length }));
           return { object: mcpShapeSummary(image), traced: mcpShapeSummary(body), outlines: traced.outlines, lines: traced.segments.length };
         }
-        commitShapes(withImage, image.id, status);
+        mcpCommit(withImage(), image.id, status);
         return { object: mcpShapeSummary(image) };
       }
 
@@ -17051,7 +17096,7 @@ export function LayerlingEditor({
           ...(params.asHole === true ? { hole: true } : {}),
           ...(typeof params.name === "string" && params.name.trim() ? { name: params.name.trim().slice(0, 60) } : {}),
         });
-        commitShapes([...currentShapes(), shape], shape.id, t("status.qrCodeAdded"));
+        mcpCommit([...currentShapes(), shape], shape.id, t("status.qrCodeAdded"));
         const modules = qrMatrix(settings.text, settings.errorCorrection).length;
         const moduleSize = qrModuleSize(modules, width, settings.style, settings.quietZone);
         return {
@@ -17097,7 +17142,7 @@ export function LayerlingEditor({
           ...(params.asHole === true ? { hole: true } : {}),
           ...(typeof params.name === "string" && params.name.trim() ? { name: params.name.trim().slice(0, 60) } : {}),
         });
-        commitShapes([...currentShapes(), shape], shape.id, t("status.sbcBoardAdded", { name: shape.name }));
+        mcpCommit([...currentShapes(), shape], shape.id, t("status.sbcBoardAdded", { name: shape.name }));
         return { object: mcpShapeSummary(shape) };
       }
 
@@ -17192,7 +17237,7 @@ export function LayerlingEditor({
         }
         const tags = count > 1 ? iconTagCopies(tag, count, { width: plate.width, depth: plate.depth }) : [tag];
         const others = currentShapes().filter((shape) => shape.id !== tag.id);
-        commitShapes([...others, ...tags], tags.map((entry) => entry.id), count > 1 ? t("status.iconTagsMade", { count: tags.length }) : status);
+        mcpCommit([...others, ...tags], tags.map((entry) => entry.id), count > 1 ? t("status.iconTagsMade", { count: tags.length }) : status);
         return count > 1 ? { objects: tags.map(mcpShapeSummary) } : { object: mcpShapeSummary(tag) };
       }
 
@@ -17214,11 +17259,11 @@ export function LayerlingEditor({
         if (!result.group && !result.empty) throw new Error(result.failureNotice);
         const remainingShapes = currentShapes().filter((shape) => !ids.has(shape.id));
         if (result.empty) {
-          commitShapes(remainingShapes, null, t("status.intersectionEmpty"));
+          mcpCommit(remainingShapes, null, t("status.intersectionEmpty"), { replaces: [{ kind: "merge", from: [...ids], to: [] }] });
           return { empty: true, objects: remainingShapes.map(mcpShapeSummary) };
         }
         const intersection = canonicalizeShape({ ...result.group!, groupOperation: "intersection" });
-        commitShapes([...remainingShapes, intersection], intersection.id, t("status.intersectedMany", { count: groupable.length }));
+        mcpCommit([...remainingShapes, intersection], intersection.id, t("status.intersectedMany", { count: groupable.length }), { replaces: [{ kind: "merge", from: [...ids], to: [intersection.id] }] });
         placeMergeResultRef.current(mergeSources, intersection.id, place.groupId);
         return { object: mcpShapeSummary(intersection) };
       }
@@ -17248,7 +17293,7 @@ export function LayerlingEditor({
         }
         if (!result.group) throw new Error(result.failureNotice);
         const hull = canonicalizeShape({ ...result.group, groupOperation: "hull" });
-        commitShapes([...currentShapes().filter((shape) => !ids.has(shape.id)), hull], hull.id, t("status.hulledMany", { count: groupable.length }));
+        mcpCommit([...currentShapes().filter((shape) => !ids.has(shape.id)), hull], hull.id, t("status.hulledMany", { count: groupable.length }), { replaces: [{ kind: "merge", from: [...ids], to: [hull.id] }] });
         placeMergeResultRef.current(mergeSources, hull.id, place.groupId);
         return { object: mcpShapeSummary(hull) };
       }
@@ -17417,13 +17462,14 @@ export function LayerlingEditor({
         const ids = requestedIds.length ? new Set(requestedIds) : new Set(selectedIdsRef.current);
         const groups = currentShapes().filter((shape) => ids.has(shape.id) && (shape.groupedShapes?.length || wasGroupBeforeEdgeTreatments(shape)));
         if (groups.length === 0) throw new Error("Select at least one group to ungroup");
+        // The same eligibility check as the app's Ungroup; the boundary judges the commit (family 5 declaration).
         if (groups.some((shape) => groupHeld(shape))) throw new Error("Unlock the groups before ungrouping them");
         const groupIds = new Set(groups.map((shape) => shape.id));
         // A group with a fillet or chamfer is one mesh; its edge features are taken back first (#514).
         const partsByGroup = groups.map((shape) => [shape.id, restoreGroupedChildren(shape.groupedShapes?.length ? shape : groupBeforeEdgeTreatments(shape)!)] as const);
         const restored = partsByGroup.flatMap(([, parts]) => parts);
         placeDerivedRef.current(partsByGroup.map(([groupId, parts]) => [groupId, parts.map((part) => part.id)] as const));
-        commitShapes([...currentShapes().filter((shape) => !groupIds.has(shape.id)), ...restored], restored.map((shape) => shape.id), groups.length === 1 ? t("status.mcpUngroupedOne") : t("status.mcpUngroupedMany", { count: groups.length }));
+        mcpCommit([...currentShapes().filter((shape) => !groupIds.has(shape.id)), ...restored], restored.map((shape) => shape.id), groups.length === 1 ? t("status.mcpUngroupedOne") : t("status.mcpUngroupedMany", { count: groups.length }), { replaces: [{ kind: "ungroup", from: [...groupIds], to: restored.map((shape) => shape.id) }] });
         return { objects: restored.map(mcpShapeSummary) };
       }
 
@@ -17452,7 +17498,7 @@ export function LayerlingEditor({
         }
         const remainingShapes = currentShapes().filter((shape) => !operandIds.has(shape.id));
         if (result.consumed) {
-          commitShapes(remainingShapes, null, t("status.mcpCutConsumed"));
+          mcpCommit(remainingShapes, null, t("status.mcpCutConsumed"), { replaces: [{ kind: "merge", from: [...operandIds], to: [] }] });
           return { consumed: true };
         }
         if (!result.group) {
@@ -17460,7 +17506,7 @@ export function LayerlingEditor({
         }
         const editableGroup = canonicalizeShape({ ...result.group, groupOperation: "group" });
         placeReplacementRef.current([...operandIds], [editableGroup.id]);
-        commitShapes([...remainingShapes, editableGroup], editableGroup.id, withClosedHolesNote(t("status.mcpBooleanCut"), result.closedHoles));
+        mcpCommit([...remainingShapes, editableGroup], editableGroup.id, withClosedHolesNote(t("status.mcpBooleanCut"), result.closedHoles), { replaces: [{ kind: "group", from: [...operandIds], to: [editableGroup.id] }] });
         return result.closedHoles ? { object: mcpShapeSummary(editableGroup), closedHoles: result.closedHoles } : { object: mcpShapeSummary(editableGroup) };
       }
 
@@ -17476,7 +17522,7 @@ export function LayerlingEditor({
         const inward = params.inward === true;
         const wrapped = cylinderWrappedShape(target, diameter, inward);
         if (typeof wrapped === "string") throw new Error(cylinderWrapErrorText(wrapped, target, diameter));
-        commitShapes(
+        mcpCommit(
           currentShapes().map((shape) => (shape.id === target.id ? wrapped : shape)),
           [wrapped.id],
           t("status.mcpWrapped"),
@@ -17494,7 +17540,7 @@ export function LayerlingEditor({
         if (params.remove !== undefined && typeof params.remove !== "boolean") throw new Error("remove must be true or false");
         if (params.remove === true) {
           if (!under || !target.surfaceTexture) throw new Error("This object has no surface texture to remove");
-          commitShapes(
+          mcpCommit(
             sceneWithSurfaceBody(currentShapes(), target.id, under, null),
             [under.id],
             t("status.surfaceRemoved", { pattern: surfacePatternLabel(target.surfaceTexture.pattern) }),
@@ -17607,7 +17653,7 @@ export function LayerlingEditor({
         const gold = outcome.fill ? surfaceTextureGoldShape(textured, outcome.fill, `${displayShapeName(textured)} – ${t("surfaceTexture.goldPart")}`) : null;
         const patternPart = surfacePatternPartOf(textured);
         if (patternPart && settings.patternColor) rememberPatternColor(patternPart.color);
-        commitShapes(
+        mcpCommit(
           sceneWithSurfaceBody(currentShapes(), target.id, textured, gold),
           [textured.id],
           t("status.surfaceTextured", { pattern: [settings.pattern, ...layerSettings.map((layer) => layer.pattern)].map(surfacePatternLabel).join(" + "), triangles: formatTriangleCount(outcome.stats.triangles) }),
@@ -17648,7 +17694,7 @@ export function LayerlingEditor({
         const result = await simplifyTrianglePositionsOffThread(source.positions, requested, undefined, { keepEdges });
         const simplified = simplifiedMeshShape(target, result.positions);
         if (!simplified) throw new Error("The mesh cannot be simplified any further without changing its form");
-        commitShapes(
+        mcpCommit(
           currentShapes().map((shape) => (shape.id === target.id ? simplified : shape)),
           [simplified.id],
           t("status.mcpSimplified"),
@@ -17666,7 +17712,7 @@ export function LayerlingEditor({
             : "Only an imported mesh (STL, OBJ, 3MF) or the mesh a split or wrap left behind can be made exact; a group or bundle keeps its parts, which are exact already");
         }
         const { shape: exact, report } = await makeExactShape(target);
-        commitShapes(
+        mcpCommit(
           currentShapes().map((shape) => (shape.id === target.id ? exact : shape)),
           [exact.id],
           t("status.mcpMadeExact"),
@@ -17692,7 +17738,7 @@ export function LayerlingEditor({
         const parts = separatesBySketch(target) ? await separateSketchBodyParts(target) : separateShapeParts(target);
         if (parts.length <= 1) throw new Error("The selected object has only one connected part");
         placeDerivedRef.current([[target.id, parts.map((shape) => shape.id)]]);
-        commitShapes([...currentShapes().filter((shape) => shape.id !== target.id), ...parts], parts.map((shape) => shape.id), t("status.mcpSeparated", { count: parts.length }));
+        mcpCommit([...currentShapes().filter((shape) => shape.id !== target.id), ...parts], parts.map((shape) => shape.id), t("status.mcpSeparated", { count: parts.length }), { replaces: [{ kind: "merge", from: [target.id], to: parts.map((shape) => shape.id) }] });
         return { objects: parts.map(mcpShapeSummary) };
       }
 
@@ -17789,7 +17835,7 @@ export function LayerlingEditor({
         const parts = [...outcome.replacements.values()].flat();
         placeDerivedRef.current([...outcome.replacements.entries()].map(([sourceId, replaced]) => [sourceId, replaced.map((part) => part.id)] as const));
         if (stretch !== undefined) {
-          commitShapes(
+          mcpCommit(
             currentShapes().flatMap((shape) => outcome.replacements.get(shape.id) ?? [shape]),
             parts.map((shape) => shape.id),
             withClosedHolesNote(stretchNotice(stretch, outcome.splitCount, stretchLengthLabel(stretch)), outcome.closedHoles),
@@ -17806,7 +17852,7 @@ export function LayerlingEditor({
             objects: parts.map(mcpShapeSummary),
           };
         }
-        commitShapes(
+        mcpCommit(
           currentShapes().flatMap((shape) => outcome.replacements.get(shape.id) ?? [shape]),
           parts.map((shape) => shape.id),
           withConnectorsNote(withClosedHolesNote(outcome.splitCount === 1
@@ -17871,7 +17917,7 @@ export function LayerlingEditor({
         const faceIds = [...new Set(mcpNumberArray(params.faceIds))];
         if (faceIds.length === 0) throw new Error("Give faceIds from layerling_list_faces");
         const { shape: modifiedShape, deletedIds } = await deleteFacesShape(target, faceIds);
-        commitShapes(
+        mcpCommit(
           shapesRef.current.map((candidate) => candidate.id === target.id ? modifiedShape : candidate),
           modifiedShape.id,
           deletedIds.length === 1 ? t("status.facesDeletedMcpOne") : t("status.facesDeletedMcpMany", { count: deletedIds.length }),
@@ -17895,7 +17941,7 @@ export function LayerlingEditor({
           ? { width: clampShellShelfWidth(params.shelf), height: clampShellShelfHeight(typeof params.shelfHeight === "number" ? params.shelfHeight : DEFAULT_SHELL_SHELF_HEIGHT) }
           : undefined;
         const modifiedShape = await shellShape(target, thickness, openings, edges, target, undefined, stack, shelf);
-        commitShapes(
+        mcpCommit(
           shapesRef.current.map((candidate) => candidate.id === target.id ? modifiedShape : candidate),
           modifiedShape.id,
           t("status.shelledMcp", { size: Number(thickness.toFixed(2)) }),
@@ -17913,7 +17959,7 @@ export function LayerlingEditor({
         const sideways = params.sideways === true;
         const edges: ShellEdges = params.edges === "sharp" ? "sharp" : "round";
         const offset = await offsetShape(target, distance, shrink, edges, asHole, sideways);
-        commitShapes(
+        mcpCommit(
           asHole ? [...shapesRef.current, offset] : shapesRef.current.map((candidate) => candidate.id === target.id ? offset : candidate),
           offset.id,
           t("status.offsetMcp", { size: `${shrink ? "-" : "+"}${Number(distance.toFixed(2))}` }),
@@ -17929,7 +17975,7 @@ export function LayerlingEditor({
         const { group, closedHoles } = await cutOutShape(part, host, clearance);
         const remaining = shapesRef.current.filter((shape) => shape.id !== host.id);
         if (group) placeReplacementRef.current([host.id], [group.id]);
-        commitShapes(group ? [...remaining, group] : remaining, group ? group.id : part.id, withClosedHolesNote(t("status.cutOutMcp", { part: part.name, host: host.name }), closedHoles));
+        mcpCommit(group ? [...remaining, group] : remaining, group ? group.id : part.id, withClosedHolesNote(t("status.cutOutMcp", { part: part.name, host: host.name }), closedHoles), { replaces: [{ kind: "merge", from: [host.id], to: group ? [group.id] : [] }] });
         return group ? { object: mcpShapeSummary(group), part: mcpShapeSummary(part), clearance, ...(closedHoles ? { closedHoles } : {}) } : { consumed: true, part: mcpShapeSummary(part), clearance };
       }
 
@@ -17944,7 +17990,7 @@ export function LayerlingEditor({
         const { group, closedHoles } = await punchShape(punch, target, axis, clearance);
         const remaining = shapesRef.current.filter((shape) => shape.id !== target.id);
         if (group) placeReplacementRef.current([target.id], [group.id]);
-        commitShapes(group ? [...remaining, group] : remaining, group ? group.id : punch.id, withClosedHolesNote(t("status.punchMcp", { punch: displayShapeName(punch), target: displayShapeName(target) }), closedHoles));
+        mcpCommit(group ? [...remaining, group] : remaining, group ? group.id : punch.id, withClosedHolesNote(t("status.punchMcp", { punch: displayShapeName(punch), target: displayShapeName(target) }), closedHoles), { replaces: [{ kind: "merge", from: [target.id], to: group ? [group.id] : [] }] });
         const direction = axis === "x" ? "x" : axis === "z" ? "y" : "z";
         return group ? { object: mcpShapeSummary(group), punch: mcpShapeSummary(punch), direction, clearance, ...(closedHoles ? { closedHoles } : {}) } : { consumed: true, punch: mcpShapeSummary(punch), direction, clearance };
       }
@@ -18014,7 +18060,7 @@ export function LayerlingEditor({
         const looseResult = (message: string, warning?: string) => {
           const ids = [...sources.map((shape) => shape.id), ...copies.map((shape) => shape.id)];
           if (copies.length % sources.length === 0) placeCopiesRef.current(copies.map((copy, index) => [sources[index % sources.length].id, copy.id] as const));
-          commitShapes([...withMovedSources(shapesRef.current), ...copies], ids, message);
+          mcpCommit([...withMovedSources(shapesRef.current), ...copies], ids, message);
           if (circlePivot) setRotationPivot({ selectionKey: ids.join("|"), point: circlePivot });
           return { settings, originals: sources.map((shape) => shape.id), copies: copies.map(mcpShapeSummary), ...pivotAnswer, ...(warning ? { warning } : {}) };
         };
@@ -18032,7 +18078,7 @@ export function LayerlingEditor({
         if (!result.group) {
           if (result.consumed) {
             const sourceIds = new Set(sources.map((shape) => shape.id));
-            commitShapes(currentShapes().filter((shape) => !sourceIds.has(shape.id)), null, t("status.mcpGroupConsumed"));
+            mcpCommit(currentShapes().filter((shape) => !sourceIds.has(shape.id)), null, t("status.mcpGroupConsumed"), { replaces: [{ kind: "merge", from: [...sourceIds], to: [] }] });
             return { settings, consumed: true };
           }
           return looseResult(result.failureNotice, result.failureNotice);
@@ -18040,7 +18086,7 @@ export function LayerlingEditor({
         const sourceIds = new Set(sources.map((shape) => shape.id));
         const editableGroup = withSelectionPivot(canonicalizeShape({ ...result.group, groupOperation: "group" }), circlePivot);
         placeReplacementRef.current([...sourceIds], [editableGroup.id]);
-        commitShapes([...currentShapes().filter((shape) => !sourceIds.has(shape.id)), editableGroup], editableGroup.id, result.mergeWarning ?? t("status.groupedMany", { count: pieces.length }));
+        mcpCommit([...currentShapes().filter((shape) => !sourceIds.has(shape.id)), editableGroup], editableGroup.id, result.mergeWarning ?? t("status.groupedMany", { count: pieces.length }), { replaces: [{ kind: "group", from: [...sourceIds], to: [editableGroup.id] }] });
         return { settings, group: mcpShapeSummary(editableGroup), pieces: pieces.length, ...pivotAnswer, ...(result.mergeWarning ? { warning: result.mergeWarning } : {}) };
       }
 
@@ -18671,7 +18717,7 @@ export function LayerlingEditor({
           ...(typeof params.color === "string" && params.color.trim() ? { color: params.color.trim() } : {}),
         };
         const placed = placeSketchShape(named, made.workplane, null);
-        commitShapes([...currentShapes(), placed], placed.id, t("status.exactSketchCreated"));
+        mcpCommit([...currentShapes(), placed], placed.id, t("status.exactSketchCreated"));
         return { ...counts, object: mcpShapeSummary(placed) };
       }
 
@@ -20654,7 +20700,8 @@ export function LayerlingEditor({
         const next = moveShapesBefore(current, command.ids, command.beforeId);
         if (next === current) return;
         const first = command.ids.length === 1 ? current.find((shape) => shape.id === command.ids[0]) : undefined;
-        commitShapes([...next], selectedIdsRef.current, first ? t("status.shapeMoved", { name: displayShapeName(first) }) : undefined);
+        // L1-4 family 6a: through the boundary (order is not a property the locks hold: it is judged and taken).
+        editShapes("reorder", (now) => (now === current ? { shapes: [...next], message: first ? t("status.shapeMoved", { name: displayShapeName(first) }) : undefined } : null));
       } else if (command.op === "addToGroup") {
         // The engine's own operation (the object list's drop on an expanded group): the group is built again with them, keeping its id, name and pivot; one Undo step; refused with its own
         // message when a group is being edited, locked, or the objects cannot join.

@@ -167,25 +167,30 @@ export function useBuildPlates({
     if (!ids.size) return null;
     let workspaceNow = workspaceRef.current;
     let index = target;
+    let added: string[] | null = null;
     if (target < 0) {
-      const names = platesWithAdded(workspaceNow);
-      if (!names) {
+      added = platesWithAdded(workspaceNow);
+      if (!added) {
         setNotice(t("plates.full", { max: MAX_BUILD_PLATES }), true);
         return null;
       }
-      workspaceNow = { ...workspaceNow, plates: names };
-      writePlates(names);
-      index = names.length - 1;
+      workspaceNow = { ...workspaceNow, plates: added };
+      index = added.length - 1;
+    }
+    // L1-4 family 6a (V73): a move like any other, composed from the document as it is and judged at the boundary (Lock Object refuses it). A new plate is
+    // written only when the move is taken, so a refused move leaves the plates as they were.
+    const outcome = editShapes("move to plate", (current) => ({ shapes: shapesMovedToPlate(workspaceNow, current as WorkplaneShape[], ids, index), selectedIds: [...ids], message: t("status.movedToPlate", { count: ids.size, plate: plateDisplayLabel(workspaceNow, index) }) }));
+    if (outcome === "refused") return null;
+    if (added) {
+      writePlates(added);
       setWanted(true);
       setHidden(false);
     }
-    const next = shapesMovedToPlate(workspaceNow, shapesRef.current, ids, index);
-    commitShapes(next, [...ids], t("status.movedToPlate", { count: ids.size, plate: plateDisplayLabel(workspaceNow, index) }));
     activeRef.current = index;
     setActive(index);
     frame(index);
     return index;
-  }, [commitShapes, frame, selectedIdsRef, setNotice, shapesRef, workspaceRef, writePlates]);
+  }, [editShapes, frame, selectedIdsRef, setNotice, workspaceRef, writePlates]);
 
   /** "Arrange on plates": the selection, or every body, row by row onto the plates, adding plates as needed. */
   const arrange = useCallback((only?: readonly string[]) => {

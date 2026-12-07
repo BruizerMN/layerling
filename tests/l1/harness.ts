@@ -70,6 +70,23 @@ export class App {
   private container!: HTMLDivElement;
   private stopBridge: () => void = () => {};
   private window_: any;
+  /**
+   * The AI (MCP) bridge, for the tests that drive it (family 6). Off unless a test file sets `App.mcp = true` before opening: the editor then finds a bridge
+   * that says it is remote (`?status=1`) and polls it; `mcp()` queues one command and waits for its result. The poll waits for a command (no busy loop).
+   * The native product never starts this bridge (static export); this reaches the development path only.
+   */
+  static mcp = false;
+  private mcpQueue: Array<{ id: string; action: string; params: Record<string, unknown>; createdAt: number }> = [];
+  private mcpWake: (() => void) | null = null;
+  private mcpResults = new Map<string, { ok: boolean; data?: any; error?: string }>();
+  private mcpClosed = false;
+  async mcp(action: string, params: Record<string, unknown> = {}): Promise<{ ok: boolean; data?: any; error?: string }> {
+    const id = `mcp${++this.seq}`;
+    this.mcpQueue.push({ id, action, params, createdAt: Date.now() });
+    this.mcpWake?.();
+    await this.until(() => this.mcpResults.has(id), `the MCP result of ${action}`);
+    return this.mcpResults.get(id)!;
+  }
 
   static async open(shapes: WorkplaneShape[], extras: Extras = {}): Promise<App> {
     return App.openBytes(await exportLylProject({
@@ -100,6 +117,15 @@ export class App {
         this.uploads.set(upload[1], list);
         return new Response(JSON.stringify({ next: Number(upload[2]) + chunk.byteLength }), { status: 200 });
       }
+      if (App.mcp && url.includes("/api/layerling-mcp")) {
+        if (url.includes("status=1")) return new Response(JSON.stringify({ remote: true }), { status: 200 });
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        if (body.type === "result") this.mcpResults.set(body.result.commandId, body.result);
+        if (body.type !== "poll") return new Response("{}", { status: 200 });
+        while (!this.mcpQueue.length && !this.mcpClosed && !init?.signal?.aborted) await new Promise<void>((resolve) => { this.mcpWake = resolve; setTimeout(resolve, 200); });
+        if (this.mcpClosed || init?.signal?.aborted) throw new DOMException("closed", "AbortError");
+        return new Response(JSON.stringify({ command: this.mcpQueue.shift() }), { status: 200 });
+      }
       return realFetch(input, init);
     }) as typeof fetch;
     this.window_ = {
@@ -125,6 +151,8 @@ export class App {
   }
 
   close() {
+    this.mcpClosed = true;
+    this.mcpWake?.();
     scheduler.release();
     this.root?.unmount();
     this.container?.remove();

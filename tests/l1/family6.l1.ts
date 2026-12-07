@@ -64,9 +64,9 @@ describe("A. an edit the screen has not drawn survives the tool (L1-V71)", () =>
     app.rename("C", "C2");
     h().wrap(60, false);
     await app.settle(900);
-    expectViolation("L1-V71", await chain(), ["T C2", "T C2", "T C"], ["T C", "T C2", "T C"]);
-    await app.redo(); await app.redo();
-    expect(await wrapped()).toBe(true);
+    expectViolation("L1-V71", { scene: await scene(), wrapped: await wrapped() }, { scene: "T C2", wrapped: true }, { scene: "T C", wrapped: true });
+    await app.undo();
+    expect({ scene: await scene(), wrapped: await wrapped() }).toEqual({ scene: "T C2", wrapped: false });
   });
 });
 
@@ -159,6 +159,6 @@ describe("D. Move to plate and Lock Object (L1-V73)", () => {
     await opened([box("A", { x: -40, locked: true }), box("C", { x: 40 })], ["A"]);
     h().toPlate(-1);
     await app.settle(900);
-    expectViolation("L1-V73", defs(await app.save()).map((o) => o.x), [-40, 40], [180, 40]);
+    expectViolation("L1-V73", { x: defs(await app.save()).map((o) => o.x), plates: ((await app.save()).document.editor?.workspace?.plates ?? []).length }, { x: [-40, 40], plates: 0 }, { x: [180, 40], plates: 2 });
   });
 });
