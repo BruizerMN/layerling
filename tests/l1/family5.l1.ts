@@ -331,6 +331,22 @@ describe("K. Group Editing and isolation", () => {
   });
 });
 
+describe("L. notes, anchored references and a pending typed value", () => {
+  const notesOf = async () => JSON.stringify((stateOf(await app.save()).notes ?? []).map((n: any) => [n.id, n.text, n.anchor?.shapeId ?? null]));
+  it("a note pinned to a grouped object is kept, and Undo and Redo restore it exactly", async () => {
+    const note = { id: "n1", text: "check", x: 1, y: 20, z: 2, anchor: { shapeId: "B", normalized: [0.5, 1, 0.5] } };
+    await opened(["A", "B"], { notes: [note as never] });
+    const before = await notesOf();
+    await settled(() => ribbon("group"));
+    const grouped = await notesOf();
+    expect(grouped).toContain("check");
+    await app.undo();
+    expect(await notesOf()).toBe(before);
+    await app.redo();
+    expect(await notesOf()).toBe(grouped);
+  });
+});
+
 describe("F. an asynchronous result waits for a scene it still fits", () => {
   it("an edit accepted right after the command is never lost: the group has it, or the group is dropped (the protection until L1-5)", async () => {
     await opened();
