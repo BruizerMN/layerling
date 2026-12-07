@@ -7,6 +7,27 @@
       "invariant": "I7",
       "mechanism": "M3",
       "stage": "L1-5"
+    },
+    {
+      "id": "L1-V75",
+      "title": "Reference-image calibration resizes an image with Lock Object (P17 decision 2: calibration is geometry)",
+      "invariant": "I5",
+      "mechanism": "M4",
+      "stage": "L1-4"
+    },
+    {
+      "id": "L1-V76",
+      "title": "An asynchronous final write replaces an object locked during the wait and takes its lock off (QR Make again)",
+      "invariant": "I7",
+      "mechanism": "M3",
+      "stage": "L1-4"
+    },
+    {
+      "id": "L1-V77",
+      "title": "Array (loose copies) writes the scene as last drawn: an undrawn edit just before Apply is lost",
+      "invariant": "I1",
+      "mechanism": "M4",
+      "stage": "L1-4"
     }
   ],
   "randomInterleaved": {},
@@ -143,6 +164,16 @@
       "lib/document/editSessions.ts: cancel -> set(\"shapes\")": "composes from the store at that instant and puts back only the session's own objects",
       "components/LayerlingEditor.tsx: editShapes -> commitShapes": "THE command boundary (L1-4): the scene is composed from the store inside the same transaction; retires when commitShapes does",
       "components/LayerlingEditor.tsx: editHeld -> writeSessionRef.current": "the held key's write through the boundary (L1-4 family 4): composed from the store, judged by the same review as editShapes, written into the key run's session; replaces the two writes nudge and raise made"
-    }
+    },
+    "_handedInScenes": "L1-4 family 6b (P17): scenes built outside the boundary and handed into it (census.ts handOffs). Shrinks only; each with its reason. staleHandOffs (a scene composed before an await and handed in after it) must be empty.",
+    "handedInScenes": [
+      "LayerlingEditor.tsx: commitGroupPartsStep -> editShapes (scene handed in, adapter)",
+      "LayerlingEditor.tsx: mcpCommit -> editShapes (scene handed in, adapter)"
+    ],
+    "handedInSceneReasons": {
+      "LayerlingEditor.tsx: commitGroupPartsStep -> editShapes (scene handed in, adapter)": "family 5's group-parts step (Add to group, Take out, Done): its callers rebuild the group after a worker under the whole-project fingerprint and hand the rebuilt scene in with a DECLARED regroup; every caller is checked by staleHandOffs (none composes before an await).",
+      "LayerlingEditor.tsx: mcpCommit -> editShapes (scene handed in, adapter)": "the MCP adapter (development server only, L1-4-FAMILY6-CENSUS §1): MCP's 58 writes keep their own composition; every call is checked by staleHandOffs (no scene composed before an await). Its retirement from the product is decision 4 (L1-6)."
+    },
+    "asyncFinalCommits": []
   }
 }

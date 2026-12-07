@@ -20775,6 +20775,8 @@ export function LayerlingEditor({
       wrap: wrapSelectionAroundCylinder, textBlock: makeTextBlock, iconTags: makeIconTags, removeTexture: removeSelectedSurfaceTexture,
       portScrews: choosePortPresetWithScrewHoles, vaseAccessories: layOutVaseAccessories, scalePercent: scaleSelectionByPercent, moveInList: moveShapeInList,
       addShape, plateMove: buildPlates.move, plateRemove: buildPlates.remove, toPlate: buildPlates.moveSelectionToPlate,
+      // Family 6b: the reference-image panel's controls, the calibration's picked points, the Array panel's open and Apply, and Insert Design's batch (the host's `designInsert.v1`).
+      referenceImage: referenceImageControls, calibrationPoint: addImageCalibrationPoint, arrayOpen: toggleArrayTool, arrayApply: applyArrayTool, insertDesigns: insertDesignFiles,
     };
   }
   useEffect(() => {

@@ -244,3 +244,214 @@ export function wholeSceneWriters(root = path.join(ROOT, "apps/web/src")): strin
   return out.map((item) => { const n = (seen.get(item) ?? 0) + 1; seen.set(item, n); return n === 1 ? item : `${item} (${n})`; }).sort();
 }
 
+
+/*
+ * The third inventory (L1-4 family 6b, P17): scenes built OUTSIDE the boundary and handed INTO it. `editShapes` (and `editHeld`, `editAfterWait`) give
+ * the command the document as it is now (`compose(current, …)`); a command that ignores it and returns a scene it built elsewhere passes the boundary's
+ * review but writes a scene the boundary did not compose (BUILD-0160 §7). Read from the source:
+ *
+ *   handedInScenes      a boundary call whose compose returns a `shapes:` value that does not come from compose's own `current` parameter (directly, or
+ *                       through a local of compose computed from it); a compose that is not written inline; and every ADAPTER: a function that hands
+ *                       its own parameter to the boundary that way (the MCP adapter), named once. Named in violations.json; shrinks only.
+ *   staleHandOffs       a call of such an adapter (`mcpCommit(scene, …)`) whose scene is a local assigned BEFORE an `await` that comes before the call in
+ *                       the same function: a scene composed before a wait and written after it. Must be empty: no stale whole-scene commit, through the
+ *                       boundary or not.
+ *   asyncFinalCommits   every `editAfterWait(class, …)`: an asynchronous command's final write behind the boundary, with its L1-5 class (C, D, E, F of
+ *                       docs/L1-5-ASYNC-INVENTORY.md). The boundary judges that write; the RESULT was computed before the wait, so these are the remaining
+ *                       asynchronous correctness limitations, by name. The list matches the source exactly (a site that changes class is a change).
+ */
+const BOUNDARY = new Set(["editShapes", "editHeld", "editAfterWait"]);
+
+export interface HandOffs { handedInScenes: string[]; staleHandOffs: string[]; asyncFinalCommits: string[] }
+
+export function handOffs(files: readonly string[] = CENSUS_FILES, rootDir = ROOT): HandOffs {
+  const handed: string[] = [];
+  const stale: string[] = [];
+  const asyncCommits: string[] = [];
+  for (const relative of files) {
+    const file = path.join(rootDir, relative);
+    const text = readFileSync(file, "utf8");
+    const source = ts.createSourceFile(file, text, ts.ScriptTarget.ESNext, true, file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+    const short = path.basename(file);
+    const isFn = (n: ts.Node): n is ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration => ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isFunctionDeclaration(n);
+    const owner = (node: ts.Node) => {
+      const names: string[] = [];
+      for (let p: ts.Node | undefined = node.parent; p; p = p.parent) {
+        if ((ts.isVariableDeclaration(p) || ts.isFunctionDeclaration(p)) && p.name && ts.isIdentifier(p.name)) names.unshift(p.name.text);
+        else if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name)) names.unshift(p.name.text);
+        else if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(p.left)) names.unshift(p.left.getText(source));
+      }
+      return names[1] ?? names[0] ?? "<module>";
+    };
+    const mentions = (node: ts.Node, names: ReadonlySet<string>) => {
+      let hit = false;
+      const go = (n: ts.Node) => { if (hit) return; if (ts.isIdentifier(n) && names.has(n.text)) hit = true; else ts.forEachChild(n, go); };
+      go(node);
+      return hit;
+    };
+    /** The identifiers inside `fn` derived from its first parameter: the parameter, and locals whose initializer (or a later assignment) mentions one. */
+    const derivedNames = (fn: ts.ArrowFunction | ts.FunctionExpression) => {
+      const first = fn.parameters[0];
+      const names = new Set<string>();
+      if (!first) return names;
+      if (ts.isIdentifier(first.name)) names.add(first.name.text);
+      let grew = true;
+      while (grew) {
+        grew = false;
+        const go = (n: ts.Node) => {
+          const targets: Array<{ name: string; value: ts.Node }> = [];
+          if (ts.isVariableDeclaration(n) && n.initializer) {
+            // `const x = …` and `const { a, b } = …`
+            const bind = (b: ts.Node) => { if ((ts.isVariableDeclaration(b) || ts.isBindingElement(b)) && ts.isIdentifier(b.name)) targets.push({ name: b.name.text, value: n.initializer! }); ts.forEachChild(b, bind); };
+            bind(n);
+          }
+          if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(n.left)) targets.push({ name: n.left.text, value: n.right });
+          for (const target of targets) if (!names.has(target.name) && mentions(target.value, names)) { names.add(target.name); grew = true; }
+          ts.forEachChild(n, go);
+        };
+        go(fn.body);
+      }
+      return names;
+    };
+    /**
+     * The `shapes:` values a compose returns (any object literal in it, as written). A value under an IDENTITY GUARD on the parameter
+     * (`current === composedFrom ? { shapes: next } : null`) is the document itself, recomposed: it is taken only when `current` IS the scene it was built
+     * from, so it counts as composed from `current` (the 6a pattern for a scene a helper builds in the same run).
+     */
+    const sceneValues = (fn: ts.Node, param: string | null) => {
+      const out: ts.Node[] = [];
+      const guarded = (n: ts.Node) => {
+        for (let p: ts.Node | undefined = n.parent; p && p !== fn; p = p.parent) {
+          if (ts.isConditionalExpression(p) && isAncestorOf(p.whenTrue, n) && ts.isBinaryExpression(p.condition) && p.condition.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken
+            && param && [p.condition.left, p.condition.right].some((side) => ts.isIdentifier(side) && side.text === param)) return true;
+        }
+        return false;
+      };
+      const go = (n: ts.Node) => {
+        if (ts.isPropertyAssignment(n) && ts.isIdentifier(n.name) && n.name.text === "shapes" && ts.isObjectLiteralExpression(n.parent) && !guarded(n)) out.push(n.initializer);
+        if (ts.isShorthandPropertyAssignment(n) && n.name.text === "shapes" && !guarded(n)) out.push(n.name);
+        ts.forEachChild(n, go);
+      };
+      go(fn);
+      return out;
+    };
+    const isAncestorOf = (a: ts.Node, b: ts.Node) => { for (let p: ts.Node | undefined = b; p; p = p.parent) if (p === a) return true; return false; };
+    /** A compose handed by the name of a local function (`const compose = (current) => …; editShapes("nudge", compose)`). */
+    const localFunction = (id: ts.Identifier, from: ts.Node): ts.ArrowFunction | ts.FunctionExpression | undefined => {
+      for (let p: ts.Node | undefined = from.parent; p; p = p.parent) {
+        let found: ts.ArrowFunction | ts.FunctionExpression | undefined;
+        const go = (n: ts.Node) => {
+          if (found) return;
+          if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === id.text && n.initializer && (ts.isArrowFunction(n.initializer) || ts.isFunctionExpression(n.initializer))) found = n.initializer;
+          else if (n === p || !isFn(n)) ts.forEachChild(n, go);
+        };
+        if (ts.isBlock(p) || isFn(p)) { go(p); if (found) return found; }
+      }
+      return undefined;
+    };
+    const adapters = new Map<string, number>();
+    const enclosing = (node: ts.Node) => { for (let p = node.parent; p; p = p.parent) if (isFn(p)) return p; return null; };
+    const visit = (node: ts.Node) => {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && BOUNDARY.has(node.expression.text)) {
+        const callee = node.expression.text;
+        let compose = [...node.arguments].reverse().find((argument) => ts.isArrowFunction(argument) || ts.isFunctionExpression(argument)) as ts.ArrowFunction | ts.FunctionExpression | undefined;
+        if (!compose) for (const argument of node.arguments) if (ts.isIdentifier(argument)) compose = compose ?? localFunction(argument, node);
+        if (callee === "editAfterWait") {
+          const kind = node.arguments[0] && ts.isStringLiteral(node.arguments[0]) ? node.arguments[0].text : "?";
+          asyncCommits.push(`${short}: ${owner(node)} -> editAfterWait [${kind}]`);
+        }
+        if (!compose) {
+          // a compose handed on by name (a wrapper's own parameter, such as `propertyEdit`'s): its callers are read where it is defined
+          if (!(node.arguments.some((argument) => ts.isIdentifier(argument) && enclosing(node)?.parameters.some((p) => ts.isIdentifier(p.name) && p.name.text === argument.text)))) handed.push(`${short}: ${owner(node)} -> ${callee} (compose not inline)`);
+        } else {
+          const names = derivedNames(compose);
+          const param = compose.parameters[0] && ts.isIdentifier(compose.parameters[0].name) ? compose.parameters[0].name.text : null;
+          for (const value of sceneValues(compose.body, param)) {
+            if (mentions(value, names)) continue;
+            // the scene is a parameter of the function around the call: an adapter; its callers hand the scene
+            const outer = enclosing(node);
+            const index = outer ? outer.parameters.findIndex((p) => ts.isIdentifier(p.name) && ts.isIdentifier(value) && p.name.text === value.text) : -1;
+            const holder = outer?.parent && ts.isVariableDeclaration(outer.parent) && ts.isIdentifier(outer.parent.name) ? outer.parent.name.text : null;
+            const name = index >= 0 && holder ? holder : outer ? owner(compose) : "<module>";
+            if (index >= 0) adapters.set(name, index);
+            handed.push(`${short}: ${name} -> ${callee} (scene handed in${index >= 0 ? ", adapter" : ""})`);
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    // Callers of the adapters: no scene assigned before an await and handed in after it.
+    const isAncestor = (a: ts.Node, b: ts.Node) => { for (let p: ts.Node | undefined = b; p; p = p.parent) if (p === a) return true; return false; };
+    // A node can run before `call` unless it sits in another `case` of a switch, or in the other branch of an `if`, than the call.
+    const exclusive = (n: ts.Node, call: ts.Node) => {
+      for (let p: ts.Node | undefined = n.parent; p; p = p.parent) {
+        if ((ts.isCaseClause(p) || ts.isDefaultClause(p)) && !isAncestor(p, call) && isAncestor(p.parent, call)) return true;
+        if (ts.isIfStatement(p) && p.elseStatement) {
+          const inThen = isAncestor(p.thenStatement, n), callInThen = isAncestor(p.thenStatement, call);
+          const inElse = isAncestor(p.elseStatement, n), callInElse = isAncestor(p.elseStatement, call);
+          if ((inThen && callInElse) || (inElse && callInThen)) return true;
+        }
+      }
+      return false;
+    };
+    const awaitsBetween = (fn: ts.Node, from: number, call: ts.Node) => {
+      let hit = false;
+      const go = (n: ts.Node) => { if (hit || n.end <= from || n.pos >= call.pos) return; if (n !== fn && isFn(n)) return; if (ts.isAwaitExpression(n) && n.pos >= from && !exclusive(n, call)) hit = true; else ts.forEachChild(n, go); };
+      go(fn);
+      return hit;
+    };
+    // the declaration is in scope at the call (its block contains the call)
+    const inScope = (decl: ts.Node, call: ts.Node) => { for (let p = decl.parent; p; p = p.parent) if (ts.isBlock(p) || ts.isCaseClause(p) || ts.isDefaultClause(p) || ts.isSourceFile(p) || isFn(p)) return isAncestor(p, call); return false; };
+    const visitCalls = (node: ts.Node) => {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && adapters.has(node.expression.text)) {
+        const scene = node.arguments[adapters.get(node.expression.text)!];
+        const fn = enclosing(node);
+        // A scene that reads the document AT the hand-off (`currentShapes()`, `shapesRef.current`, or a local function that does, called there) is composed
+        // in the same run as the write, whatever ids or results it uses: not stale.
+        const LIVE = /\bcurrentShapes\(\)|\bshapesRef\.current\b/;
+        const liveFunctions = new Set<string>();
+        if (fn) {
+          const collect = (n: ts.Node) => {
+            if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && (ts.isArrowFunction(n.initializer) || ts.isFunctionExpression(n.initializer)) && LIVE.test(n.initializer.getText(source))) liveFunctions.add(n.name.text);
+            ts.forEachChild(n, collect);
+          };
+          collect(fn);
+        }
+        const live = scene && (LIVE.test(scene.getText(source)) || [...liveFunctions].some((name) => new RegExp(`\\b${name}\\(`).test(scene.getText(source))));
+        if (scene && fn && !live) {
+          const locals = new Set<string>();
+          const go = (n: ts.Node) => { if (ts.isIdentifier(n)) locals.add(n.text); ts.forEachChild(n, go); };
+          go(scene);
+          // the last assignment of each local the scene mentions, before the call, within the function
+          let lastAssignment = -1;
+          const find = (n: ts.Node) => {
+            if (n.pos >= node.pos) return;
+            if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && locals.has(n.name.text) && n.initializer && inScope(n, node)) lastAssignment = Math.max(lastAssignment, n.end);
+            // a destructuring declaration (`const { nextShapes } = …`)
+            if (ts.isVariableDeclaration(n) && !ts.isIdentifier(n.name) && n.initializer && inScope(n, node)) {
+              const bound: string[] = [];
+              const names = (b: ts.Node) => { if (ts.isBindingElement(b) && ts.isIdentifier(b.name)) bound.push(b.name.text); ts.forEachChild(b, names); };
+              names(n.name);
+              if (bound.some((name) => locals.has(name))) lastAssignment = Math.max(lastAssignment, n.end);
+            }
+            if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(n.left) && locals.has(n.left.text) && !exclusive(n, node)) lastAssignment = Math.max(lastAssignment, n.end);
+            ts.forEachChild(n, find);
+          };
+          find(fn);
+          if (lastAssignment >= 0 && awaitsBetween(fn, lastAssignment, node)) {
+            const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
+            stale.push(`${short}: ${owner(node)} -> ${node.expression.text} (scene assigned before an await; line ${line + 1})`);
+          }
+        }
+      }
+      ts.forEachChild(node, visitCalls);
+    };
+    visitCalls(source);
+  }
+  const numbered = (items: string[]) => {
+    const seen = new Map<string, number>();
+    return items.map((item) => { const n = (seen.get(item) ?? 0) + 1; seen.set(item, n); return n === 1 ? item : `${item} (${n})`; }).sort();
+  };
+  return { handedInScenes: numbered(handed), staleHandOffs: stale.sort(), asyncFinalCommits: numbered(asyncCommits) };
+}
