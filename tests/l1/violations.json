@@ -7,6 +7,20 @@
       "invariant": "I7",
       "mechanism": "M3",
       "stage": "L1-5"
+    },
+    {
+      "id": "L1-V69",
+      "title": "An answer to the Visual Groups question no longer means what it meant (the chosen group deleted, an operand moved) and the command goes ahead",
+      "invariant": "I1",
+      "mechanism": "M3",
+      "stage": "L1-4"
+    },
+    {
+      "id": "L1-V70",
+      "title": "Bundle discards a compatible edit made while its question was open (refuses instead of keeping a rename of an intended object)",
+      "invariant": "I1",
+      "mechanism": "M3",
+      "stage": "L1-4"
     }
   ],
   "randomInterleaved": {},
