@@ -20,7 +20,10 @@ describe("Repair Open Meshes wiring", () => {
   });
   it("the scan is read-only; the repair is one commit, of the scene the scan saw, after a fresh scan", () => {
     const body = editor.slice(editor.indexOf("const repairOpenMeshes = useCallback"), editor.indexOf("const meshRepairNothingMessage"));
-    expect((body.match(/commitShapes\(/g) ?? []).length).toBe(1);
+    // L1-4 family 6b: the one commit is the boundary write after the wait, and only of the very scene that was scanned (identity, never a recompute).
+    expect((body.match(/commitShapes\(/g) ?? []).length).toBe(0);
+    expect((body.match(/editAfterWait\(/g) ?? []).length).toBe(1);
+    expect(body).toContain("current === source ? { shapes: applied.shapes } : null");
     expect(body).toContain("if (!apply || scan.repairs.size === 0) return { ok: true, report };");
     expect(body).toContain("shapesRef.current !== source");
     expect(body).toContain("createKernelMeshCheck");

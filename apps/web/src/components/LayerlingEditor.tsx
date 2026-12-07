@@ -15416,7 +15416,7 @@ export function LayerlingEditor({
       // L1-4 family 6b: behind the boundary. The guard above is unchanged and stronger than an id: the document must be the very one that was scanned
       // (`shapesRef.current !== source` refuses), so the repairs are applied to the document as it is (which IS the scanned one). Whether the repair performed
       // still corresponds to what the person confirmed is L1-5's to review (P17).
-      const outcome = editAfterWait("D", "repair open meshes", (current) => ({ shapes: current === source ? applied.shapes : applyMeshRepairs(current as WorkplaneShape[], scan.repairs).shapes }));
+      const outcome = editAfterWait("D", "repair open meshes", (current) => (current === source ? { shapes: applied.shapes } : null));
       if (outcome !== "applied") return { ok: false, message: lastCommitRefusalRef.current || t("status.meshRepairStale") };
       report.repaired = { meshes: scan.repairs.size, objects: applied.objects };
       return { ok: true, report };
