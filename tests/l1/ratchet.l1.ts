@@ -42,6 +42,10 @@ describe("L1 ratchet", () => {
     expect(stat.handedInScenes.filter((item: string) => !handed.handedInScenes.includes(item)), "resolved: remove from violations.json").toEqual([]);
     expect(stat.handedInScenes.filter((item: string) => !stat.handedInSceneReasons?.[item]), "every handed-in scene is named WITH its reason").toEqual([]);
   });
+  it("every remaining whole-scene writer is accounted for, with the reason it is not behind the boundary (P17)", () => {
+    expect(LEDGER.static.wholeSceneWriters.filter((item) => !stat.wholeSceneWriterReasons?.[item]), "a writer without its reason").toEqual([]);
+    expect(Object.keys(stat.wholeSceneWriterReasons ?? {}).filter((item) => !LEDGER.static.wholeSceneWriters.includes(item)), "a reason for a writer that is gone").toEqual([]);
+  });
   it("staleHandOffs: no scene composed before a wait is handed in after it", () => {
     expect(handed.staleHandOffs).toEqual([]);
   });

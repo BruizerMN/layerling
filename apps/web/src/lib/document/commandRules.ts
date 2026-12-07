@@ -11,10 +11,25 @@ import { groupHeld, holdsShapeLock, patchFitsShapeLock, shapeLockBroken } from "
 import { workplaneShapesEqual } from "@/lib/workplaneShapes";
 import type { WorkplaneShape } from "@/types/layerling";
 
-/** What an object with Lock Object still takes: the locks themselves, its visibility and its name. */
+/** What an object with Lock Object still takes: the locks themselves, its visibility and its name (and the display fields below). */
 export const OBJECT_LOCK_KEYS: ReadonlySet<string> = new Set(["locked", "shapeLocked", "hidden", "name"]);
 
 const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * Display properties INSIDE a key that Lock Object otherwise holds (P17 decision 2): they change how the object is drawn, not what it is. A reference image's
+ * see-through (`imagePlate.opacity`) is display; its picture and its size (calibration) are not. Nothing else is listed: a new entry is a product decision.
+ */
+export const OBJECT_LOCK_DISPLAY_FIELDS: Readonly<Record<string, readonly string[]>> = { imagePlate: ["opacity"] };
+
+/** Whether `before` and `after` of key `key` differ only in display fields. */
+function onlyDisplayChanged(key: string, before: unknown, after: unknown): boolean {
+  const fields = OBJECT_LOCK_DISPLAY_FIELDS[key];
+  if (!fields || !before || !after || typeof before !== "object" || typeof after !== "object") return false;
+  const a = before as Record<string, unknown>;
+  const b = after as Record<string, unknown>;
+  return [...new Set([...Object.keys(a), ...Object.keys(b)])].every((field) => fields.includes(field) || same(a[field], b[field]));
+}
 
 /**
  * The first object with Lock Object that `after` changes beyond what a lock allows, or null. An object whose lock goes
@@ -29,7 +44,7 @@ export function objectLockBroken(before: readonly WorkplaneShape[], after: reado
     if (!now || now === shape || !now.locked) continue;
     const keys = new Set([...Object.keys(shape), ...Object.keys(now)]) as Set<keyof WorkplaneShape & string>;
     for (const key of keys) {
-      if (!OBJECT_LOCK_KEYS.has(key) && !same(shape[key], now[key])) return shape;
+      if (!OBJECT_LOCK_KEYS.has(key) && !same(shape[key], now[key]) && !onlyDisplayChanged(key, shape[key], now[key])) return shape;
     }
   }
   return null;
@@ -120,6 +135,17 @@ export function replacementRefused(
   return null;
 }
 
+/** The first object that has Lock Object or Lock Properties in `before` and lost it in `after` (an object that is gone is judged by the removal rule). */
+export function locksTakenOff(before: readonly WorkplaneShape[], after: readonly WorkplaneShape[]): WorkplaneShape | null {
+  const next = new Map(after.map((shape) => [shape.id, shape]));
+  for (const shape of before) {
+    if (!shape.locked && !shape.shapeLocked) continue;
+    const now = next.get(shape.id);
+    if (now && ((shape.locked && !now.locked) || (shape.shapeLocked && !now.shapeLocked))) return shape;
+  }
+  return null;
+}
+
 /** Whether two scenes differ: another number or order of objects, or an object that is not equal. */
 export function sceneDiffers(before: readonly WorkplaneShape[], after: readonly WorkplaneShape[]): boolean {
   return before.length !== after.length || after.some((shape, index) => shape !== before[index] && !workplaneShapesEqual(before[index], shape));
@@ -139,12 +165,18 @@ export type EditReview =
 export function reviewEdit(
   current: readonly WorkplaneShape[],
   next: readonly WorkplaneShape[],
-  options: { members: ReadonlySet<string> | null; canonicalize: (shape: WorkplaneShape) => WorkplaneShape; replaces?: readonly Replacement[] },
+  options: { members: ReadonlySet<string> | null; canonicalize: (shape: WorkplaneShape) => WorkplaneShape; replaces?: readonly Replacement[]; keepLocks?: boolean },
 ): EditReview {
   if (next === current) return { outcome: "unchanged" };
   const prepared = prepareContextCommit(options.members, current as WorkplaneShape[], next, options.canonicalize);
   if (!prepared.ok) return { outcome: "refused", reason: "context" };
   if (!sceneDiffers(current, prepared.shapes)) return { outcome: "unchanged" };
+  // `keepLocks` (L1-4 family 6b): a write that is not an unlock (an asynchronous command's final write) may not take a lock off. Without it, a result built
+  // from a copy taken BEFORE a lock would pass as "unlocked in the same change" and silently drop the lock (L1-V76).
+  if (options.keepLocks) {
+    const unlocked = locksTakenOff(current, prepared.shapes);
+    if (unlocked) return { outcome: "refused", reason: unlocked.shapeLocked && !unlocked.locked ? "shapeLock" : "objectLock", shape: unlocked };
+  }
   const held = shapeLockBroken(current as WorkplaneShape[], prepared.shapes);
   if (held) return { outcome: "refused", reason: "shapeLock", shape: held };
   const locked = objectLockBroken(current, prepared.shapes);

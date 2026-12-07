@@ -65,11 +65,11 @@ const DEPTH_MESSAGE = `Folders go ${CUSTOM_SHAPE_FOLDER_DEPTH} levels deep; this
 export interface CustomShapesOptions {
   sharedProjectsEnabled: boolean;
   setNotice: (message: string, busy?: boolean, action?: { label: string; run: () => void } | null) => void;
-  commitShapes: (next: WorkplaneShape[], nextSelection?: string | string[] | null, message?: string) => unknown;
-  setNotes: (next: WorkplaneNote[]) => void;
-  /** One change of the document (lib/document/store.ts); `abort` makes it come to nothing. */
-  transact: (label: string, change: () => void) => void;
-  abort: () => void;
+  /**
+   * The editor's command boundary (L1-4 family 6b): an insert is composed from the document and the notes as they are now, judged like any command, and its
+   * bodies and notes are written in one transaction (the notes only if the bodies are taken).
+   */
+  editShapes: (label: string, compose: (current: readonly WorkplaneShape[]) => { shapes: readonly WorkplaneShape[]; selectedIds?: string[]; message?: string; notes?: (current: readonly WorkplaneNote[]) => WorkplaneNote[] } | null) => "applied" | "unchanged" | "refused";
   setProjectAssets: (assets: ProjectAsset[]) => void;
   downloadBlob: (fileName: string, blob: Blob) => Promise<void>;
   shapesRef: { readonly current: WorkplaneShape[] };
@@ -96,7 +96,7 @@ export interface CustomShapesOptions {
  * at the top).
  */
 export function useCustomShapes(options: CustomShapesOptions) {
-  const { sharedProjectsEnabled, setNotice, commitShapes, setProjectAssets, downloadBlob } = options;
+  const { sharedProjectsEnabled, setNotice, editShapes, setProjectAssets, downloadBlob } = options;
   const { shapesRef, selectedIdsRef, notesRef, historyViewStateRef, projectAssetsRef, workspaceSettingsRef, snapGridRef, projectInfoRef, placementWorkplaneRef } = options;
   const [myShapes, setMyShapes] = useState<MyShapeMeta[]>([]);
   const myShapesRef = useRef<MyShapeMeta[]>([]);
@@ -235,11 +235,13 @@ export function useCustomShapes(options: CustomShapesOptions) {
       const nextAssets = dedupeProjectAssets([...projectAssetsRef.current, ...assets]);
       setProjectAssets(nextAssets);
     }
-    // The notes and the bodies are one change; a refused body leaves the notes as they were.
-    options.transact("insert design", () => {
-      if (placed.notes.length > 0 && !historyViewStateRef.current) options.setNotes([...notesRef.current, ...placed.notes]);
-      if (commitShapes([...shapesRef.current, ...placed.shapes], placed.shapes.map((shape) => shape.id), message) === false) options.abort();
-    });
+    // The notes and the bodies are one change; a refused body leaves the notes as they were (the boundary's transaction, L1-4 family 6b).
+    editShapes("insert design", (current) => ({
+      shapes: [...current, ...placed.shapes],
+      selectedIds: placed.shapes.map((shape) => shape.id),
+      message,
+      notes: placed.notes.length > 0 ? (notes) => [...notes, ...placed.notes] : undefined,
+    }));
     if (placed.dropped > 0 && !historyViewStateRef.current) setNotice(t("status.noteLimitReached", { count: NOTE_COUNT_LIMIT }));
     return placed.shapes;
   };
@@ -252,7 +254,7 @@ export function useCustomShapes(options: CustomShapesOptions) {
     if (restored.shapes.length === 0) throw new Error(t("status.insertDesignEmpty", { name }));
     const placed = placeCustomShape(restored, point ?? options.newShapeOrigin?.(placementWorkplaneRef.current) ?? placementWorkplaneRef.current.origin, notesRef.current);
     return addInsertedBodies(restored.assets, placed, t("status.myShapeInserted", { name }));
-  }, [commitShapes]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [editShapes]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /**
    * A saved design's bodies into the open one ("Insert into this design") - for parts kept as
@@ -279,7 +281,7 @@ export function useCustomShapes(options: CustomShapesOptions) {
       setNotice(error instanceof Error ? localizedError(error.message) : t("status.insertDesignFailed", { name: file.name }));
       return false;
     }
-  }, [commitShapes]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [editShapes]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /**
    * Several saved designs into the open one at once ("Import Layerling Files", host protocol `designInsert.v1`): each file's bodies where they were saved (as
@@ -298,7 +300,7 @@ export function useCustomShapes(options: CustomShapesOptions) {
       addInsertedBodies(batch.assets, { shapes: batch.shapes, notes: batch.notes, dropped: batch.dropped }, t("status.insertedDesign", { count: batch.shapes.length, name: label }));
       return shapesRef.current.some((shape) => shape.id === firstId);
     },
-  }), [commitShapes]); // eslint-disable-line react-hooks/exhaustive-deps
+  }), [editShapes]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const renameMyShapeEntry = useCallback(async (id: string, name: string) => {
     const server = serverShapeFor(id);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { objectLockBroken, removalRefused, replacementRefused, reviewEdit, sceneDiffers, type Replacement } from "@/lib/document/commandRules";
+import { locksTakenOff, objectLockBroken, removalRefused, replacementRefused, reviewEdit, sceneDiffers, type Replacement } from "@/lib/document/commandRules";
 import { canonicalizeShape } from "@/lib/workplaneShapes";
 import type { WorkplaneShape } from "@/types/layerling";
 
@@ -43,6 +43,26 @@ describe("Lock Object", () => {
     ["turning", { rotation: 45 }],
   ] as const)("refuses %s", (_what, change) => {
     expect(review(locked, patch(locked, "A", change))).toMatchObject({ outcome: "refused", reason: "objectLock" });
+  });
+  // P17 decision 2: a reference image's see-through is display; its picture and size are not.
+  const image = (extra: Partial<WorkplaneShape> = {}) => box("I", { locked: true, imagePlate: { dataUrl: "data:image/png;base64,AA==", mimeType: "image/png", pixelWidth: 1, pixelHeight: 1, opacity: 1 }, ...extra });
+  it("allows a reference image's see-through (display), and refuses its picture and its size", () => {
+    const shapes = [image(), box("B")];
+    const plate = shapes[0].imagePlate!;
+    expect(review(shapes, patch(shapes, "I", { imagePlate: { ...plate, opacity: 0.4 } })).outcome).toBe("apply");
+    expect(review(shapes, patch(shapes, "I", { imagePlate: { ...plate, dataUrl: "data:image/png;base64,BB==" } }))).toMatchObject({ outcome: "refused", reason: "objectLock" });
+    expect(review(shapes, patch(shapes, "I", { imagePlate: { ...plate, opacity: 0.4, pixelWidth: 2 } }))).toMatchObject({ outcome: "refused", reason: "objectLock" });
+    expect(review(shapes, patch(shapes, "I", { width: 40 }))).toMatchObject({ outcome: "refused", reason: "objectLock" });
+  });
+  // L1-4 family 6b: a write that is not an unlock may not take a lock off (an asynchronous result built before the lock, L1-V76).
+  it("keepLocks: refuses a write that takes Lock Object or Lock Properties off, as an ordinary write may", () => {
+    const shapes = [box("A", { locked: true }), box("H", { shapeLocked: true }), box("B")];
+    const unlockAndMove = patch(shapes, "A", { locked: false, x: 5 });
+    expect(review(shapes, unlockAndMove).outcome).toBe("apply");
+    expect(reviewEdit(shapes, unlockAndMove, { members: null, canonicalize: canonicalizeShape, keepLocks: true })).toMatchObject({ outcome: "refused", reason: "objectLock" });
+    expect(reviewEdit(shapes, patch(shapes, "H", { shapeLocked: undefined }), { members: null, canonicalize: canonicalizeShape, keepLocks: true })).toMatchObject({ outcome: "refused", reason: "shapeLock" });
+    expect(reviewEdit(shapes, patch(shapes, "B", { x: 9 }), { members: null, canonicalize: canonicalizeShape, keepLocks: true }).outcome).toBe("apply");
+    expect(locksTakenOff(shapes, shapes)).toBeNull();
   });
   it("leaves other objects free; a removal is judged by the removal rule, not this one", () => {
     expect(review(locked, patch(locked, "B", { x: 5 })).outcome).toBe("apply");
