@@ -44,7 +44,8 @@ async function groupsByName(): Promise<Record<string, string>> {
   return Object.fromEntries(payload.state.groups.map((g: any) => [g.name, g.id]));
 }
 const lastPick = () => [...app.posts].reverse().find((post) => post.type === "visualGroups.pick")?.payload as any;
-const notices = () => app.posts.filter((post) => post.type === "ui.error" || post.type === "error.show" || post.type === "notice").map((post) => JSON.stringify(post.payload)).join(" ");
+/** The notice the editor shows itself (the harness host has no native error sheet). */
+const notices = () => document.body.textContent ?? "";
 async function conflict(selected = ["A", "B"]) {
   app = await App.open([box("A", { x: -40 }), box("B"), box("C", { x: 40 })]);
   app.send("ribbon.native", { enabled: true });
@@ -139,5 +140,52 @@ describe("the editing context changed while the question was open", () => {
     vg("pickResult", { requestId: lastPick().requestId, cancelled: false, groupId: groups.V1 });
     await app.settle(2500);
     expect(await app.outline()).toBe(outline);
+  });
+});
+
+describe("what the answer still means is kept (P16)", () => {
+  it("the chosen Visual Group renamed while the question was open: the same choice, Group goes ahead into it", async () => {
+    const groups = await conflict();
+    ribbon("group");
+    await app.settle(800);
+    vg("rename", { groupId: groups.V2, name: "Renamed" });
+    await app.settle(300);
+    vg("pickResult", { requestId: lastPick().requestId, cancelled: false, groupId: groups.V2 });
+    await app.settle(2500);
+    expect((await chain())[0]).toBe("C Group(A,B)");
+    expect(await members()).toContain("Renamed");
+    expect(await members()).toMatch(/"Renamed",1/);
+  });
+  it("a refused answer says why (the Visual Groups changed)", async () => {
+    const groups = await conflict();
+    ribbon("bundle");
+    await app.settle(800);
+    vg("delete", { groupId: groups.V1 });
+    await app.settle(300);
+    vg("pickResult", { requestId: lastPick().requestId, cancelled: false, groupId: groups.V1 });
+    await app.settle(1500);
+    expect((await chain())[0]).toBe("A B C");
+    expect(notices()).toContain("Visual Groups changed while you were choosing");
+  });
+  it("Bundle: an intended object locked while the question is open is refused", async () => {
+    const groups = await conflict();
+    ribbon("bundle");
+    await app.settle(800);
+    app.setLocked("B", true);
+    await app.settle(300);
+    vg("pickResult", { requestId: lastPick().requestId, cancelled: false, groupId: groups.V1 });
+    await app.settle(1500);
+    expect((await chain())[0]).toBe("A B[L] C");
+  });
+  it("Bundle: an intended object recoloured while the question is open is bundled as it is now", async () => {
+    const groups = await conflict();
+    ribbon("bundle");
+    await app.settle(800);
+    await app.ack(app.inspector("B", "shapeColor", "setValue", { text: "#112233" }));
+    await app.settle(300);
+    vg("pickResult", { requestId: lastPick().requestId, cancelled: false, groupId: groups.V1 });
+    await app.settle(1500);
+    expect(await scene()).toBe("C Bundle(A,B)");
+    expect(JSON.stringify((await app.save()).document).toLowerCase()).toContain("#112233");
   });
 });

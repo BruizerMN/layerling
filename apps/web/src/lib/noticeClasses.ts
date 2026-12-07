@@ -116,6 +116,7 @@ export const NOTICE_ERROR_KEYS: readonly string[] = [
   "status.gridfinityOutlineTooLargeSwitch",
   "status.gridfinityOutlineTooSmall",
   "status.groupChanged",
+  "status.groupChoiceChanged",
   "status.groupLocked",
   "status.historyProjectCreateFailed",
   "status.historyProjectUnavailable",

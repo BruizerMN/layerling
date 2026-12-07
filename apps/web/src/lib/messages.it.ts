@@ -2039,6 +2039,7 @@ export const MESSAGES_IT: Partial<Record<MessageKey, string>> = {
   "status.sketchUndo": "Annulla operazione nello schizzo",
   "status.edgeRemoveChanged": "L'oggetto è cambiato durante la rimozione della lavorazione degli spigoli; riprova",
   "status.groupChanged": "La scena è cambiata durante il raggruppamento; seleziona gli oggetti e riprova",
+  "status.groupChoiceChanged": "I gruppi visivi sono cambiati durante la scelta, quindi non è stato modificato nulla; riprova",
   "status.computing": "Calcolo in corso… puoi continuare a lavorare.",
   "status.computeTimedOut": "Il calcolo ha richiesto troppo tempo ed è stato interrotto. Prova con meno oggetti o con oggetti più semplici.",
   "status.intersectChanged": "La scena è cambiata durante l'intersezione; seleziona gli oggetti e riprova",

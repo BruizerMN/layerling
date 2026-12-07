@@ -5518,7 +5518,7 @@ export function LayerlingEditor({
    * DIFFERENT groups are asked about (native sheet, Cancel stops the merge). Where nobody can be asked (the AI/MCP bridge, a browser) the result stays
    * unassigned: the order of the objects is not the person's order.
    */
-  const chooseMergeGroup = useCallback(async (sourceIds: readonly string[], interactive: boolean, operation: string): Promise<{ proceed: boolean; groupId: string | null }> => {
+  const chooseMergeGroup = useCallback(async (sourceIds: readonly string[], interactive: boolean, operation: string): Promise<{ proceed: boolean; groupId: string | null; notice?: string }> => {
     const registry = visualGroupsRef.current;
     if (registry.items.length === 0) return { proceed: true, groupId: null };
     const live = liveObjectIds(shapesRef.current);
@@ -5527,10 +5527,18 @@ export function LayerlingEditor({
     if (destination.kind === "none") return { proceed: true, groupId: null };
     if (destination.kind === "group") return { proceed: true, groupId: destination.groupId };
     if (!interactive || !nativeVisualGroupsAvailable()) return { proceed: true, groupId: null };
-    const answer = await requestVisualGroupPick({ operation, objectCount: sources.length, candidates: mergePickCandidates(registry, sources) });
+    const asked = mergePickCandidates(registry, sources);
+    const answer = await requestVisualGroupPick({ operation, objectCount: sources.length, candidates: asked });
     if (answer.cancelled) return { proceed: false, groupId: null };
-    // A group that was deleted while the sheet was open is no place.
-    return { proceed: true, groupId: existingGroupId(visualGroupsRef.current, answer.groupId) };
+    // P16 (command intent): the answer names a place among the choices that were asked about. If that place is gone (deleted while the sheet was open), or
+    // the choices themselves changed (an object moved to another group, a group emptied or deleted), the answer no longer means what the person chose:
+    // refuse and say why, never place the result somewhere else in silence. A renamed group is the same choice (identity and counts are compared, not names).
+    const now = visualGroupsRef.current;
+    const chosen = answer.groupId === null ? null : existingGroupId(now, answer.groupId);
+    const current = mergePickCandidates(now, sources);
+    const same = current.length === asked.length && current.every((entry, index) => entry.id === asked[index].id && entry.count === asked[index].count);
+    if ((answer.groupId !== null && chosen === null) || !same) return { proceed: false, groupId: null, notice: t("status.groupChoiceChanged") };
+    return { proceed: true, groupId: chosen };
   }, []);
   // Build 0130 (N1): associated state that accompanies a commit (Visual Groups membership of the objects it makes) is applied ONLY when that commit succeeds. Callers place it before or after their commit
   // in the same synchronous run; `commitShapes` is the one authority: a refusal drops what was queued before it and what is asked after it, a success applies it. Nothing outlives the tick.
@@ -7942,11 +7950,13 @@ export function LayerlingEditor({
     const pieces = [...selectedShapes, ...copies];
     // Visual Groups: the copies are in no group, so the group of the originals (asked if they are in different ones) goes to the new object.
     const mergeSources = inSelectionOrder(selectedShapes.map((shape) => shape.id));
-    const place = await chooseMergeGroup(mergeSources, true, "Array");
-    if (!place.proceed) return;
+    // P16: the copies were made from the originals as they were before the question, so the document is held to that state across the question too:
+    // any change while it is open refuses (narrow, conservative; Array is reread under L1-5, see L1-4-FAMILY6-CENSUS).
     const startedContext = contextActivation();
     const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
     const sourceProjectId = projectInfoRef.current.projectId;
+    const place = await chooseMergeGroup(mergeSources, true, "Array");
+    if (!place.proceed) { if (place.notice) setNotice(place.notice); return; }
     const result = await buildGroupedShapeOffThread(pieces, workspaceSettingsRef.current.booleanTriangleLimit, geometryAbortRef.current?.signal);
     if (projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext)) {
       setNotice(t("status.groupChanged"));
@@ -12555,8 +12565,11 @@ export function LayerlingEditor({
     // Visual Groups: where the new object goes (asked first if the objects are in different groups: Cancel stops the merge).
     const operandIds = first.map((shape) => shape.id);
     const mergeSources = inSelectionOrder(operandIds);
+    // P16: the editing context is the one the command was given in, so it is read BEFORE the question; a context changed while the question was open refuses.
+    const startedContext = contextActivation();
     const place = await chooseMergeGroup(mergeSources, true, "Group");
-    if (!place.proceed) return;
+    if (!place.proceed) { if (place.notice) setNotice(place.notice); return; }
+    if (contextChanged(startedContext)) { setNotice(t("status.contextChanged"), true); return; }
     // The question may have been open a while: the operands are read again NOW (an edit accepted since is in them), and must still be there.
     const operands = selectedNow(operandIds);
     if (operands.length !== operandIds.length) {
@@ -12564,7 +12577,6 @@ export function LayerlingEditor({
       return;
     }
     const selectionPivot = activeRotationPivot;
-    const startedContext = contextActivation();
     const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
     const sourceProjectId = projectInfoRef.current.projectId;
     const result = await buildGroupedShapeOffThread(operands, workspaceSettingsRef.current.booleanTriangleLimit, geometryAbortRef.current?.signal);
@@ -12620,13 +12632,10 @@ export function LayerlingEditor({
     // Visual Groups: where the bundle goes (asked first if the objects are in different groups). While the question is open the scene is checked again.
     const operandIds = first.map((shape) => shape.id);
     const mergeSources = inSelectionOrder(operandIds);
-    const askedAbout = visualGroupsRef.current.items.length > 0 ? projectShapesFingerprint(shapesRef.current) : null;
     const place = await chooseMergeGroup(mergeSources, true, "Bundle");
-    if (!place.proceed) return;
-    if (askedAbout !== null && projectShapesFingerprint(shapesRef.current) !== askedAbout) {
-      setNotice(t("status.groupChanged"));
-      return;
-    }
+    if (!place.proceed) { if (place.notice) setNotice(place.notice); return; }
+    // P16: an edit made while the question was open that leaves the intent valid (a rename, a move of an operand) is kept: the operands are read again
+    // below and the commit boundary reviews them (locks, removal). Gone operands, a changed context or changed choices refuse.
     if (contextChanged(startedContext)) { setNotice(t("status.contextChanged"), true); return; }
     // Read again, now: an edit accepted while the question was open is in the bundle.
     const operands = selectedNow(operandIds);
@@ -12945,14 +12954,16 @@ export function LayerlingEditor({
     // Visual Groups: where the intersection goes (asked first if the objects are in different groups).
     const operandIds = first.map((shape) => shape.id);
     const mergeSources = inSelectionOrder(operandIds);
+    // P16: the editing context is the one the command was given in, so it is read BEFORE the question; a context changed while the question was open refuses.
+    const startedContext = contextActivation();
     const place = await chooseMergeGroup(mergeSources, true, "Intersection");
-    if (!place.proceed) return;
+    if (!place.proceed) { if (place.notice) setNotice(place.notice); return; }
+    if (contextChanged(startedContext)) { setNotice(t("status.contextChanged"), true); return; }
     const groupable = selectedNow(operandIds);
     if (groupable.length !== operandIds.length) {
       setNotice(t("status.intersectChanged"));
       return;
     }
-    const startedContext = contextActivation();
     const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
     const sourceProjectId = projectInfoRef.current.projectId;
     const result = await buildIntersectionShapeFromSelection(groupable, workspaceSettingsRef.current.booleanTriangleLimit);
@@ -13032,14 +13043,16 @@ export function LayerlingEditor({
     // Visual Groups: where the hull goes (asked first if the objects are in different groups).
     const operandIds = first.map((shape) => shape.id);
     const mergeSources = inSelectionOrder(operandIds);
+    // P16: the editing context is the one the command was given in, so it is read BEFORE the question; a context changed while the question was open refuses.
+    const startedContext = contextActivation();
     const place = await chooseMergeGroup(mergeSources, true, "Hull");
-    if (!place.proceed) return;
+    if (!place.proceed) { if (place.notice) setNotice(place.notice); return; }
+    if (contextChanged(startedContext)) { setNotice(t("status.contextChanged"), true); return; }
     const groupable = selectedNow(operandIds);
     if (groupable.length !== operandIds.length) {
       setNotice(t("status.hullChanged"));
       return;
     }
-    const startedContext = contextActivation();
     const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
     const sourceProjectId = projectInfoRef.current.projectId;
     setNotice(t("status.hulling"));
@@ -13077,11 +13090,13 @@ export function LayerlingEditor({
     // Visual Groups: where the loft goes. A caller that names its objects (the AI bridge) cannot be asked.
     const targetIds = firstTargets.map((shape) => shape.id);
     const mergeSources = inSelectionOrder(targetIds);
+    // P16: the editing context is the one the command was given in, so it is read BEFORE the question; a context changed while the question was open refuses.
+    const startedContext = contextActivation();
     const place = await chooseMergeGroup(mergeSources, only === undefined, "Loft");
-    if (!place.proceed) return { ok: false as const, message: "Cancelled." };
+    if (!place.proceed) return place.notice ? fail(place.notice) : { ok: false as const, message: "Cancelled." };
+    if (contextChanged(startedContext)) return fail(t("status.contextChanged"));
     const targets = selectedNow(targetIds);
     if (targets.length !== targetIds.length) return fail(t("status.loftChanged"));
-    const startedContext = contextActivation();
     const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
     const sourceProjectId = projectInfoRef.current.projectId;
     setNotice(t("status.lofting"), true);
@@ -13730,23 +13745,34 @@ export function LayerlingEditor({
    * again with them, as Done builds an opened one, so it keeps its id, name and pivot, and the parts keep theirs.
    */
   const addShapesToGroup = useCallback(async (shapeIds: string[], groupId: string, amendNewest = false, interactive = true): Promise<OpenGroupOutcome> => {
-    const refused = groupPartsStepRefused();
-    if (refused) return refuseOpenGroupStep(refused);
-    const group = shapesRef.current.find((shape) => shape.id === groupId);
-    if (!group?.groupedShapes?.length) return refuseOpenGroupStep(t("status.selectGroupFirst"));
-    if (groupHeld(group)) return refuseOpenGroupStep(t("status.objectLocked"));
     const wanted = new Set(shapeIds.filter((id) => id !== groupId));
-    const added = shapesRef.current.filter((shape) => wanted.has(shape.id));
-    if (!added.length || added.length !== wanted.size) return refuseOpenGroupStep(t("status.selectShapeFirst"));
-    // A part of locked shape may join a group, as it may be grouped; a locked one stays where it is.
-    if (added.some((shape) => shape.locked)) return refuseOpenGroupStep(t("status.objectLocked"));
-    if (added.some((shape) => isNonSolidShape(shape))) return refuseOpenGroupStep(t("status.rulerNotSolid"));
+    // The operands as the document has them now, and whether the step may take them; read again after the question (P16: an edit accepted while it was
+    // open is kept, operands gone, held or no longer valid refuse).
+    const readOperands = (): { group: WorkplaneShape; added: WorkplaneShape[] } | string => {
+      const refused = groupPartsStepRefused();
+      if (refused) return refused;
+      const group = shapesRef.current.find((shape) => shape.id === groupId);
+      if (!group?.groupedShapes?.length) return t("status.selectGroupFirst");
+      if (groupHeld(group)) return t("status.objectLocked");
+      const added = shapesRef.current.filter((shape) => wanted.has(shape.id));
+      if (!added.length || added.length !== wanted.size) return t("status.selectShapeFirst");
+      // A part of locked shape may join a group, as it may be grouped; a locked one stays where it is.
+      if (added.some((shape) => shape.locked)) return t("status.objectLocked");
+      if (added.some((shape) => isNonSolidShape(shape))) return t("status.rulerNotSolid");
+      return { group, added };
+    };
+    const asked = readOperands();
+    if (typeof asked === "string") return refuseOpenGroupStep(asked);
+    const startedContext = contextActivation();
     // Visual Groups (the merge rules over the group and what is added). The group keeps its id, so its own Visual Group may change here; asked first if the
     // objects are in different groups (Cancel stops the step).
-    const mergeSources = [group.id, ...inSelectionOrder(added.map((shape) => shape.id))];
+    const mergeSources = [groupId, ...inSelectionOrder(asked.added.map((shape) => shape.id))];
     const place = await chooseMergeGroup(mergeSources, interactive, "Add to group");
-    if (!place.proceed) return { ok: false, message: "Cancelled." };
-    const startedContext = contextActivation();
+    if (!place.proceed) return place.notice ? refuseOpenGroupStep(place.notice) : { ok: false, message: "Cancelled." };
+    if (contextChanged(startedContext)) return refuseOpenGroupStep(t("status.contextChanged"));
+    const operands = readOperands();
+    if (typeof operands === "string") return refuseOpenGroupStep(operands);
+    const { group, added } = operands;
     const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
     const sourceProjectId = projectInfoRef.current.projectId;
     openGroupBusyRef.current = true;

@@ -1879,6 +1879,7 @@ export const MESSAGES_PT_PT: Partial<Record<MessageKey, string>> = {
   "status.sketchUndo": "Ação do esboço anulada",
   "status.edgeRemoveChanged": "O objeto foi alterado durante a remoção da alteração de aresta; tenta novamente",
   "status.groupChanged": "A cena foi alterada durante o agrupamento; seleciona os objetos e tenta novamente",
+  "status.groupChoiceChanged": "Os grupos visuais mudaram enquanto escolhias, por isso nada foi alterado; tenta novamente",
   "status.computing": "A calcular… podes continuar a trabalhar",
   "status.computeTimedOut": "O cálculo demorou demasiado tempo e foi interrompido. Tenta usar menos objetos ou objetos mais simples",
   "status.intersectChanged": "A cena foi alterada durante a interseção; seleciona os objetos e tenta novamente",

@@ -2003,6 +2003,7 @@ export const MESSAGES_ZH_TW: Partial<Record<MessageKey, string>> = {
   "status.sketchUndo": "草圖復原",
   "status.edgeRemoveChanged": "移除邊特徵時物件已變更，請再試一次",
   "status.groupChanged": "群組時場景已變更；請選取物件後再試一次",
+  "status.groupChoiceChanged": "選擇期間視覺群組已變更，因此未做任何變更；請再試一次",
   "status.computing": "正在計算……你可以繼續工作",
   "status.computeTimedOut": "計算耗時過長，已中止。請減少物件數量或使用更簡單的物件",
   "status.intersectChanged": "交集時場景已變更；請選取物件後再試一次",

@@ -2047,6 +2047,7 @@ export const MESSAGES_NL: Record<MessageKey, string> = {
   "status.sketchUndo": "Schets ongedaan gemaakt",
   "status.edgeRemoveChanged": "Het object is gewijzigd tijdens het verwijderen van de randbewerking; probeer het opnieuw",
   "status.groupChanged": "De scène is gewijzigd tijdens het groeperen; selecteer de objecten en probeer het opnieuw",
+  "status.groupChoiceChanged": "De visuele groepen zijn gewijzigd terwijl je koos, dus er is niets gewijzigd; probeer het opnieuw",
   "status.computing": "Bezig met berekenen… je kunt doorwerken",
   "status.computeTimedOut": "De berekening duurde te lang en is gestopt. Probeer minder of eenvoudigere objecten",
   "status.intersectChanged": "De scène is gewijzigd tijdens het doorsnijden; selecteer de objecten en probeer het opnieuw",

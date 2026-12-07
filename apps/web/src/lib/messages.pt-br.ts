@@ -3981,6 +3981,7 @@ export const MESSAGES_PT_BR: Partial<Record<MessageKey, string>> = {
   "status.sketchUndo": "Desfazer no esboço",
   "status.edgeRemoveChanged": "O objeto mudou enquanto o tratamento de aresta era removido; tente de novo",
   "status.groupChanged": "A cena mudou durante o agrupamento; selecione os objetos e tente de novo",
+  "status.groupChoiceChanged": "Os grupos visuais mudaram enquanto você escolhia, então nada foi alterado; tente novamente",
   "status.computing": "Calculando… você pode continuar trabalhando",
   "status.computeTimedOut": "O cálculo demorou demais e foi interrompido. Tente com menos objetos ou com objetos mais simples",
   "status.intersectChanged": "A cena mudou durante a interseção; selecione os objetos e tente de novo",

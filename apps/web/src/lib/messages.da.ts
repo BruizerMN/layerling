@@ -2635,6 +2635,7 @@ export const MESSAGES_DA: Partial<Record<MessageKey, string>> = {
   "status.sketchUndo": "Skitse fortrudt",
   "status.edgeRemoveChanged": "Objektet ændrede sig under fjernelse af kantfunktionen; prøv igen",
   "status.groupChanged": "Scenen ændrede sig under gruppering; vælg objekterne og prøv igen",
+  "status.groupChoiceChanged": "De visuelle grupper ændrede sig, mens du valgte, så intet blev ændret; prøv igen",
   "status.computing": "Regner … du kan fortsætte med at arbejde",
   "status.computeTimedOut": "Beregningen tog for lang tid og blev stoppet. Prøv færre eller enklere objekter",
   "status.intersectChanged": "Scenen ændrede sig under fælles; vælg objekterne og prøv igen",

@@ -2003,6 +2003,7 @@ export const MESSAGES_ZH_CN: Partial<Record<MessageKey, string>> = {
   "status.sketchUndo": "草图撤销",
   "status.edgeRemoveChanged": "移除边特征时对象已更改；请重试",
   "status.groupChanged": "分组时场景已更改；请选择对象后重试",
+  "status.groupChoiceChanged": "选择期间视觉组已更改，因此未做任何更改；请重试",
   "status.computing": "正在计算……你可以继续工作",
   "status.computeTimedOut": "计算耗时过长，已中止。请减少对象数量或使用更简单的对象",
   "status.intersectChanged": "相交时场景已更改；请选择对象后重试",

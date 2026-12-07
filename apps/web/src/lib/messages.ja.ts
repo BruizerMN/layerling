@@ -2038,6 +2038,7 @@ export const MESSAGES_JA: Partial<Record<MessageKey, string>> = {
   "status.sketchUndo": "スケッチを元に戻しました",
   "status.edgeRemoveChanged": "エッジ処理を消している間にオブジェクトが変わりました。もう一度やってみてください",
   "status.groupChanged": "グループ化中にシーンが変更されました。オブジェクトを選択してもう一度お試しください",
+  "status.groupChoiceChanged": "選択中にビジュアルグループが変更されたため、何も変更されませんでした。もう一度お試しください",
   "status.computing": "計算しています… そのまま作業を続けられます",
   "status.computeTimedOut": "計算に時間がかかりすぎたので止めました。オブジェクトを減らすか、もっと簡単なものにしてみてください",
   "status.intersectChanged": "交差の処理中にシーンが変更されました。オブジェクトを選択してもう一度お試しください",

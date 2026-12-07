@@ -2009,6 +2009,7 @@ export const MESSAGES_PL: Partial<Record<MessageKey, string>> = {
   "status.sketchUndo": "Cofnięto w szkicu",
   "status.edgeRemoveChanged": "Obiekt zmienił się podczas usuwania obróbki krawędzi. Spróbuj ponownie",
   "status.groupChanged": "Scena zmieniła się podczas grupowania. Zaznacz obiekty i spróbuj ponownie",
+  "status.groupChoiceChanged": "Grupy wizualne zmieniły się podczas wybierania, więc nic nie zostało zmienione. Spróbuj ponownie",
   "status.computing": "Liczenie… możesz pracować dalej",
   "status.computeTimedOut": "Liczenie trwało za długo i zostało przerwane. Spróbuj z mniejszą liczbą obiektów albo prostszymi",
   "status.intersectChanged": "Scena zmieniła się podczas wyznaczania części wspólnej. Zaznacz obiekty i spróbuj ponownie",

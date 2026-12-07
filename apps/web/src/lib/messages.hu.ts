@@ -1777,6 +1777,7 @@ export const MESSAGES_HU: Partial<Record<MessageKey, string>> = {
   "status.sketchUndo": "Vázlat: visszavonás",
   "status.edgeRemoveChanged": "Az objektum megváltozott az élművelet eltávolítása közben; próbáld újra",
   "status.groupChanged": "A jelenet megváltozott csoportosítás közben; jelöld ki az objektumokat, és próbáld újra",
+  "status.groupChoiceChanged": "A vizuális csoportok megváltoztak választás közben, ezért semmi sem változott; próbáld újra",
   "status.intersectChanged": "A jelenet megváltozott a metszet képzése közben; jelöld ki az objektumokat, és próbáld újra",
   "status.noPrintableSurface": "A kijelölt objektumnak nincs nyomtatható felülete",
   "status.onlyOnePart": "A kijelölt objektum csak egy összefüggő részből áll",

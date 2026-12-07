@@ -2037,6 +2037,7 @@ export const MESSAGES_FR: Partial<Record<MessageKey, string>> = {
   "status.sketchUndo": "Annuler l'esquisse",
   "status.edgeRemoveChanged": "L'objet a changé lors de la suppression de la fonction de bord ; réessaye",
   "status.groupChanged": "La scène a changé lors du regroupement ; sélectionnez les objets et réessayez",
+  "status.groupChoiceChanged": "Les groupes visuels ont changé pendant votre choix, rien n’a donc été modifié ; réessayez",
   "status.computing": "Calcul en cours… vous pouvez continuer à travailler",
   "status.computeTimedOut": "Le calcul a pris trop de temps et a été arrêté. Essayez avec moins d'objets ou des objets plus simples",
   "status.intersectChanged": "La scène a changé en se croisant ; sélectionnez les objets et réessayez",

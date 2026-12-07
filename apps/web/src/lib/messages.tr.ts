@@ -1239,6 +1239,7 @@ export const MESSAGES_TR: Partial<Record<MessageKey, string>> = {
   "status.sketchUndo": "Eskiz geri alındı",
   "status.edgeRemoveChanged": "Kenar işlemi kaldırılırken nesne değişti; tekrar dene",
   "status.groupChanged": "Gruplama sırasında sahne değişti; nesneleri seçip tekrar dene",
+  "status.groupChoiceChanged": "Seçim yaparken görsel gruplar değişti, bu yüzden hiçbir şey değiştirilmedi; tekrar dene",
   "status.intersectChanged": "Kesişim sırasında sahne değişti; nesneleri seçip tekrar dene",
   "status.noPrintableSurface": "Seçili nesnenin basılabilir yüzeyi yok",
   "status.onlyOnePart": "Seçili nesnenin sadece bir bağlı parçası var",

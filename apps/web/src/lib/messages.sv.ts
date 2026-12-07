@@ -2042,6 +2042,7 @@ export const MESSAGES_SV: Partial<Record<MessageKey, string>> = {
   "status.sketchUndo": "Ångra skiss",
   "status.edgeRemoveChanged": "Objektet ändrades medan kantbearbetningen togs bort; försök igen",
   "status.groupChanged": "Scenen ändrades under grupperingen; markera objekten och försök igen",
+  "status.groupChoiceChanged": "De visuella grupperna ändrades medan du valde, så inget ändrades; försök igen",
   "status.computing": "Beräknar… du kan fortsätta arbeta",
   "status.computeTimedOut": "Beräkningen tog för lång tid och stoppades. Prova med färre eller enklare objekt",
   "status.intersectChanged": "Scenen ändrades vid snittet; markera objekten och försök igen",

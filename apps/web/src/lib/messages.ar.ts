@@ -2052,6 +2052,7 @@ export const MESSAGES_AR: Partial<Record<MessageKey, string>> = {
   "status.sketchUndo": "تراجع في الرسم التخطيطي",
   "status.edgeRemoveChanged": "تغيّر الجسم أثناء إزالة معالجة الحافة؛ حاول مرة أخرى",
   "status.groupChanged": "تغير المشهد أثناء التجميع؛ حدد الأجسام وحاول مرة أخرى",
+  "status.groupChoiceChanged": "تغيرت المجموعات المرئية أثناء الاختيار، لذلك لم يتغير شيء؛ حاول مرة أخرى",
   "status.computing": "جارٍ الحساب… يمكنك متابعة العمل",
   "status.computeTimedOut": "استغرق الحساب وقتًا طويلًا جدًا فأُوقف. جرّب أجسامًا أقل أو أبسط",
   "status.intersectChanged": "تغير المشهد أثناء التقاطع؛ حدد الأجسام وحاول مرة أخرى",
