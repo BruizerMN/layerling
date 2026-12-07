@@ -47,6 +47,9 @@ const nextConfig: NextConfig = {
     NEXT_PUBLIC_APP_VERSION: appVersion,
     // Page and CAD workers compare it (lib/buildStamp.ts); the export script sets one per build.
     NEXT_PUBLIC_BUILD_ID: process.env.LAYERLING_BUILD_ID || appVersion,
+    // P16 decision 5: the L1 viewport test hook (LayerlingEditor, __layerlingViewportHandlers) is compiled out of every built bundle. The constant is
+    // fixed here, whatever the build environment says, so the hook cannot be activated in production; only the L1 tests (vitest, not Next) set it.
+    LAYERLING_L1_TEST: "",
   },
   images: {
     unoptimized: true
