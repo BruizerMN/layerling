@@ -1639,12 +1639,12 @@ export function SecondaryToolbar({
     const hint = missing ?? ("hint" in tool && tool.hint ? tool.hint : null);
     return { id, label, enabled, active, hint: hint ?? null, shortcut: COMMAND_SHORTCUTS[id] ?? null, icon: ribbonIconKey(id) };
   };
-  type NativeAction = RibbonToolState & { run: () => void };
+  type NativeAction = RibbonToolState & { run: () => void; needs?: ToolNeed };
   const sketchTool_ = (id: string, label: string, icon: string, run: () => void, extra: Partial<RibbonToolState> = {}): NativeAction => ({ id, label, icon, run, enabled: true, active: false, hint: null, shortcut: null, ...extra });
   const nativeGroups: Array<{ id: string; label: string; kind: "menu" | "button" | "buttons"; tools: NativeAction[] }> = [];
   const modelTools = [...combineTools, ...modifyTools, ...arrangeTools];
   if (nativeRibbonOn && toolbarMode === "geometry") {
-    const asAction = (tool: ToolbarTool): NativeAction => ({ ...nativeToolState(tool), run: () => tool.action() });
+    const asAction = (tool: ToolbarTool): NativeAction => ({ ...nativeToolState(tool), run: () => tool.action(), needs: (tool as { needs?: ToolNeed }).needs });
     nativeGroups.push({ id: "shapes", label: t("editor.group.shapes"), kind: "button", tools: [sketchTool_("add-shape", t("editor.addShape"), "add-shape", toggleShapesFromButton, { enabled: !historyViewActive, active: shapesOpen })] });
     nativeGroups.push({ id: "combine", label: t("editor.group.combine"), kind: "menu", tools: combineTools.map(asAction) });
     for (const [id, section] of [["mirrorPattern", "pattern"], ["splitShape", "shape"], ["edgesWalls", "edges"], ["surface", "surface"]] as const) {
@@ -1714,7 +1714,8 @@ export function SecondaryToolbar({
     const fromNative = (open: () => void) => { document.documentElement.dataset.shapesAnchor = "native"; open(); };
     const own = nativeGroups.flatMap((group) => group.tools).find((tool) => tool.id === toolId);
     if (own) {
-      if (!own.enabled) return;
+      // A tool that waits only for a selection (`needs`) is run: the selection it was drawn with may be a render old, and the command checks the one that is there NOW and says why not (L1-4 family 5). Anything else that disables it still does.
+      if (!own.enabled && (historyViewActive || !own.needs)) return;
       if (toolId === "add-shape" || toolId === "sketch.shapes") fromNative(own.run); else own.run();
     }
   };

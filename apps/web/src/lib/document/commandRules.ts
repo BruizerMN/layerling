@@ -7,7 +7,7 @@
  * them is wider than before.
  */
 import { prepareContextCommit } from "@/lib/editingContext";
-import { holdsShapeLock, patchFitsShapeLock, shapeLockBroken } from "@/lib/shapeLock";
+import { groupHeld, holdsShapeLock, patchFitsShapeLock, shapeLockBroken } from "@/lib/shapeLock";
 import { workplaneShapesEqual } from "@/lib/workplaneShapes";
 import type { WorkplaneShape } from "@/types/layerling";
 
@@ -62,6 +62,64 @@ export function removalRefused(before: readonly WorkplaneShape[], after: readonl
   return held ? { shape: held, reason: "removeHeld" } : null;
 }
 
+/**
+ * A DECLARED REPLACEMENT (L1-4 family 5): a structural command says which objects it takes out of the scene (`from`) and which objects it puts in, or rebuilds
+ * under the same id (`to`), and of what kind. It is not a way round the locks: the kind is one of a closed set, each with its own rule judged HERE against
+ * the document (never by the command), and everything the declaration does not name must come out of the change exactly as it went in.
+ *  - group, bundle: the operands are taken into one object. Lock Object refuses. A part with Lock Properties goes in WITH its lock (the result holds it).
+ *  - ungroup:       a group is taken into its parts. Lock Object refuses, so does a group with Lock Properties of its own; a part with Lock Properties inside
+ *                   comes out with its lock.
+ *  - merge:         operands are combined into a new body (Boolean, hull, loft, cut out, punch, separate by outline): Lock Object refuses.
+ *  - regroup:       parts go into or out of a group that keeps its id (`to` names the group); the group's Lock Object refuses; its own Lock Properties refuse.
+ */
+export type ReplacementKind = "group" | "bundle" | "ungroup" | "merge" | "regroup";
+export type Replacement = { kind: ReplacementKind; from: readonly string[]; to: readonly string[] };
+
+/** How many parts in this object (itself and nested) have Lock Properties. Grouping gives a part's copy a new id, so what is kept is counted, not matched by id. */
+const heldCount = (shape: WorkplaneShape): number => (shape.shapeLocked ? 1 : 0) + (shape.groupedShapes ?? []).reduce((sum, part) => sum + heldCount(part), 0);
+
+/** Whether the declared replacements are legitimate, as a whole. Null when they are. */
+export function replacementRefused(
+  before: readonly WorkplaneShape[],
+  after: readonly WorkplaneShape[],
+  declared: readonly Replacement[],
+): { reason: "replaceLocked" | "replaceHeld" | "replaceInvalid"; shape?: WorkplaneShape } | null {
+  const was = new Map(before.map((shape) => [shape.id, shape]));
+  const now = new Map(after.map((shape) => [shape.id, shape]));
+  const from = new Set(declared.flatMap((entry) => entry.from));
+  const to = new Set(declared.flatMap((entry) => entry.to));
+  // what is named must be there to take, and be gone; what is put in must be there
+  for (const id of from) if (!was.has(id) || (now.has(id) && !to.has(id))) return { reason: "replaceInvalid" };
+  for (const id of to) if (!now.has(id)) return { reason: "replaceInvalid" };
+  // nothing else changes
+  for (const [id, shape] of was) {
+    if (from.has(id) || to.has(id)) continue;
+    const kept = now.get(id);
+    if (!kept || (kept !== shape && !workplaneShapesEqual(shape, kept))) return { reason: "replaceInvalid" };
+  }
+  for (const entry of declared) {
+    const taken = entry.from.map((id) => was.get(id)!).filter(Boolean);
+    const put = entry.to.map((id) => now.get(id)!).filter(Boolean);
+    const locked = taken.find((shape) => shape.locked) ?? (entry.kind === "regroup" ? entry.to.map((id) => was.get(id)).find((shape) => shape?.locked) : undefined);
+    if (locked) return { reason: "replaceLocked", shape: locked };
+    if (entry.kind === "ungroup") {
+      const held = taken.find((shape) => groupHeld(shape));
+      if (held) return { reason: "replaceHeld", shape: held };
+    }
+    if (entry.kind === "regroup") {
+      const held = [...entry.to, ...entry.from].map((id) => was.get(id)).find((shape) => shape && groupHeld(shape));
+      if (held) return { reason: "replaceHeld", shape: held };
+    }
+    if (entry.kind === "group" || entry.kind === "bundle" || entry.kind === "ungroup") {
+      // what held its shape locked still holds it: the result has as many parts with Lock Properties as the operands had (the group's own, for ungroup, was refused above)
+      const had = taken.reduce((sum, shape) => sum + heldCount(shape), 0);
+      const has = put.reduce((sum, shape) => sum + heldCount(shape), 0);
+      if (has < had) return { reason: "replaceHeld", shape: taken.find((shape) => heldCount(shape) > 0) ?? taken[0] };
+    }
+  }
+  return null;
+}
+
 /** Whether two scenes differ: another number or order of objects, or an object that is not equal. */
 export function sceneDiffers(before: readonly WorkplaneShape[], after: readonly WorkplaneShape[]): boolean {
   return before.length !== after.length || after.some((shape, index) => shape !== before[index] && !workplaneShapesEqual(before[index], shape));
@@ -71,6 +129,7 @@ export type EditReview =
   | { outcome: "unchanged" }
   | { outcome: "apply" }
   | { outcome: "refused"; reason: "context" }
+  | { outcome: "refused"; reason: "replaceLocked" | "replaceHeld" | "replaceInvalid"; shape?: WorkplaneShape }
   | { outcome: "refused"; reason: "shapeLock" | "objectLock" | "removeLocked" | "removeHeld"; shape: WorkplaneShape };
 
 /**
@@ -80,7 +139,7 @@ export type EditReview =
 export function reviewEdit(
   current: readonly WorkplaneShape[],
   next: readonly WorkplaneShape[],
-  options: { members: ReadonlySet<string> | null; canonicalize: (shape: WorkplaneShape) => WorkplaneShape },
+  options: { members: ReadonlySet<string> | null; canonicalize: (shape: WorkplaneShape) => WorkplaneShape; replaces?: readonly Replacement[] },
 ): EditReview {
   if (next === current) return { outcome: "unchanged" };
   const prepared = prepareContextCommit(options.members, current as WorkplaneShape[], next, options.canonicalize);
@@ -90,7 +149,14 @@ export function reviewEdit(
   if (held) return { outcome: "refused", reason: "shapeLock", shape: held };
   const locked = objectLockBroken(current, prepared.shapes);
   if (locked) return { outcome: "refused", reason: "objectLock", shape: locked };
-  const removal = removalRefused(current, prepared.shapes);
+  // A declared replacement is judged as a whole (it names what leaves and what arrives); what it does not name is judged as before.
+  const replaces = options.replaces ?? [];
+  if (replaces.length) {
+    const replaced = replacementRefused(current, prepared.shapes, replaces);
+    if (replaced) return { outcome: "refused", ...replaced };
+  }
+  const declaredGone = new Set(replaces.flatMap((entry) => entry.from));
+  const removal = removalRefused(declaredGone.size ? current.filter((shape) => !declaredGone.has(shape.id)) : current, prepared.shapes);
   if (removal) return { outcome: "refused", ...removal };
   return { outcome: "apply" };
 }

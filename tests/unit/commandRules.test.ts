@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { objectLockBroken, removalRefused, reviewEdit, sceneDiffers } from "@/lib/document/commandRules";
+import { objectLockBroken, removalRefused, replacementRefused, reviewEdit, sceneDiffers, type Replacement } from "@/lib/document/commandRules";
 import { canonicalizeShape } from "@/lib/workplaneShapes";
 import type { WorkplaneShape } from "@/types/layerling";
 
@@ -94,3 +94,65 @@ describe("removal (family 3)", () => {
   });
 });
 
+
+/* L1-4 family 5: a DECLARED replacement is judged as a whole against the document, and is not a way round the locks. */
+describe("declared replacements", () => {
+  const group = (id: string, parts: WorkplaneShape[], extra: Partial<WorkplaneShape> = {}) => canonicalizeShape({ ...box(id), kind: "group", groupedShapes: parts, ...extra });
+  const judged = (before: WorkplaneShape[], after: WorkplaneShape[], declared: Replacement[]) => review2(before, after, declared);
+  function review2(before: WorkplaneShape[], after: WorkplaneShape[], replaces: Replacement[]) {
+    return reviewEdit(before, after, { members: null, canonicalize: canonicalizeShape, replaces });
+  }
+  it("a group of two objects replaces them: allowed, and nothing else may change", () => {
+    const a = box("A"), b = box("B"), c = box("C");
+    const g = group("G", [a, b]);
+    expect(judged([a, b, c], [c, g], [{ kind: "group", from: ["A", "B"], to: ["G"] }]).outcome).toBe("apply");
+    // an undeclared change to C is not part of the declaration
+    expect(judged([a, b, c], [{ ...c, name: "C2" }, g], [{ kind: "group", from: ["A", "B"], to: ["G"] }]).outcome).toBe("refused");
+  });
+  it("without the declaration the same removal is a removal: it is judged as before", () => {
+    const a = box("A", { shapeLocked: true }), b = box("B");
+    expect(reviewEdit([a, b], [group("G", [a, b])], { members: null, canonicalize: canonicalizeShape }).outcome).toBe("refused");
+  });
+  it("Lock Object is never replaced, whatever is declared", () => {
+    const a = box("A", { locked: true }), b = box("B");
+    const result = judged([a, b], [group("G", [a, b])], [{ kind: "group", from: ["A", "B"], to: ["G"] }]);
+    expect(result).toMatchObject({ outcome: "refused", reason: "replaceLocked" });
+    for (const kind of ["merge", "bundle"] as const) expect(judged([a, b], [group("G", [b])], [{ kind, from: ["A", "B"], to: ["G"] }])).toMatchObject({ outcome: "refused", reason: "replaceLocked" });
+  });
+  it("a part with Lock Properties goes into a group with its lock, and is not allowed to lose it", () => {
+    const a = box("A", { shapeLocked: true }), b = box("B");
+    const kept = group("G", [{ ...a, id: "A2" }, b]);
+    expect(judged([a, b], [kept], [{ kind: "group", from: ["A", "B"], to: ["G"] }]).outcome).toBe("apply");
+    const lost = group("G", [{ ...a, id: "A2", shapeLocked: undefined }, b]);
+    expect(judged([a, b], [lost], [{ kind: "group", from: ["A", "B"], to: ["G"] }])).toMatchObject({ outcome: "refused", reason: "replaceHeld" });
+  });
+  it("Ungroup: a group holding a part with Lock Properties comes apart and the part keeps its lock; a group with Lock Properties of its own does not", () => {
+    const held = box("p", { shapeLocked: true }), q = box("q");
+    const g = group("G", [held, q]);
+    expect(judged([g], [{ ...held, id: "p2" }, { ...q, id: "q2" }], [{ kind: "ungroup", from: ["G"], to: ["p2", "q2"] }]).outcome).toBe("apply");
+    expect(judged([g], [{ ...held, id: "p2", shapeLocked: undefined }, { ...q, id: "q2" }], [{ kind: "ungroup", from: ["G"], to: ["p2", "q2"] }])).toMatchObject({ reason: "replaceHeld" });
+    const own = group("G", [held, q], { shapeLocked: true });
+    expect(judged([own], [held, q], [{ kind: "ungroup", from: ["G"], to: ["p", "q"] }])).toMatchObject({ reason: "replaceHeld" });
+  });
+  it("what is named must be there: an operand that is gone or an arrival that did not arrive is refused", () => {
+    const a = box("A"), b = box("B");
+    expect(judged([a], [group("G", [a, b])], [{ kind: "group", from: ["A", "B"], to: ["G"] }])).toMatchObject({ reason: "replaceInvalid" });
+    expect(judged([a, b], [a], [{ kind: "group", from: ["B"], to: ["G"] }])).toMatchObject({ reason: "replaceInvalid" });
+  });
+  it("a declaration cannot cover a removal it does not name", () => {
+    const a = box("A"), b = box("B", { locked: true }), c = box("C");
+    const result = judged([a, b, c], [group("G", [a, c])], [{ kind: "group", from: ["A", "C"], to: ["G"] }]);
+    expect(result.outcome).toBe("refused"); // B is gone and was not declared: an object with Lock Object is not removed
+  });
+  it("an object kept under the same id (add to group) may be rebuilt, and its group's Lock Object refuses", () => {
+    const a = box("A"), p = box("p"), g = group("G", [p]);
+    expect(judged([a, g], [group("G", [p, a])], [{ kind: "regroup", from: ["A"], to: ["G"] }]).outcome).toBe("apply");
+    const locked = group("G", [p], { locked: true });
+    // refused by the rule that holds every locked object still, before the declaration is even read
+    expect(judged([a, locked], [group("G", [p, a], { locked: true })], [{ kind: "regroup", from: ["A"], to: ["G"] }]).outcome).toBe("refused");
+  });
+  it("the plain functions agree", () => {
+    const a = box("A"), g = group("G", [a]);
+    expect(replacementRefused([a], [g], [{ kind: "group", from: ["A"], to: ["G"] }])).toBeNull();
+  });
+});

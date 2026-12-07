@@ -302,7 +302,7 @@ import { useSketchNotes } from "@/lib/useSketchNotes";
 import { useEditorNotes } from "@/lib/useEditorNotes";
 import { DocumentStore, sameElements, type DocumentKey } from "@/lib/document/store";
 import { EditSessions } from "@/lib/document/editSessions";
-import { reviewEdit, patchRefusal } from "@/lib/document/commandRules";
+import { reviewEdit, patchRefusal, type Replacement } from "@/lib/document/commandRules";
 import { SketchStore } from "@/lib/document/sketchStore";
 import { canonicalizeChanged } from "@/lib/document/canonicalOnce";
 import { colorPlan, holeModePlan, multicolorPlan, propertyPatchChangesNothing, selectionHoldRefusal, transparencyPlan, type PropertyPlan, type PropertyRefusal } from "@/lib/document/propertyCommands";
@@ -3105,10 +3105,12 @@ function readMcpEditorIdentity() {
 /**
  * What a command asks `editShapes` for: a scene composed from the current one, a refusal, or null for nothing to do.
  * `keyRunKey` (placement by keys): presses of the same keys within the key-run window are one history step (`commitShapes`).
+ * `replaces` (structure): the objects the command takes out and those it puts in, DECLARED and of a closed set of kinds, judged by the boundary (commandRules.ts);
+ * `staleMessage` says why a replacement that no longer fits the document is refused.
  */
 type EditPlan =
   /** `effects`: associated changes (Visual Group membership) queued with `afterCommit`; they happen only if the commit does. */
-  | { shapes: readonly WorkplaneShape[]; selectedIds?: string[]; message?: string; effects?: () => void; keyRunKey?: string }
+  | { shapes: readonly WorkplaneShape[]; selectedIds?: string[]; message?: string; effects?: () => void; keyRunKey?: string; amendNewest?: boolean; replaces?: readonly Replacement[]; staleMessage?: string }
   /** `refused: ""`: the reason was already shown. */
   | { refused: string; sticky?: boolean }
   | null;
@@ -5980,10 +5982,13 @@ export function LayerlingEditor({
     const members = nativeDocument && levels.length > 0 && !openGroupTransitionRef.current
       ? editableIds(levels.map((level) => level.childIds), new Set(current.map((shape) => shape.id)))
       : null;
-    const review = reviewEdit(current, plan.shapes, { members, canonicalize: canonicalizeChanged });
+    const review = reviewEdit(current, plan.shapes, { members, canonicalize: canonicalizeChanged, replaces: plan.replaces });
     if (review.outcome === "unchanged") return "unchanged";
     if (review.outcome === "refused") {
       if (review.reason === "context") return refuse(t("status.contextProtected"), true);
+      if (review.reason === "replaceLocked") return refuse(t("status.objectLocked"));
+      if (review.reason === "replaceHeld") return refuse(t("status.shapeLockRefused"));
+      if (review.reason === "replaceInvalid") return refuse(plan.staleMessage ?? t("status.groupChanged"));
       if (review.reason === "removeHeld") return refuse(t("status.shapeLockRefused"));
       return refuse(review.reason === "shapeLock" ? t("status.shapeLockHeld", { name: displayShapeName(review.shape) }) : t("status.objectLocked"));
     }
@@ -6006,7 +6011,7 @@ export function LayerlingEditor({
         membershipTickRef.current.committed = null; // they wait for THIS commit, whatever was committed before it
         plan.effects();
       }
-      return commitShapes(plan.shapes as WorkplaneShape[], plan.selectedIds ?? KEEP_SELECTION, plan.message, plan.keyRunKey) ? "applied" : "refused";
+      return commitShapes(plan.shapes as WorkplaneShape[], plan.selectedIds ?? KEEP_SELECTION, plan.message, plan.keyRunKey, plan.amendNewest === true) ? "applied" : "refused";
     });
   }, [commitShapes, documentStore, reviewedPlan]);
 
@@ -9606,19 +9611,28 @@ export function LayerlingEditor({
     setCutOutTool((current) => current ? { ...current, busy: true, error: null } : current);
     void cutOutShape(part, host, clearance)
       .then(({ group, closedHoles }) => {
-        const remaining = shapesRef.current.filter((shape) => shape.id !== host.id);
         const size = Number(clearance.toFixed(2));
         const message = clearance > 0.0001 ? t("status.cutOutDoneClearance", { part: part.name, host: host.name, size }) : t("status.cutOutDone", { part: part.name, host: host.name });
-        // Visual Groups: the new group replaces the host body and takes its Visual Group (the part is untouched).
-        if (group) placeReplacementRef.current([host.id], [group.id]);
-        commitShapes(group ? [...remaining, group] : remaining, group ? group.id : part.id, withClosedHolesNote(message, closedHoles));
+        // The host body is replaced by the new group (the part is untouched), composed from the document as it is, only if it still has the host.
+        editShapes("cut out", (current) => {
+          if (!current.some((shape) => shape.id === host.id)) return { refused: t("status.groupChanged") };
+          return {
+            shapes: group ? [...current.filter((shape) => shape.id !== host.id), group] : current.filter((shape) => shape.id !== host.id),
+            selectedIds: [group ? group.id : part.id],
+            message: withClosedHolesNote(message, closedHoles),
+            replaces: [{ kind: "merge", from: [host.id], to: group ? [group.id] : [] }],
+            staleMessage: t("status.groupChanged"),
+            // Visual Groups: the new group takes the host's Visual Group, only if the command is accepted.
+            effects: group ? () => placeReplacementRef.current([host.id], [group.id]) : undefined,
+          };
+        });
         setCutOutTool(null);
       })
       .catch((error: unknown) => {
         const message = error instanceof Error ? localizedError(error.message) : String(error);
         setCutOutTool((current) => current ? { ...current, busy: false, error: message } : current);
       });
-  }, [commitShapes, cutOutShape, cutOutTool]);
+  }, [editShapes, cutOutShape, cutOutTool]);
 
   // The panel belongs to the two selected bodies; another selection closes it.
   useEffect(() => {
@@ -9693,16 +9707,24 @@ export function LayerlingEditor({
     setPunchTool((current) => current ? { ...current, busy: true, error: null } : current);
     void punchShape(punch, target, axis, clearance)
       .then(({ group, closedHoles }) => {
-        const remaining = shapesRef.current.filter((shape) => shape.id !== target.id);
-        if (group) placeReplacementRef.current([target.id], [group.id]);
-        commitShapes(group ? [...remaining, group] : remaining, group ? group.id : punch.id, withClosedHolesNote(t("status.punchDone", { punch: displayShapeName(punch), target: displayShapeName(target) }), closedHoles));
+        editShapes("punch", (current) => {
+          if (!current.some((shape) => shape.id === target.id)) return { refused: t("status.groupChanged") };
+          return {
+            shapes: group ? [...current.filter((shape) => shape.id !== target.id), group] : current.filter((shape) => shape.id !== target.id),
+            selectedIds: [group ? group.id : punch.id],
+            message: withClosedHolesNote(t("status.punchDone", { punch: displayShapeName(punch), target: displayShapeName(target) }), closedHoles),
+            replaces: [{ kind: "merge", from: [target.id], to: group ? [group.id] : [] }],
+            staleMessage: t("status.groupChanged"),
+            effects: group ? () => placeReplacementRef.current([target.id], [group.id]) : undefined,
+          };
+        });
         setPunchTool(null);
       })
       .catch((error: unknown) => {
         const message = error instanceof Error ? localizedError(error.message) : String(error);
         setPunchTool((current) => current ? { ...current, busy: false, error: message } : current);
       });
-  }, [commitShapes, punchShape, punchTool]);
+  }, [editShapes, punchShape, punchTool]);
 
   useEffect(() => {
     setPunchTool((current) => current && !current.busy && !(selectedIds.length === 2 && selectedIds.includes(current.punchId) && selectedIds.includes(current.targetId)) ? null : current);
@@ -12509,75 +12531,95 @@ export function LayerlingEditor({
     setWorkplaneMode(active);
   }, []);
 
+  /** What a structural command works on: the objects selected NOW, read from the document as it is (not as last drawn). */
+  const selectedNow = useCallback((ids: readonly string[] = selectedIdsRef.current) => shapesRef.current.filter((shape) => ids.includes(shape.id)), []);
+
   const groupSelected = useCallback(async () => {
+    const first = selectedNow();
     // A locked part says why it stays out of a group, and the way round it, in place of the bare "Object locked".
-    if (selectionLocked) {
+    if (first.some((shape) => shape.locked)) {
       setNotice(t("status.groupLocked"));
       return;
     }
-    if (refuseLockedSelection()) return;
-    if (selectedShapes.length < 2) {
+    if (first.length < 2) {
       setNotice(t("status.selectTwoToGroup"));
       return;
     }
 
-    if (selectedShapes.some((shape) => isNonSolidShape(shape))) {
+    if (first.some((shape) => isNonSolidShape(shape))) {
       setNotice(t("status.rulerNotSolid"));
       return;
     }
 
     // A pivot set for these bodies goes to the group, where it stays and shows its coordinates (#990).
     // Visual Groups: where the new object goes (asked first if the objects are in different groups: Cancel stops the merge).
-    const mergeSources = inSelectionOrder(selectedShapes.map((shape) => shape.id));
+    const operandIds = first.map((shape) => shape.id);
+    const mergeSources = inSelectionOrder(operandIds);
     const place = await chooseMergeGroup(mergeSources, true, "Group");
     if (!place.proceed) return;
+    // The question may have been open a while: the operands are read again NOW (an edit accepted since is in them), and must still be there.
+    const operands = selectedNow(operandIds);
+    if (operands.length !== operandIds.length) {
+      setNotice(t("status.groupChanged"));
+      return;
+    }
     const selectionPivot = activeRotationPivot;
     const startedContext = contextActivation();
     const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
     const sourceProjectId = projectInfoRef.current.projectId;
-    const result = await buildGroupedShapeOffThread(selectedShapes, workspaceSettingsRef.current.booleanTriangleLimit, geometryAbortRef.current?.signal);
+    const result = await buildGroupedShapeOffThread(operands, workspaceSettingsRef.current.booleanTriangleLimit, geometryAbortRef.current?.signal);
+    // The conflict protection of an asynchronous structural command (until L1-5): anything changed anywhere while the worker ran, and the result is dropped.
     if (projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext)) {
       setNotice(t("status.groupChanged"));
       return;
     }
     const { group } = result;
+    const taken = new Set(operandIds);
     if (!group) {
       if (result.consumed) {
-        const selected = new Set(selectedIds);
-        commitShapes(shapesRef.current.filter((shape) => !selected.has(shape.id)), null, t("status.groupedHoleConsumed"));
+        editShapes("group", (current) => ({
+          shapes: current.filter((shape) => !taken.has(shape.id)),
+          selectedIds: [],
+          message: t("status.groupedHoleConsumed"),
+          replaces: [{ kind: "merge", from: operandIds, to: [] }],
+          staleMessage: t("status.groupChanged"),
+        }));
         return;
       }
       setNotice(result.failureNotice);
       return;
     }
-    const selected = new Set(selectedIds);
     const editableGroup = withSelectionPivot(canonicalizeShape({ ...group, groupOperation: "group" }), selectionPivot);
-    commitShapes(
-      [...shapesRef.current.filter((shape) => !selected.has(shape.id)), editableGroup],
-      editableGroup.id,
-      result.openGapEdges ? t("status.cutLeftOpen", { count: result.openGapEdges }) : result.mergeWarning ?? withClosedHolesNote(t("status.groupedMany", { count: selectedShapes.length }), result.closedHoles),
-    );
-    placeMergeResult(mergeSources, editableGroup.id, place.groupId);
-  }, [selectionLocked, refuseLockedSelection, commitShapes, selectedIds, selectedShapes, activeRotationPivot, inSelectionOrder, chooseMergeGroup, placeMergeResult]);
+    editShapes("group", (current) => ({
+      shapes: [...current.filter((shape) => !taken.has(shape.id)), editableGroup],
+      selectedIds: [editableGroup.id],
+      message: result.openGapEdges ? t("status.cutLeftOpen", { count: result.openGapEdges }) : result.mergeWarning ?? withClosedHolesNote(t("status.groupedMany", { count: operandIds.length }), result.closedHoles),
+      replaces: [{ kind: "group", from: operandIds, to: [editableGroup.id] }],
+      staleMessage: t("status.groupChanged"),
+      // Visual Groups: the group takes the sources' place, only if the command is accepted (the same tick as the commit).
+      effects: () => placeMergeResult(mergeSources, editableGroup.id, place.groupId),
+    }));
+  }, [selectedNow, editShapes, activeRotationPivot, inSelectionOrder, chooseMergeGroup, placeMergeResult]);
 
   /** the usual bundle (Ctrl+B): the parts move, turn and scale together and stay what they are. */
   const bundleSelected = useCallback(async () => {
     const startedContext = contextActivation();
-    if (selectionLocked) {
+    const first = selectedNow();
+    if (first.some((shape) => shape.locked)) {
       setNotice(t("status.groupLocked"));
       return;
     }
-    if (refuseLockedSelection()) return;
-    if (selectedShapes.length < 2) {
+    if (first.length < 2) {
       setNotice(t("status.selectTwoToBundle"));
       return;
     }
-    if (selectedShapes.some((shape) => isNonSolidShape(shape))) {
+    if (first.some((shape) => isNonSolidShape(shape))) {
       setNotice(t("status.rulerNotSolid"));
       return;
     }
     // Visual Groups: where the bundle goes (asked first if the objects are in different groups). While the question is open the scene is checked again.
-    const mergeSources = inSelectionOrder(selectedShapes.map((shape) => shape.id));
+    const operandIds = first.map((shape) => shape.id);
+    const mergeSources = inSelectionOrder(operandIds);
     const askedAbout = visualGroupsRef.current.items.length > 0 ? projectShapesFingerprint(shapesRef.current) : null;
     const place = await chooseMergeGroup(mergeSources, true, "Bundle");
     if (!place.proceed) return;
@@ -12585,17 +12627,25 @@ export function LayerlingEditor({
       setNotice(t("status.groupChanged"));
       return;
     }
-    const group = groupedShape(selectedShapes);
+    if (contextChanged(startedContext)) { setNotice(t("status.contextChanged"), true); return; }
+    // Read again, now: an edit accepted while the question was open is in the bundle.
+    const operands = selectedNow(operandIds);
+    const group = operands.length === operandIds.length ? groupedShape(operands) : null;
     if (!group) {
-      setNotice(t("status.selectTwoToBundle"));
+      setNotice(t(operands.length === operandIds.length ? "status.selectTwoToBundle" : "status.groupChanged"));
       return;
     }
-    const selected = new Set(selectedIds);
+    const taken = new Set(operandIds);
     const bundle = withSelectionPivot(canonicalizeShape({ ...group, name: "Bundle", groupOperation: "bundle" }), activeRotationPivot);
-    if (contextChanged(startedContext)) { setNotice(t("status.contextChanged"), true); return; }
-    commitShapes([...shapesRef.current.filter((shape) => !selected.has(shape.id)), bundle], bundle.id, t("status.bundledMany", { count: selectedShapes.length }));
-    placeMergeResult(mergeSources, bundle.id, place.groupId);
-  }, [selectionLocked, refuseLockedSelection, commitShapes, selectedIds, selectedShapes, activeRotationPivot, inSelectionOrder, chooseMergeGroup, placeMergeResult]);
+    editShapes("bundle", (current) => ({
+      shapes: [...current.filter((shape) => !taken.has(shape.id)), bundle],
+      selectedIds: [bundle.id],
+      message: t("status.bundledMany", { count: operandIds.length }),
+      replaces: [{ kind: "bundle", from: operandIds, to: [bundle.id] }],
+      staleMessage: t("status.groupChanged"),
+      effects: () => placeMergeResult(mergeSources, bundle.id, place.groupId),
+    }));
+  }, [selectedNow, editShapes, activeRotationPivot, inSelectionOrder, chooseMergeGroup, placeMergeResult]);
 
   /**
    * A socket with screw holes (D-Sub 9) chosen for an opening: the opening takes it, and it and its
@@ -12879,19 +12929,29 @@ export function LayerlingEditor({
   printCheckToolOpenRef.current = Boolean(printCheckTool);
 
   const intersectSelected = useCallback(async () => {
-    if (refuseLockedSelection()) return;
-    // While the preview shows, its shapes are the ones that are intersected, whatever is selected.
+    // While the preview shows, its shapes are the ones that are intersected, whatever is selected. Read from the document as it is.
     const previewIds = intersectPreviewIdsRef.current;
-    const groupable = (previewIds ? shapesRef.current.filter((shape) => previewIds.includes(shape.id)) : selectedShapes).filter((shape) => !isNonSolidShape(shape));
-    if (!canIntersectShapes(groupable)) {
+    const read = selectedNow(previewIds ?? selectedIdsRef.current);
+    if (read.some((shape) => shape.locked)) {
+      setNotice(t("status.objectLocked"));
+      return;
+    }
+    const first = read.filter((shape) => !isNonSolidShape(shape));
+    if (!canIntersectShapes(first)) {
       setNotice(t("status.selectSolidAndHole"));
       return;
     }
 
     // Visual Groups: where the intersection goes (asked first if the objects are in different groups).
-    const mergeSources = inSelectionOrder(groupable.map((shape) => shape.id));
+    const operandIds = first.map((shape) => shape.id);
+    const mergeSources = inSelectionOrder(operandIds);
     const place = await chooseMergeGroup(mergeSources, true, "Intersection");
     if (!place.proceed) return;
+    const groupable = selectedNow(operandIds);
+    if (groupable.length !== operandIds.length) {
+      setNotice(t("status.intersectChanged"));
+      return;
+    }
     const startedContext = contextActivation();
     const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
     const sourceProjectId = projectInfoRef.current.projectId;
@@ -12905,8 +12965,7 @@ export function LayerlingEditor({
       return;
     }
 
-    const operandIds = new Set(groupable.map((shape) => shape.id));
-    const remainingShapes = shapesRef.current.filter((shape) => !operandIds.has(shape.id));
+    const taken = new Set(operandIds);
     if (result.empty) {
       // Nothing is shared: the shapes stay, instead of vanishing (#372). Move them over each other, or take one out.
       // The preview closes with it, so the button does not stay pressed and the shapes do not stay see-through (#1729).
@@ -12921,9 +12980,15 @@ export function LayerlingEditor({
       return;
     }
     exitIntersectPreview();
-    commitShapes([...remainingShapes, intersection], intersection.id, t("status.intersectedMany", { count: groupable.length }));
-    placeMergeResult(mergeSources, intersection.id, place.groupId);
-  }, [refuseLockedSelection, commitShapes, exitIntersectPreview, selectedShapes, inSelectionOrder, chooseMergeGroup, placeMergeResult]);
+    editShapes("intersect", (current) => ({
+      shapes: [...current.filter((shape) => !taken.has(shape.id)), intersection],
+      selectedIds: [intersection.id],
+      message: t("status.intersectedMany", { count: operandIds.length }),
+      replaces: [{ kind: "merge", from: operandIds, to: [intersection.id] }],
+      staleMessage: t("status.intersectChanged"),
+      effects: () => placeMergeResult(mergeSources, intersection.id, place.groupId),
+    }));
+  }, [selectedNow, editShapes, exitIntersectPreview, inSelectionOrder, chooseMergeGroup, placeMergeResult]);
 
   /**
    * The Intersection button: the first click shows what the selected shapes share, and keeps showing it while they are moved
@@ -12934,8 +12999,12 @@ export function LayerlingEditor({
       void intersectSelected();
       return;
     }
-    if (refuseLockedSelection()) return;
-    const operands = selectedShapes.filter((shape) => !isNonSolidShape(shape));
+    const read = selectedNow();
+    if (read.some((shape) => shape.locked)) {
+      setNotice(t("status.objectLocked"));
+      return;
+    }
+    const operands = read.filter((shape) => !isNonSolidShape(shape));
     if (!canIntersectShapes(operands)) {
       setNotice(t("status.selectSolidAndHole"));
       return;
@@ -12946,20 +13015,30 @@ export function LayerlingEditor({
     }
     setIntersectPreviewIds(operands.map((shape) => shape.id));
     setNotice(t("status.intersectPreviewOn", { tool: t("editor.tool.intersect") }));
-  }, [intersectSelected, refuseLockedSelection, selectedShapes]);
+  }, [intersectSelected, selectedNow]);
 
   /** Hull: the selected shapes wrapped into one convex body, kept as a group to open again (#863). */
   const hullSelected = useCallback(async () => {
-    if (refuseLockedSelection()) return;
-    const groupable = selectedShapes.filter((shape) => !isNonSolidShape(shape));
-    if (!canHullShapes(groupable)) {
+    const read = selectedNow();
+    if (read.some((shape) => shape.locked)) {
+      setNotice(t("status.objectLocked"));
+      return;
+    }
+    const first = read.filter((shape) => !isNonSolidShape(shape));
+    if (!canHullShapes(first)) {
       setNotice(t("status.hullNeedsShapes"));
       return;
     }
     // Visual Groups: where the hull goes (asked first if the objects are in different groups).
-    const mergeSources = inSelectionOrder(groupable.map((shape) => shape.id));
+    const operandIds = first.map((shape) => shape.id);
+    const mergeSources = inSelectionOrder(operandIds);
     const place = await chooseMergeGroup(mergeSources, true, "Hull");
     if (!place.proceed) return;
+    const groupable = selectedNow(operandIds);
+    if (groupable.length !== operandIds.length) {
+      setNotice(t("status.hullChanged"));
+      return;
+    }
     const startedContext = contextActivation();
     const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
     const sourceProjectId = projectInfoRef.current.projectId;
@@ -12973,11 +13052,17 @@ export function LayerlingEditor({
       setNotice(result.failureNotice);
       return;
     }
-    const operandIds = new Set(groupable.map((shape) => shape.id));
+    const taken = new Set(operandIds);
     const hull = canonicalizeShape({ ...result.group, groupOperation: "hull" });
-    commitShapes([...shapesRef.current.filter((shape) => !operandIds.has(shape.id)), hull], hull.id, t("status.hulledMany", { count: groupable.length }));
-    placeMergeResult(mergeSources, hull.id, place.groupId);
-  }, [refuseLockedSelection, commitShapes, selectedShapes, inSelectionOrder, chooseMergeGroup, placeMergeResult]);
+    editShapes("hull", (current) => ({
+      shapes: [...current.filter((shape) => !taken.has(shape.id)), hull],
+      selectedIds: [hull.id],
+      message: t("status.hulledMany", { count: operandIds.length }),
+      replaces: [{ kind: "merge", from: operandIds, to: [hull.id] }],
+      staleMessage: t("status.hullChanged"),
+      effects: () => placeMergeResult(mergeSources, hull.id, place.groupId),
+    }));
+  }, [selectedNow, editShapes, inSelectionOrder, chooseMergeGroup, placeMergeResult]);
 
   /** Loft between two sketches: two sketch or SVG bodies become one body from the outline of one to the other, kept as a group. */
   const loftSketches = useCallback(async (only?: readonly WorkplaneShape[]) => {
@@ -12985,12 +13070,17 @@ export function LayerlingEditor({
       setNotice(message, true);
       return { ok: false as const, message };
     };
-    const targets = (only ?? selectedShapes).filter((shape) => !isNonSolidShape(shape));
-    if (targets.some((shape) => bodyLocked(shape))) return fail(t("status.objectLocked"));
+    // A caller that names its objects (the AI bridge) names them by id; the objects are read from the document as it is.
+    const read = only ? selectedNow(only.map((shape) => shape.id)) : selectedNow();
+    const firstTargets = read.filter((shape) => !isNonSolidShape(shape));
+    if (firstTargets.some((shape) => bodyLocked(shape))) return fail(t("status.objectLocked"));
     // Visual Groups: where the loft goes. A caller that names its objects (the AI bridge) cannot be asked.
-    const mergeSources = inSelectionOrder(targets.map((shape) => shape.id));
+    const targetIds = firstTargets.map((shape) => shape.id);
+    const mergeSources = inSelectionOrder(targetIds);
     const place = await chooseMergeGroup(mergeSources, only === undefined, "Loft");
     if (!place.proceed) return { ok: false as const, message: "Cancelled." };
+    const targets = selectedNow(targetIds);
+    if (targets.length !== targetIds.length) return fail(t("status.loftChanged"));
     const startedContext = contextActivation();
     const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
     const sourceProjectId = projectInfoRef.current.projectId;
@@ -13000,12 +13090,18 @@ export function LayerlingEditor({
       return fail(t("status.loftChanged"));
     }
     if (!result.group) return fail(localizedError(result.failureNotice));
-    const consumed = new Set(targets.map((shape) => shape.id));
+    const consumed = new Set(targetIds);
     const loft = withSelectionPivot(result.group, activeRotationPivot);
-    commitShapes([...shapesRef.current.filter((shape) => !consumed.has(shape.id)), loft], loft.id, t("status.lofted"));
-    placeMergeResult(mergeSources, loft.id, place.groupId);
-    return { ok: true as const, id: loft.id };
-  }, [commitShapes, selectedShapes, activeRotationPivot, inSelectionOrder, chooseMergeGroup, placeMergeResult]);
+    const outcome = editShapes("loft", (current) => ({
+      shapes: [...current.filter((shape) => !consumed.has(shape.id)), loft],
+      selectedIds: [loft.id],
+      message: t("status.lofted"),
+      replaces: [{ kind: "merge", from: targetIds, to: [loft.id] }],
+      staleMessage: t("status.loftChanged"),
+      effects: () => placeMergeResult(mergeSources, loft.id, place.groupId),
+    }));
+    return outcome === "applied" ? { ok: true as const, id: loft.id } : fail(lastCommitRefusalRef.current || t("status.loftChanged"));
+  }, [selectedNow, editShapes, activeRotationPivot, inSelectionOrder, chooseMergeGroup, placeMergeResult]);
 
   /**
    * A Gridfinity baseplate fitted into what another shape stands on (#1061): the outlines the workplane cuts through it,
@@ -13620,12 +13716,14 @@ export function LayerlingEditor({
    * Commits a part put into or taken out of a group, or says why not: a group holding a part of locked shape keeps
    * its size (#1277), and the commit would refuse it without a word to the caller. `amendNewest` joins the step before.
    */
-  const commitGroupPartsStep = useCallback((next: WorkplaneShape[], selection: string, message: string, amendNewest = false): string | null => {
+  const commitGroupPartsStep = useCallback((next: WorkplaneShape[], selection: string, message: string, amendNewest = false, replaces: readonly Replacement[] = []): string | null => {
     const held = shapeLockBroken(shapesRef.current, next.map(canonicalizeShape));
     if (held) return t("status.shapeLockHeld", { name: displayShapeName(held) });
-    commitShapes(next, selection, message, undefined, amendNewest);
+    // `next` was composed from the document in this same synchronous run, after the caller's conflict guard; the boundary judges it with the declared replacement.
+    const outcome = editShapes("group parts", () => ({ shapes: next, selectedIds: [selection], message, amendNewest, replaces, staleMessage: t("status.groupChanged") }));
+    if (outcome === "refused") return lastCommitRefusalRef.current || t("status.groupChanged");
     return shapesRef.current.some((shape) => shape.id === selection) ? null : t("status.groupChanged");
-  }, [commitShapes]);
+  }, [editShapes]);
 
   /**
    * Loose shapes dragged onto an expanded group in the object list go into it (Discussion #1338): the group is built
@@ -13670,6 +13768,7 @@ export function LayerlingEditor({
         regrouped.id,
         message,
         amendNewest,
+        [{ kind: "regroup", from: [...wanted], to: [group.id] }],
       );
       if (held) return refuseOpenGroupStep(held);
       // The group's own membership follows the merge rules. It is a change to an object that keeps its id, so it is kept with this history step:
@@ -13716,7 +13815,7 @@ export function LayerlingEditor({
       const left = rest[0];
       // Visual Groups: the part taken out (and the one left, which replaces the group) take the group's place in its Visual Group.
       placeDerived([[group.id, [taken.id, ...(left ? [left.id] : [])]]]);
-      const held = commitGroupPartsStep(place(shapesRef.current.flatMap((shape) => (shape.id === group.id ? (left ? [left] : []) : [shape]))), taken.id, `${message} ${t("status.groupOnePartLeft")}`);
+      const held = commitGroupPartsStep(place(shapesRef.current.flatMap((shape) => (shape.id === group.id ? (left ? [left] : []) : [shape]))), taken.id, `${message} ${t("status.groupOnePartLeft")}`, false, [{ kind: "regroup", from: [group.id], to: [taken.id, ...(left ? [left.id] : [])] }]);
       if (held) return refuseOpenGroupStep(held);
       return { ok: true, message, partIds: left ? [taken.id, left.id] : [taken.id] };
     }
@@ -13734,7 +13833,7 @@ export function LayerlingEditor({
       const regrouped = result.group;
       // The group stays (it is modified in place); the part taken out takes its place in the group's Visual Group.
       placeDerived([[group.id, [taken.id]]]);
-      const held = commitGroupPartsStep(place(shapesRef.current.map((shape) => (shape.id === group.id ? regrouped : shape))), taken.id, result.mergeWarning || message);
+      const held = commitGroupPartsStep(place(shapesRef.current.map((shape) => (shape.id === group.id ? regrouped : shape))), taken.id, result.mergeWarning || message, false, [{ kind: "regroup", from: [], to: [group.id, taken.id] }]);
       if (held) return refuseOpenGroupStep(held);
       return { ok: true, message, partIds: [taken.id], groupId: regrouped.id };
     } finally {
@@ -14015,25 +14114,29 @@ export function LayerlingEditor({
   }, [openGroupForEditing, selectedShapes]);
 
   const ungroupSelected = useCallback(() => {
-    if (refuseHeldGroupSelection()) return;
-    const groups = selectedShapes.filter((shape) => shape.groupedShapes?.length || wasGroupBeforeEdgeTreatments(shape));
-    if (groups.length === 0) {
-      setNotice(t("status.selectGroupFirst"));
-      return;
-    }
-    const groupIds = new Set(groups.map((shape) => shape.id));
-    // A group with a fillet or chamfer is one mesh with the history of its features: they are taken back first (#514).
-    const tookEdgesBack = groups.some((shape) => !shape.groupedShapes?.length);
-    const partsByGroup = groups.map((shape) => [shape.id, restoreGroupedChildren(shape.groupedShapes?.length ? shape : groupBeforeEdgeTreatments(shape)!)] as const);
-    const restored = partsByGroup.flatMap(([, parts]) => parts);
-    // Visual Groups: the parts of each group take its place in its Visual Group.
-    placeDerived(partsByGroup.map(([groupId, parts]) => [groupId, parts.map((part) => part.id)] as const));
-    commitShapes(
-      [...shapes.filter((shape) => !groupIds.has(shape.id)), ...restored],
-      restored.map((shape) => shape.id),
-      tookEdgesBack ? t("status.ungroupedEdgesTakenBack") : groups.length === 1 ? t("status.ungroupedOne") : t("status.ungroupedMany", { count: groups.length }),
-    );
-  }, [refuseLockedSelection, commitShapes, selectedShapes, shapes, refuseHeldGroupSelection, placeDerived]);
+    editShapes("ungroup", (current, selected) => {
+      const chosen = current.filter((shape) => selected.includes(shape.id));
+      // A group of locked shape is not taken apart; a group merely holding such a part is, and the part keeps its lock.
+      if (chosen.some((shape) => shape.locked)) return { refused: t("status.objectLocked") };
+      if (chosen.some(groupHeld)) return { refused: t("status.shapeLockRefused") };
+      const groups = chosen.filter((shape) => shape.groupedShapes?.length || wasGroupBeforeEdgeTreatments(shape));
+      if (groups.length === 0) return { refused: t("status.selectGroupFirst") };
+      const groupIds = new Set(groups.map((shape) => shape.id));
+      // A group with a fillet or chamfer is one mesh with the history of its features: they are taken back first (#514).
+      const tookEdgesBack = groups.some((shape) => !shape.groupedShapes?.length);
+      const partsByGroup = groups.map((shape) => [shape.id, restoreGroupedChildren(shape.groupedShapes?.length ? shape : groupBeforeEdgeTreatments(shape)!)] as const);
+      const restored = partsByGroup.flatMap(([, parts]) => parts);
+      return {
+        shapes: [...current.filter((shape) => !groupIds.has(shape.id)), ...restored],
+        selectedIds: restored.map((shape) => shape.id),
+        message: tookEdgesBack ? t("status.ungroupedEdgesTakenBack") : groups.length === 1 ? t("status.ungroupedOne") : t("status.ungroupedMany", { count: groups.length }),
+        replaces: [{ kind: "ungroup", from: [...groupIds], to: restored.map((shape) => shape.id) }],
+        staleMessage: t("status.groupChanged"),
+        // Visual Groups: the parts of each group take its place in its Visual Group, only if the command is accepted.
+        effects: () => placeDerived(partsByGroup.map(([groupId, parts]) => [groupId, parts.map((part) => part.id)] as const)),
+      };
+    });
+  }, [editShapes, placeDerived]);
 
   /** Why a wrap failed, in the units the editor shows. */
   const cylinderWrapErrorText = useCallback((error: CylinderWrapError, shape: WorkplaneShape, diameter: number) => {
@@ -14735,45 +14838,55 @@ export function LayerlingEditor({
   }, [commitShapes, shapes, simplifyToolShape]);
 
   const separateSelectedParts = useCallback(() => {
-    if (selectedShapes.length !== 1 || !selectedShape) {
+    const chosen = selectedNow();
+    const target = chosen.length === 1 ? chosen[0] : null;
+    if (!target) {
       setNotice(t("status.selectOneToSeparate"));
       return;
     }
-    if (bodyLocked(selectedShape)) {
+    if (bodyLocked(target)) {
       setNotice(t("status.objectLocked"));
       return;
     }
-    if (separatesBySketch(selectedShape)) {
+    if (separatesBySketch(target)) {
       // One body per outline, each with its own sketch (#669); the build takes a moment.
-      const target = selectedShape;
       setNotice(t("status.buildingSketch"), true);
       void separateSketchBodyParts(target).then(
         (parts) => {
-          const current = shapesRef.current;
-          if (parts.length <= 1 || !current.some((shape) => shape.id === target.id)) return;
-          placeDerived([[target.id, parts.map((shape) => shape.id)]]);
-          commitShapes(
-            [...current.filter((shape) => shape.id !== target.id), ...parts],
-            parts.map((shape) => shape.id),
-            t("status.separatedOutlines", { count: parts.length }),
-          );
+          if (parts.length <= 1) return;
+          // Waiting for the build, the body may have changed or gone: the parts are of the body as it was, and only that is replaced (L1-5 will own this protection).
+          editShapes("separate", (current) => {
+            const now = current.find((shape) => shape.id === target.id);
+            if (!now) return null;
+            if (now !== target && !workplaneShapesEqual(now, target)) return { refused: t("status.groupChanged") };
+            return {
+              shapes: [...current.filter((shape) => shape.id !== target.id), ...parts],
+              selectedIds: parts.map((shape) => shape.id),
+              message: t("status.separatedOutlines", { count: parts.length }),
+              replaces: [{ kind: "merge", from: [target.id], to: parts.map((shape) => shape.id) }],
+              staleMessage: t("status.groupChanged"),
+              effects: () => placeDerived([[target.id, parts.map((shape) => shape.id)]]),
+            };
+          });
         },
         (error) => setNotice(error instanceof Error ? localizedError(error.message) : t("status.sketchCannotExtrude")),
       );
       return;
     }
-    const parts = separateShapeParts(selectedShape);
+    const parts = separateShapeParts(target);
     if (parts.length <= 1) {
       setNotice(t("status.onlyOnePart"));
       return;
     }
-    placeDerived([[selectedShape.id, parts.map((shape) => shape.id)]]);
-    commitShapes(
-      [...shapes.filter((shape) => shape.id !== selectedShape.id), ...parts],
-      parts.map((shape) => shape.id),
-      t("status.separatedParts", { count: parts.length }),
-    );
-  }, [commitShapes, selectedShape, selectedShapes.length, shapes, placeDerived]);
+    editShapes("separate", (current) => ({
+      shapes: [...current.filter((shape) => shape.id !== target.id), ...parts],
+      selectedIds: parts.map((shape) => shape.id),
+      message: t("status.separatedParts", { count: parts.length }),
+      replaces: [{ kind: "merge", from: [target.id], to: parts.map((shape) => shape.id) }],
+      staleMessage: t("status.groupChanged"),
+      effects: () => placeDerived([[target.id, parts.map((shape) => shape.id)]]),
+    }));
+  }, [selectedNow, editShapes, placeDerived]);
 
   const mcpSceneSnapshot = useCallback((includeRawShapes = false): LayerlingMcpSceneSummary & { rawShapes?: WorkplaneShape[] } => {
     const projectInfo = projectInfoRef.current;
