@@ -15,11 +15,12 @@ import {
   shapeMovedAlongX,
   shapesMovedToPlate,
 } from "@/lib/buildPlates";
-import { normalizePlateNames, MAX_BUILD_PLATES } from "@/lib/buildPlateNames";
+import { MAX_BUILD_PLATES } from "@/lib/buildPlateNames";
 import { placementWorkplaneIsBase, type PlacementPoint, type PlacementWorkplane } from "@/lib/placementWorkplane";
 import type { BedOverhang } from "@/lib/printBed";
 import type { GridSize, WorkplaneShape, WorkplaneWorkspaceSettings } from "@/types/layerling";
 import type { PlateBarPlate } from "@/components/workplane/PlateBar";
+import type { PlatePlan } from "@/components/LayerlingEditor";
 
 /** "Plate 2", or "Plate 2: Lid" for a plate with a name of its own. */
 export function plateDisplayLabel(workspace: Pick<WorkplaneWorkspaceSettings, "width" | "depth" | "plates">, index: number) {
@@ -29,8 +30,12 @@ export function plateDisplayLabel(workspace: Pick<WorkplaneWorkspaceSettings, "w
 
 /**
  * The editor's side of the build plates (Discussion #456): which plate is active, the bar's chips and what
- * its buttons do. The plates are names kept in the design's workplane settings; moving bodies between them
- * is an ordinary change of the scene and goes into the history.
+ * its buttons do. The plates are names kept in the design's workplane settings.
+ *
+ * L1-4 (P18 decision 1): every plate operation that changes the plates or the bodies (add, rename, reorder, remove, to a plate, Arrange) is ONE plate
+ * operation through the editor's `editPlates`: the plates and the bodies in one transaction and one history step (Undo and Redo bring back both), judged
+ * under a narrow plate-layout declaration (a locked body moves only with its own plate; a plate holding a locked object is not removed). What is only the
+ * bar's own state (the active plate, the bar shown, the view framed) follows the outcome and is never part of the document.
  */
 export function useBuildPlates({
   workspace,
@@ -42,9 +47,7 @@ export function useBuildPlates({
   selectedCount,
   overhangs,
   roundPlate,
-  commitShapes,
-  editShapes,
-  updateWorkspace,
+  editPlates,
   setNotice,
   refuseWholeDesign,
 }: {
@@ -57,10 +60,8 @@ export function useBuildPlates({
   selectedCount: number;
   overhangs: readonly BedOverhang[];
   roundPlate: boolean;
-  commitShapes: (next: WorkplaneShape[], selection?: string | string[] | null, message?: string) => void;
-  /** The editor's command boundary (L1-4): Arrange is composed from the document and the selection as they are now. */
-  editShapes: (label: string, compose: (current: readonly WorkplaneShape[], selected: readonly string[]) => { shapes: readonly WorkplaneShape[]; selectedIds?: string[]; message?: string; effects?: () => void } | { refused: string } | null) => "applied" | "unchanged" | "refused";
-  updateWorkspace: (settings: { workspace: WorkplaneWorkspaceSettings; snap: GridSize }) => void;
+  /** The editor's plate operation (L1-4, P18): composed from the document, the plates and the selection as they are now; one transaction, one step. */
+  editPlates: (label: string, compose: (current: readonly WorkplaneShape[], workspace: WorkplaneWorkspaceSettings, selected: readonly string[]) => PlatePlan) => "applied" | "unchanged" | "refused";
   setNotice: (message: string, warn?: boolean) => void;
   /** Build 0130 (native): the plates (their number, names, order, and what stands on each) are the whole design's: unavailable while a group is being edited. True when refused (the notice is said). */
   refuseWholeDesign?: () => boolean;
@@ -97,9 +98,14 @@ export function useBuildPlates({
     }));
   }, [count, overhangs, shapes, workspace]);
 
-  const writePlates = useCallback((names: string[] | undefined) => {
-    updateWorkspace({ workspace: { ...workspaceRef.current, plates: normalizePlateNames(names) }, snap: snapGridRef.current });
-  }, [snapGridRef, updateWorkspace, workspaceRef]);
+  /** Each plate where it was (no plate moves): the map of an operation that adds, renames or moves only bodies. */
+  const unmoved = (workspace: WorkplaneWorkspaceSettings) => Array.from({ length: plateCount(workspace) }, (_, index) => index);
+  /** The workplane settings with these plate names (none: one unnamed plate). */
+  const withPlates = (workspace: WorkplaneWorkspaceSettings, names: readonly string[] | undefined): WorkplaneWorkspaceSettings => {
+    const { plates: _plates, ...rest } = workspace;
+    const normal = names && (names.length > 1 || (names.length === 1 && names[0])) ? [...names] : undefined;
+    return normal ? { ...rest, plates: normal } : rest;
+  };
 
   const frame = useCallback((from: number, to = from) => {
     // The view is rebuilt with the new plates first, then looks at them.
@@ -114,75 +120,96 @@ export function useBuildPlates({
 
   const add = useCallback(() => {
     if (refuseWholeDesign?.()) return null;
-    const names = platesWithAdded(workspaceRef.current);
-    if (!names) {
-      setNotice(t("plates.full", { max: MAX_BUILD_PLATES }), true);
-      return null;
-    }
-    writePlates(names);
-    const index = names.length - 1;
+    let index = -1;
+    const outcome = editPlates("add plate", (current, workspace) => {
+      const names = platesWithAdded(workspace);
+      if (!names) return { refused: t("plates.full", { max: MAX_BUILD_PLATES }), sticky: true };
+      index = names.length - 1;
+      return { workspace: withPlates(workspace, names), map: unmoved(workspace), shapes: current, message: t("status.plateAdded", { plate: plateDisplayLabel({ ...workspace, plates: names }, index) }) };
+    });
+    if (outcome !== "applied") return null;
     activeRef.current = index;
     setActive(index);
     setWanted(true);
     setHidden(false);
     frame(index);
-    setNotice(t("status.plateAdded", { plate: plateDisplayLabel({ ...workspaceRef.current, plates: names }, index) }));
     return index;
-  }, [frame, refuseWholeDesign, setNotice, workspaceRef, writePlates]);
+  }, [editPlates, frame, refuseWholeDesign]);
 
   const rename = useCallback((index: number, name: string) => {
     if (refuseWholeDesign?.()) return;
-    writePlates(platesRenamed(workspaceRef.current, index, name));
-  }, [refuseWholeDesign, workspaceRef, writePlates]);
+    editPlates("rename plate", (current, workspace) => ({ workspace: withPlates(workspace, platesRenamed(workspace, index, name)), map: unmoved(workspace), shapes: current }));
+  }, [editPlates, refuseWholeDesign]);
 
   const move = useCallback((index: number, to: number) => {
     if (refuseWholeDesign?.()) return;
-    const result = platesMoved(workspaceRef.current, shapesRef.current, index, to);
-    writePlates(result.plates);
-    commitShapes(result.shapes, selectedIdsRef.current, t("status.plateMoved", { plate: plateDisplayLabel(workspaceRef.current, index), number: to + 1 }));
+    const outcome = editPlates("move plate", (current, workspace, selected) => {
+      const count = plateCount(workspace);
+      if (index < 0 || index >= count || to < 0 || to >= count || index === to) return null;
+      // Where each plate goes: the same order `platesMoved` makes.
+      const order = Array.from({ length: count }, (_, at) => at);
+      const [moved] = order.splice(index, 1);
+      order.splice(to, 0, moved);
+      const map = Array.from({ length: count }, () => 0);
+      order.forEach((oldIndex, newIndex) => { map[oldIndex] = newIndex; });
+      const result = platesMoved(workspace, current, index, to);
+      return { workspace: withPlates(workspace, result.plates), map, shapes: result.shapes, selectedIds: [...selected], message: t("status.plateMoved", { plate: plateDisplayLabel(workspace, index), number: to + 1 }) };
+    });
+    if (outcome !== "applied") return;
     activeRef.current = to;
     setActive(to);
     frame(to);
-  }, [commitShapes, frame, refuseWholeDesign, selectedIdsRef, shapesRef, workspaceRef, writePlates]);
+  }, [editPlates, frame, refuseWholeDesign]);
 
   const remove = useCallback((index: number) => {
     if (refuseWholeDesign?.()) return;
-    const before = workspaceRef.current;
-    if (plateCount(before) <= 1) return;
-    const label = plateDisplayLabel(before, index);
-    const onIt = shapesRef.current.filter((shape) => plateOfShape(before, shape) === index).length;
-    const result = platesRemoved(before, shapesRef.current, index, "move");
-    writePlates(result.plates);
-    commitShapes(result.shapes, selectedIdsRef.current, onIt > 0
-      ? t("status.plateRemovedMoved", { plate: label, count: onIt, target: plateDisplayLabel({ ...before, plates: result.plates }, 0) })
-      : t("status.plateRemoved", { plate: label }));
-    const next = Math.max(0, Math.min(index, plateCount({ ...before, plates: result.plates }) - 1));
+    let remaining = plateCount(workspaceRef.current);
+    const outcome = editPlates("remove plate", (current, workspace, selected) => {
+      const count = plateCount(workspace);
+      if (count <= 1 || index < 0 || index >= count) return null;
+      const label = plateDisplayLabel(workspace, index);
+      const onIt = current.filter((shape) => plateOfShape(workspace, shape) === index).length;
+      // Its bodies go to the first remaining plate at the same spot; nothing is ever deleted (P18). A locked object on it refuses the whole removal (the declaration).
+      const result = platesRemoved(workspace, current, index, "move");
+      const map = Array.from({ length: count }, (_, at) => (at === index ? null : at > index ? at - 1 : at));
+      remaining = count - 1;
+      return {
+        workspace: withPlates(workspace, result.plates),
+        map,
+        shapes: result.shapes,
+        selectedIds: [...selected],
+        message: onIt > 0
+          ? t("status.plateRemovedMoved", { plate: label, count: onIt, target: plateDisplayLabel({ ...workspace, plates: result.plates }, 0) })
+          : t("status.plateRemoved", { plate: label }),
+      };
+    });
+    if (outcome !== "applied") return;
+    const next = Math.max(0, Math.min(index, remaining - 1));
     activeRef.current = next;
     setActive(next);
-  }, [commitShapes, refuseWholeDesign, selectedIdsRef, shapesRef, workspaceRef, writePlates]);
+  }, [editPlates, refuseWholeDesign, workspaceRef]);
 
   /** The selection onto plate `target`, at the same spot on it; -1 puts it on a new plate. */
   const moveSelectionToPlate = useCallback((target: number, only?: readonly string[]): number | null => {
     const ids = new Set(only ?? selectedIdsRef.current);
     if (!ids.size) return null;
-    let workspaceNow = workspaceRef.current;
     let index = target;
-    let added: string[] | null = null;
-    if (target < 0) {
-      added = platesWithAdded(workspaceNow);
-      if (!added) {
-        setNotice(t("plates.full", { max: MAX_BUILD_PLATES }), true);
-        return null;
+    const addsPlate = target < 0;
+    // L1-4 family 6a (V73) and P18: a move like any other (Lock Object refuses it: the declaration moves no plate), composed from the document as it is. A new
+    // plate is part of the same step: a refused move leaves the plates as they were, and Undo of the move takes the new plate away with it.
+    const outcome = editPlates("move to plate", (current, workspace) => {
+      let onto = workspace;
+      index = target;
+      if (addsPlate) {
+        const added = platesWithAdded(workspace);
+        if (!added) return { refused: t("plates.full", { max: MAX_BUILD_PLATES }), sticky: true };
+        onto = withPlates(workspace, added);
+        index = added.length - 1;
       }
-      workspaceNow = { ...workspaceNow, plates: added };
-      index = added.length - 1;
-    }
-    // L1-4 family 6a (V73): a move like any other, composed from the document as it is and judged at the boundary (Lock Object refuses it). A new plate is
-    // written only when the move is taken, so a refused move leaves the plates as they were.
-    const outcome = editShapes("move to plate", (current) => ({ shapes: shapesMovedToPlate(workspaceNow, current as WorkplaneShape[], ids, index), selectedIds: [...ids], message: t("status.movedToPlate", { count: ids.size, plate: plateDisplayLabel(workspaceNow, index) }) }));
+      return { workspace: onto, map: unmoved(workspace), shapes: shapesMovedToPlate(onto, current as WorkplaneShape[], ids, index), selectedIds: [...ids], message: t("status.movedToPlate", { count: ids.size, plate: plateDisplayLabel(onto, index) }) };
+    });
     if (outcome === "refused") return null;
-    if (added) {
-      writePlates(added);
+    if (addsPlate && outcome === "applied") {
       setWanted(true);
       setHidden(false);
     }
@@ -190,14 +217,14 @@ export function useBuildPlates({
     setActive(index);
     frame(index);
     return index;
-  }, [editShapes, frame, selectedIdsRef, setNotice, workspaceRef, writePlates]);
+  }, [editPlates, frame, selectedIdsRef]);
 
   /** "Arrange on plates": the selection, or every body, row by row onto the plates, adding plates as needed. */
   const arrange = useCallback((only?: readonly string[]) => {
     if (refuseWholeDesign?.()) return { arranged: 0, plates: plateCount(workspaceRef.current), leftOver: [] as string[] };
     let result = { arranged: 0, plates: plateCount(workspaceRef.current), leftOver: [] as string[] };
-    const outcome = editShapes("arrange", (current, selectedNow) => {
-      const workspaceNow = workspaceRef.current;
+    let shown = 0;
+    const outcome = editPlates("arrange", (current, workspaceNow, selectedNow) => {
       const selection = only ? [...only] : [...selectedNow];
       const ids = new Set(selection.length ? selection : current.map((shape) => shape.id));
       const packed = packOntoPlates(workspaceNow, current as WorkplaneShape[], ids, { round: roundPlate });
@@ -210,21 +237,22 @@ export function useBuildPlates({
       const names = Array.from({ length: packed.plateCount }, (_, index) => plateName(workspaceNow, index));
       const leftOver = packed.leftOver.length ? ` ${t("status.platesArrangedLeftOver", { count: packed.leftOver.length })}` : "";
       result = { arranged: moved, plates: packed.plateCount, leftOver: packed.leftOver };
+      shown = packed.plateCount;
+      // The plates it needs are part of the same step (P18): Undo of Arrange takes them away with it. No plate moves: a locked body is not packed (Lock Object).
       return {
+        workspace: packed.plateCount !== plateCount(workspaceNow) ? withPlates(workspaceNow, names) : workspaceNow,
+        map: unmoved(workspaceNow),
         shapes: packed.shapes,
         selectedIds: selection,
         message: t("status.platesArranged", { count: moved, plates: packed.plateCount }) + leftOver,
-        // Only if the arrangement is accepted: the plates it needs are named, and shown.
-        effects: () => {
-          if (packed.plateCount !== plateCount(workspaceNow)) writePlates(names);
-          setWanted(true);
-          setHidden(false);
-          frame(0, packed.plateCount - 1);
-        },
       };
     });
-    return outcome === "applied" ? result : { ...result, arranged: 0 };
-  }, [editShapes, frame, refuseWholeDesign, roundPlate, setNotice, workspaceRef, writePlates]);
+    if (outcome !== "applied") return { ...result, arranged: 0 };
+    setWanted(true);
+    setHidden(false);
+    frame(0, shown - 1);
+    return result;
+  }, [editPlates, frame, refuseWholeDesign, roundPlate, setNotice, workspaceRef]);
 
   const toggleBar = useCallback(() => {
     if (barOpen) {

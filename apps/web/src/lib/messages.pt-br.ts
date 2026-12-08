@@ -4222,6 +4222,7 @@ export const MESSAGES_PT_BR: Partial<Record<MessageKey, string>> = {
   "status.faceToolPocketCreated": "Rebaixo de {depth} mm de profundidade cortado na face",
   "status.faceToolFailed": "A ferramenta Face não conseguiu construir este sólido: {message}",
   "status.honeycombConverted": "Colmeia convertida em padrão de furos: {count}",
+  "status.honeycombKept": "Kept as they are: {count} legacy Honeycomb(s). The hole-pattern form cannot reproduce them exactly, so they were not converted.",
   "welcome.moreHolePatternTitle": "Padrão de furos",
   "welcome.moreHolePatternBody": "Clique numa face plana de um sólido e espalhe furos sobre ela: redondos, quadrados, retangulares, hexagonais ou oblongos, em grade ou intercalados, com espaçamento, margem até a borda e profundidade (atravessando o sólido inteiro ou uma profundidade definida). Uma prévia mostra os furos antes de você criá-los; eles continuam buracos comuns, agrupados com o sólido - para respiros, grades de alto-falante, cestos e caixas. Ou coloque um anel de furos para parafusos ao longo da borda, um em cada canto, com rebaixo ou escareado se quiser. Da mesma forma, uma forma própria se repete, rebites ou uma chapa xadrez. Na parede redonda de um cilindro ou tubo, os furos dão a volta toda, cada um apontando para o eixo.",
   "welcome.moreSupportRibTitle": "Nervura de suporte",

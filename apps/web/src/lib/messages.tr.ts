@@ -1156,6 +1156,7 @@ export const MESSAGES_TR: Partial<Record<MessageKey, string>> = {
   "status.faceToolPocketCreated": "Yüzeye {depth} mm derinliğinde cep oyuldu",
   "status.faceToolFailed": "Yüzey aracı bu gövdeyi oluşturamadı: {message}",
   "status.honeycombConverted": "Bal peteği delik desenine çevrildi: {count}",
+  "status.honeycombKept": "Kept as they are: {count} legacy Honeycomb(s). The hole-pattern form cannot reproduce them exactly, so they were not converted.",
   "welcome.moreHolePatternTitle": "Delik deseni",
   "welcome.moreHolePatternBody": "Bir gövdenin düz bir yüzeyine tıkla ve üzerine delikler dağıt: yuvarlak, kare, dikdörtgen, altıgen veya kanal; ızgara veya şaşırtmalı, aralık, kenara pay ve derinlikle (tüm gövde boyunca veya belirli bir derinlik). Önizleme delikleri oluşturmadan önce gösterir; gövdeyle gruplanmış normal delikler olarak kalırlar - havalandırmalar, hoparlör ızgaraları, sepetler ve kutular için. Ya da kenar boyunca bir vida deliği halkası yerleştirin, her köşeye bir tane, isterseniz havşa veya gömme başlı yuvayla. Aynı şekilde kendi şeklinizi de tekrarlayabilirsiniz, perçinler ya da gözyaşı sac. Bir silindirin veya borunun yuvarlak duvarında delikler tam tur döner, her biri eksene bakar.",
   "welcome.moreSupportRibTitle": "Destek nervürü",

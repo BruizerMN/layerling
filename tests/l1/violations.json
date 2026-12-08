@@ -7,48 +7,6 @@
       "invariant": "I7",
       "mechanism": "M3",
       "stage": "L1-5"
-    },
-    {
-      "id": "L1-V78",
-      "title": "Removing a plate that holds a locked body moves the locked body (P18: refuse the whole removal)",
-      "invariant": "P18",
-      "mechanism": "plates: document setting outside the history step",
-      "stage": "L1-4"
-    },
-    {
-      "id": "L1-V79",
-      "title": "Undo of a plate removal restores the bodies but not the plate",
-      "invariant": "P18",
-      "mechanism": "plates: document setting outside the history step",
-      "stage": "L1-4"
-    },
-    {
-      "id": "L1-V80",
-      "title": "Undo of a plate reorder restores the bodies but not the order of the plates",
-      "invariant": "P18",
-      "mechanism": "plates: document setting outside the history step",
-      "stage": "L1-4"
-    },
-    {
-      "id": "L1-V81",
-      "title": "Undo of another plate size restores the bodies but not the size",
-      "invariant": "P18",
-      "mechanism": "plates: document setting outside the history step",
-      "stage": "L1-4"
-    },
-    {
-      "id": "L1-V82",
-      "title": "Add Plate and Rename Plate are not history steps (Undo does not take them back)",
-      "invariant": "P18",
-      "mechanism": "plates: document setting outside the history step",
-      "stage": "L1-4"
-    },
-    {
-      "id": "L1-V83",
-      "title": "A plate a command adds (to a new plate, Arrange) stays after Undo of that command",
-      "invariant": "P18",
-      "mechanism": "plates: document setting outside the history step",
-      "stage": "L1-4"
     }
   ],
   "randomInterleaved": {},
@@ -62,9 +20,7 @@
     ],
     "renderedWrites": [],
     "wholeSceneWriters": [
-      "components/LayerlingEditor.tsx: LayerlingEditor -> commitShapes",
       "components/LayerlingEditor.tsx: applyShapeUpdate -> writeHeld",
-      "components/LayerlingEditor.tsx: buildPlates -> commitShapes (handed on)",
       "components/LayerlingEditor.tsx: commitOpenGroupTransition -> commitShapes",
       "components/LayerlingEditor.tsx: commitShapes -> setShapes",
       "components/LayerlingEditor.tsx: editHeld -> writeSessionRef.current",
@@ -72,7 +28,6 @@
       "components/LayerlingEditor.tsx: endGroupSession -> setShapes",
       "components/LayerlingEditor.tsx: endGroupSession -> setShapes (2)",
       "components/LayerlingEditor.tsx: finishLiveRun -> commitShapes",
-      "components/LayerlingEditor.tsx: plateResizeRef.current -> commitShapes",
       "components/LayerlingEditor.tsx: redo -> setShapes",
       "components/LayerlingEditor.tsx: replaceRebuiltShape -> setShapes",
       "components/LayerlingEditor.tsx: run -> commitShapes",
@@ -83,8 +38,6 @@
       "components/LayerlingEditor.tsx: writeHeld -> writeSessionRef.current",
       "components/LayerlingEditor.tsx: writeHeldShapeRef.current -> writeHeld",
       "components/LayerlingEditor.tsx: writeSessionRef.current -> setShapes",
-      "components/workplane/useBuildPlates.ts: move -> commitShapes",
-      "components/workplane/useBuildPlates.ts: remove -> commitShapes",
       "lib/document/editSessions.ts: cancel -> set(\"shapes\")"
     ],
     "_wholeSceneWriters": "Every use of commitShapes, setShapes or set(\"shapes\") in the application source at the accepted 0153 code. Shrinks only. A necessary transitional exception is added by name here, with its reason in wholeSceneWriterExceptions.",
@@ -108,6 +61,7 @@
     },
     "asyncFinalCommits": [
       "LayerlingEditor.tsx: LayerlingEditor -> editAfterWait [C]",
+      "LayerlingEditor.tsx: LayerlingEditor -> editAfterWait [C] (2)",
       "LayerlingEditor.tsx: addPaintStroke -> editAfterWait [D]",
       "LayerlingEditor.tsx: addReferenceImageFile -> editAfterWait [D]",
       "LayerlingEditor.tsx: applyArrayTool -> editAfterWait [C]",
@@ -175,11 +129,6 @@
       "components/LayerlingEditor.tsx: endGroupSession -> setShapes": "group-session or key-run transition: writes the state the session already holds (L1-6)",
       "components/LayerlingEditor.tsx: endGroupSession -> setShapes (2)": "group-session or key-run transition: writes the state the session already holds (L1-6)",
       "components/LayerlingEditor.tsx: finishLiveRun -> commitShapes": "group-session or key-run transition: writes the state the session already holds (L1-6)",
-      "components/LayerlingEditor.tsx: buildPlates -> commitShapes (handed on)": "plates: P17 decision 1 NOT decided; investigation only (docs/PLATE-ARCHITECTURE.md); also two writes (setting, then bodies), not one transaction",
-      "components/LayerlingEditor.tsx: plateResizeRef.current -> commitShapes": "plates: P17 decision 1 NOT decided; investigation only (docs/PLATE-ARCHITECTURE.md); also two writes (setting, then bodies), not one transaction",
-      "components/workplane/useBuildPlates.ts: move -> commitShapes": "plates: P17 decision 1 NOT decided; investigation only (docs/PLATE-ARCHITECTURE.md); also two writes (setting, then bodies), not one transaction",
-      "components/workplane/useBuildPlates.ts: remove -> commitShapes": "plates: P17 decision 1 NOT decided; investigation only (docs/PLATE-ARCHITECTURE.md); also two writes (setting, then bodies), not one transaction",
-      "components/LayerlingEditor.tsx: LayerlingEditor -> commitShapes": "the Honeycomb conversion (load-time representation upgrade of a legacy shape, converts a LOCKED honeycomb today): whether Lock Object holds against an automatic upgrade is a product decision (BUILD-0161 decisions); not mechanical",
       "components/LayerlingEditor.tsx: replaceRebuiltShape -> setShapes": "the hollowed body's automatic rebuild after a resize: per-shape fingerprint guard (unchanged); it REWRITES the current history entry in place (or appends), which editShapes cannot express without changing the history model (L1-6)",
       "components/LayerlingEditor.tsx: run -> commitShapes": "development-only Boolean automation (NODE_ENV and localhost gate, never in the product): replaces the whole scene with a test case by design",
       "components/LayerlingEditor.tsx: run -> commitShapes (2)": "development-only Boolean automation (NODE_ENV and localhost gate, never in the product): replaces the whole scene with a test case by design",

@@ -104,7 +104,7 @@ import { normalizeStencilBridgeTool, readStencilBridgeToolSettings, stencilBridg
 import { faceToolBody } from "@/lib/faceToolBody";
 import { DEFAULT_HOLE_PATTERN, holeTiltRadians, normalizeHolePattern, type HolePatternSettings } from "@/lib/holePattern";
 import { holePatternCustomFootprint, holePatternScrewPatch, holePatternScrewSizes, holePatternShapes, isRoundWallFace, readHolePatternFace, readPerforableFace, type HolePatternFace, type PerforableFace } from "@/lib/holePatternShapes";
-import { honeycombReplacementParts } from "@/lib/honeycombMigration";
+import { faithfulHoneycombParts, honeycombUpgradeHolds, upgradedHoneycomb, type HoneycombKeptReason } from "@/lib/honeycombUpgrade";
 import { groupNeedsThreadRecut, placeRecutGroup, threadRecutParts } from "@/lib/groupThreadRecut";
 import { groupsStretchedInstead, groupsToKeepParts, keptPartsForResize, placeKeptPartsGroup } from "@/lib/groupKeepParts";
 import { offersGroupResize } from "@/lib/groupScale";
@@ -130,6 +130,7 @@ import { clampShellStackHeight } from "@/lib/shellStackLimits";
 import { SHELL_SIDES, shellMaxThickness, shellOpeningsFor, shellOpenSides } from "@/lib/shellLimits";
 import { arrayCirclePivot, arrayFitGap, arrayFitShift, arrayFollowingPivot, arrayGridSize, arrayGroupsCopies, arrayWithFit, circleStepDegrees, clampArrayCount, gridOffsets, moveAlongRadius, rotateAroundVertical, rowOffset, singleAxisSpacing, type ArraySettings } from "@/lib/shapeArray";
 import { keepDismissedOverhangs, printerPresetById, shapeBedFootprint, type BedOverhang } from "@/lib/printBed";
+import { normalizePlateNames } from "@/lib/buildPlateNames";
 import { MAX_BUILD_PLATES, PLATE_GAP, plateCenterX, plateIndexAt, plateName, plateOfShape, plateOverhangs, shapesOnPlateFrame, shapesAfterPlateResize, platePitch, plateCount as buildPlateCount, shapeMovedAlongX } from "@/lib/buildPlates";
 import { plateDisplayLabel, useBuildPlates } from "@/components/workplane/useBuildPlates";
 import { zipSync } from "fflate";
@@ -190,7 +191,7 @@ import { replaceAtFirst } from "@/lib/openGroupParts";
 import { existingGroupId, visualGroupsMenuFits, visualGroupsOutline, visualGroupsPaletteState, type ChooserGroup } from "@/lib/visualGroupsSnapshot";
 import { EMPTY_VISUAL_GROUPS, descendantObjectIds, applyMerge, showOnlyGroupedObjects, setGroupLocked, toggleObjectLocked, findVisualGroup, focusGroupVisibility, moveItemsToGroup, createVisualGroup, deleteVisualGroup, liveObjectIds, membershipMap, mergeDestination, copyPairs, mergePickCandidates, moveObjectsToGroup, placeDerivedObjects, placeReplacementObjects, placementOf, revertMembership, type MembershipChange, moveVisualGroup, removeObjectsFromGroups, renameVisualGroup, resolveVisualGroups, toggleGroupVisibility, visualGroupsFingerprint, type VisualGroupsRegistry } from "@/lib/visualGroups";
 import { ATTACHMENT_MCP_READ_ACTIONS, attachmentMcpCommand, attachmentMcpList } from "@/lib/projectAttachmentsMcp";
-import { appendEditorHistorySnapshot, boundedEditorHistoryState, continuesKeyRun, type KeyRun, editorHistoryBranch, editorHistoryEntry, editorHistoryForExport, historyStateAt, hydrateEditorHistoryState, notesForHistoryIndex, projectSceneFingerprint, projectShapesFingerprint, workplaneForHistoryIndex, type EditorHistoryEntry, type EditorHistoryState } from "@/lib/editorHistory";
+import { appendEditorHistorySnapshot, boundedEditorHistoryState, continuesKeyRun, type KeyRun, editorHistoryBranch, editorHistoryEntry, editorHistoryForExport, historyStateAt, hydrateEditorHistoryState, notesForHistoryIndex, projectSceneFingerprint, projectShapesFingerprint, samePlateLayout, withPlateLayout, workplaneForHistoryIndex, type EditorHistoryEntry, type EditorHistoryState, type PlateLayout } from "@/lib/editorHistory";
 import { deleteHistoryEntries, formatHistoryBytes, historyFreedBytes, historyIndexAfterDelete } from "@/lib/historyStepSizes";
 import { snapShapeFootprintToVisibleGrid, visibleGridStep } from "@/lib/gridSnap";
 import { composedShapeRotation, geometryRotationDegreesForShortcut, geometryRotationDelta, rotatedGeometryShapePatch } from "@/lib/geometryRotation";
@@ -302,7 +303,7 @@ import { useSketchNotes } from "@/lib/useSketchNotes";
 import { useEditorNotes } from "@/lib/useEditorNotes";
 import { DocumentStore, sameElements, type DocumentKey } from "@/lib/document/store";
 import { EditSessions } from "@/lib/document/editSessions";
-import { reviewEdit, patchRefusal, type Replacement } from "@/lib/document/commandRules";
+import { reviewEdit, patchRefusal, type Replacement , type RepresentationUpgrade } from "@/lib/document/commandRules";
 import { SketchStore } from "@/lib/document/sketchStore";
 import { canonicalizeChanged } from "@/lib/document/canonicalOnce";
 import { colorPlan, holeModePlan, multicolorPlan, propertyPatchChangesNothing, selectionHoldRefusal, transparencyPlan, type PropertyPlan, type PropertyRefusal } from "@/lib/document/propertyCommands";
@@ -3111,11 +3112,23 @@ function readMcpEditorIdentity() {
 type EditPlan =
   /** `notes` (L1-4 family 6b): the notes this command writes WITH its scene (Insert Design, Finish sketch), composed from the notes as they are now; written in the same transaction, and only if the commit is. */
   /** `effects`: associated changes (Visual Group membership) queued with `afterCommit`; they happen only if the commit does. */
-  | { shapes: readonly WorkplaneShape[]; selectedIds?: string[]; message?: string; effects?: () => void; keyRunKey?: string; amendNewest?: boolean; replaces?: readonly Replacement[]; staleMessage?: string; notes?: (current: readonly WorkplaneNote[]) => WorkplaneNote[]; keepLocks?: boolean }
+  | { shapes: readonly WorkplaneShape[]; selectedIds?: string[]; message?: string; effects?: () => void; keyRunKey?: string; amendNewest?: boolean; replaces?: readonly Replacement[]; staleMessage?: string; notes?: (current: readonly WorkplaneNote[]) => WorkplaneNote[]; keepLocks?: boolean; upgrade?: RepresentationUpgrade; plates?: { workspace: WorkplaneWorkspaceSettings; map: readonly (number | null)[] } }
   /** `refused: ""`: the reason was already shown. */
   | { refused: string; sticky?: boolean }
   | null;
 type EditOutcome = "applied" | "unchanged" | "refused";
+/**
+ * What a PLATE OPERATION asks for (L1-4, P18): the workplane settings after it (the plates and their size), where each plate of the layout before goes
+ * (`map[old] = new index`, null: removed) and the bodies after it. Judged and written as ONE transaction and ONE history step by `editPlates`.
+ */
+export type PlatePlan =
+  | { workspace: WorkplaneWorkspaceSettings; map: readonly (number | null)[]; shapes: readonly WorkplaneShape[]; selectedIds?: string[]; message?: string }
+  | { refused: string; sticky?: boolean }
+  | null;
+/** The plate layout of a workplane setting, as a history step records it. */
+function plateLayoutOf(workspace: WorkplaneWorkspaceSettings): PlateLayout {
+  return { plates: Array.from({ length: buildPlateCount(workspace) }, (_, index) => plateName(workspace, index)), width: workspace.width };
+}
 
 /** One flag set on some objects; the very same array when none of them differs. */
 function withFlag(shapes: readonly WorkplaneShape[], ids: ReadonlySet<string>, flag: "locked" | "hidden" | "shapeLocked", value: boolean): readonly WorkplaneShape[] {
@@ -3856,7 +3869,8 @@ export function LayerlingEditor({
   /** Builds an SBC board from the library (#1098); set once the commit is known, read by the library's clicks and drops. */
   const placeSbcBoardRef = useRef<((point?: PlacementPoint, onFace?: PlacementWorkplane) => Promise<void>) | null>(null);
   /** Moves the bodies on the later build plates when the plates change size; set where the plates are kept (#456). */
-  const plateResizeRef = useRef<((before: WorkplaneWorkspaceSettings, after: WorkplaneWorkspaceSettings) => void) | null>(null);
+  /** L1-4 (P18): `editPlates`, for the workplane settings, which are defined before it. */
+  const editPlatesRef = useRef<(label: string, compose: (current: readonly WorkplaneShape[], workspace: WorkplaneWorkspaceSettings, selected: readonly string[]) => PlatePlan) => EditOutcome>(() => "refused");
 
   // "Ask before closing the tab" (a setting, off): the browser's own "Leave site?" question while a design is open. The design is saved
   // after every change anyway, so this is only a reminder; the wording is the browser's.
@@ -5645,10 +5659,43 @@ export function LayerlingEditor({
     if (limitChanged) syncProjectShapes(shapesRef.current, true);
   }, [syncProjectShapes, workspaceSettings.historyLimit]);
 
+  /**
+   * L1-4 (P18): the CURRENT history state learns the plate layout it has, when it has none yet (a state read from a file carries none). Called before a plate
+   * operation changes the plates, so that Undo of that operation brings back the plates as they were; never changes a layout a state already records.
+   */
+  const stampPlateLayout = useCallback((layout: PlateLayout) => {
+    documentStore.set("history", (history) => {
+      const index = Math.min(historyIndexRef.current, Math.max(0, history.length - 1));
+      const entry = history[index];
+      if (!entry || entry.plateLayout) return history;
+      const stamped = withPlateLayout(entry, layout);
+      return history.map((candidate, at) => (at === index ? stamped : candidate));
+    });
+  }, [documentStore]);
+  /**
+   * L1-4 (P18): Undo and Redo bring back the plates of the state they go to: its plates (names, order) and, with more than one plate, the width that decides
+   * where each plate lies. A state without a recorded layout (read from a file) leaves the plates as they are. With one plate the size is a setting: kept.
+   */
+  const restorePlateLayout = useCallback((layout: PlateLayout | undefined) => {
+    if (!layout) return;
+    const workspace = workspaceSettingsRef.current;
+    const now = plateLayoutOf(workspace);
+    const sameNames = now.plates.length === layout.plates.length && now.plates.every((name, index) => name === layout.plates[index]);
+    const widthBack = layout.plates.length > 1 && workspace.width !== layout.width;
+    if (sameNames && !widthBack) return;
+    const { plates: _plates, ...rest } = workspace;
+    const names = normalizePlateNames([...layout.plates]);
+    setWorkspaceSettings({ ...rest, ...(names ? { plates: names } : {}), ...(widthBack ? { width: layout.width } : {}) });
+  }, [setWorkspaceSettings]);
+
   // The step the design last took, and when: a message that comes with it offers to take it back (see the status message).
   const lastHistoryChangeRef = useRef<{ at: number; index: number } | null>(null);
-  const appendHistoryEntry = useCallback((entry: EditorHistoryEntry, replaceCurrent = false) => {
+  const appendHistoryEntry = useCallback((given: EditorHistoryEntry, replaceCurrent = false) => {
     return documentStore.transact("history step", () => {
+    // L1-4 (P18): the step records the plate layout it was made with, so that Undo and Redo bring the plates back with the bodies.
+    const layout = plateLayoutOf(workspaceSettingsRef.current);
+    stampPlateLayout(layout);
+    const entry = withPlateLayout(given, layout);
     openGroupHistoryRef.current.set(entry.fingerprint, openGroupsRef.current);
     const limit = workspaceSettingsRef.current.historyLimit;
     // Inside a group editing session the step joins the session's history; the history limit can never evict the session's first entry.
@@ -5662,7 +5709,7 @@ export function LayerlingEditor({
     if (result.changed) lastHistoryChangeRef.current = { at: performance.now(), index: result.index };
     return result.changed;
     }); // end of the "history step" transaction
-  }, []);
+  }, [stampPlateLayout]);
 
   const appendHistorySnapshot = useCallback(
     (
@@ -5738,13 +5785,21 @@ export function LayerlingEditor({
     return documentStore.transact("workspace", () => {
       const nextWorkspace = normalizeWorkspaceSettings(settings.workspace);
       // Build 0130 (native): another plate size moves the bodies on the later plates, i.e. the whole design: unavailable while a group is being edited, refused BEFORE anything is written.
-      if (buildPlateCount(workspaceSettingsRef.current) > 1 && platePitch(workspaceSettingsRef.current) !== platePitch(nextWorkspace) && refuseWholeDesign()) return;
+      const resizesPlates = buildPlateCount(workspaceSettingsRef.current) > 1 && platePitch(workspaceSettingsRef.current) !== platePitch(nextWorkspace);
+      if (resizesPlates && refuseWholeDesign()) return;
+      // L1-4 (P18): plates of another size (another printer): the bodies on the later plates keep their spot on theirs (#456), locked ones too (they ride with
+      // their plate). ONE plate operation: the settings and the bodies in one step, judged; a refusal changes nothing (not even the application's preferences).
+      if (resizesPlates) {
+        const resized = editPlatesRef.current("plate size", (current, workspace) => ({
+          workspace: nextWorkspace,
+          map: Array.from({ length: buildPlateCount(workspace) }, (_, index) => index),
+          shapes: shapesAfterPlateResize(workspace, nextWorkspace, current),
+        }));
+        if (resized === "refused") return;
+      }
       // Native app: an edit of an application preference belongs to the application, not to this document (settingsScope.ts).
       if (nativeDocument) writeAppPrefs(splitWorkspace(nextWorkspace).app);
-      const workspaceBefore = workspaceSettingsRef.current;
       setWorkspaceSettings(nextWorkspace);
-      // Plates of another size (another printer): the bodies on the later plates keep their spot on theirs (#456).
-      if (buildPlateCount(workspaceBefore) > 1 && platePitch(workspaceBefore) !== platePitch(nextWorkspace)) plateResizeRef.current?.(workspaceBefore, nextWorkspace);
       if (!nextWorkspace.clickToPlaceShapes && cruiseAssetRef.current) {
         setCruiseAsset(null);
         setNotice("");
@@ -5868,6 +5923,8 @@ export function LayerlingEditor({
     if (groupSessionRef.current) sessionEditedRef.current = true;
     return true;
   };
+  /** P18: the objects of a representation upgrade that `editShapes` declared and `reviewEdit` judged, while that one commit runs (otherwise null). */
+  const upgradeJudgedRef = useRef<ReadonlySet<string> | null>(null);
   const commitShapes = useCallback(
     (next: WorkplaneShape[], nextSelection: string | string[] | null | typeof KEEP_SELECTION = selectedIds, message?: string, keyRunKey?: string, amendNewest = false): boolean => {
     return documentStore.transact("commit", () => {
@@ -5896,8 +5953,11 @@ export function LayerlingEditor({
       }
       const canonicalNext = prepared.shapes;
       // Lock shape (#1277): whatever tool got this far, a part of locked shape keeps its size, name and parts.
+      // P18: a representation upgrade the boundary has just declared and judged (`upgradeJudgedRef`) is seen here as the object it upgrades, and nothing else is.
       if (!openGroupTransitionRef.current) {
-        const held = shapeLockBroken(shapesRef.current, canonicalNext);
+        const upgraded = upgradeJudgedRef.current;
+        const was = upgraded ? new Map(shapesRef.current.map((shape) => [shape.id, shape])) : null;
+        const held = shapeLockBroken(shapesRef.current, upgraded && was ? canonicalNext.map((shape) => (upgraded.has(shape.id) && was.has(shape.id) ? was.get(shape.id)! : shape)) : canonicalNext);
         if (held) {
           lastCommitRefusalRef.current = t("status.shapeLockHeld", { name: displayShapeName(held) });
           setNotice(t("status.shapeLockHeld", { name: displayShapeName(held) }));
@@ -5988,9 +6048,12 @@ export function LayerlingEditor({
     const members = nativeDocument && levels.length > 0 && !openGroupTransitionRef.current
       ? editableIds(levels.map((level) => level.childIds), new Set(current.map((shape) => shape.id)))
       : null;
-    const review = reviewEdit(current, plan.shapes, { members, canonicalize: canonicalizeChanged, replaces: plan.replaces, keepLocks: plan.keepLocks });
-    if (review.outcome === "unchanged") return "unchanged";
+    const plates = plan.plates ? { before: workspaceSettingsRef.current, after: plan.plates.workspace, map: plan.plates.map } : undefined;
+    const review = reviewEdit(current, plan.shapes, { members, canonicalize: canonicalizeChanged, replaces: plan.replaces, keepLocks: plan.keepLocks, upgrade: plan.upgrade, plateLayout: plates });
+    // A plate operation that moves no body (add, rename, another size with nothing on the later plates) still changes the document: its plates.
+    if (review.outcome === "unchanged" && !(plates && !samePlateLayout(plateLayoutOf(plates.before), plateLayoutOf(plates.after)))) return "unchanged";
     if (review.outcome === "refused") {
+      if (review.reason === "plateLocked") return refuse(t("status.plateRemoveLocked", { plate: plateDisplayLabel(workspaceSettingsRef.current, review.plate), name: displayShapeName(review.shape) }), true);
       if (review.reason === "context") return refuse(t("status.contextProtected"), true);
       if (review.reason === "replaceLocked") return refuse(t("status.objectLocked"));
       if (review.reason === "replaceHeld") return refuse(t("status.shapeLockRefused"));
@@ -6019,11 +6082,26 @@ export function LayerlingEditor({
       }
       // The notes go with the scene: set first (the commit carries them on), and the whole transaction comes to nothing if the commit is refused.
       if (plan.notes) setNotes(plan.notes(notesRef.current));
-      const committed = commitShapes(plan.shapes as WorkplaneShape[], plan.selectedIds ?? KEEP_SELECTION, plan.message, plan.keyRunKey, plan.amendNewest === true);
-      if (!committed && plan.notes) documentStore.abort();
+      // L1-4 (P18): a plate operation's plates go with the bodies, in this transaction and this step. The step before it records the plates it had.
+      if (plan.plates) {
+        stampPlateLayout(plateLayoutOf(workspaceSettingsRef.current));
+        setWorkspaceSettings(plan.plates.workspace);
+      }
+      // A declared upgrade passed `reviewEdit` (which checked each named object); the commit's own Lock Properties check is told which, for this commit only.
+      upgradeJudgedRef.current = plan.upgrade ? new Set(plan.upgrade.ids) : null;
+      let committed: boolean;
+      try {
+        committed = commitShapes(plan.shapes as WorkplaneShape[], plan.selectedIds ?? KEEP_SELECTION, plan.message, plan.keyRunKey, plan.amendNewest === true);
+      } finally {
+        upgradeJudgedRef.current = null;
+      }
+      if (!committed && (plan.notes || plan.plates)) documentStore.abort();
+      if (committed && plan.plates && projectId && onProjectWorkspaceChange) {
+        onProjectWorkspaceChange({ projectId, workspace: plan.plates.workspace, snap: snapGridRef.current, placementElevation, placementWorkplane: placementWorkplaneRef.current, sketchPlacementWorkplane: placementWorkplaneRef.current });
+      }
       return committed ? "applied" : "refused";
     });
-  }, [commitShapes, documentStore, reviewedPlan, setNotes, notesRef]);
+  }, [commitShapes, documentStore, reviewedPlan, setNotes, notesRef, setWorkspaceSettings, stampPlateLayout, projectId, onProjectWorkspaceChange, placementElevation]);
 
   /**
    * L1-4 family 6b (P17): the FINAL WRITE of an asynchronous command (a worker, the kernel, a file, a timer), through the command boundary. MECHANICAL: the
@@ -6042,6 +6120,22 @@ export function LayerlingEditor({
       return plan && !("refused" in plan) ? { ...plan, keepLocks: true } : plan;
     })
   ), [editShapes]);
+
+  /**
+   * L1-4 (P18 decision 1): THE PLATE OPERATION. Add, rename, reorder, remove, another plate size, and the commands that add plates (to a new plate, Arrange):
+   * the workplane settings (the plates) and the bodies in ONE transaction and ONE history step, so that Undo and Redo bring back both, and a refusal changes
+   * nothing at all. Judged like every edit (history view, Lock Properties, removal) and, for Lock Object, under the plan's NARROW plate-layout declaration
+   * (`plateLayoutJudged`): a locked body may move only with its own plate, and a plate that holds a locked object is not removed.
+   */
+  const editPlates = useCallback((label: string, compose: (current: readonly WorkplaneShape[], workspace: WorkplaneWorkspaceSettings, selected: readonly string[]) => PlatePlan): EditOutcome => (
+    // The ONE command boundary: the plan declares its plates; `reviewedPlan` judges it under the plate-layout declaration, `editShapes` writes both.
+    editShapes(`plates: ${label}`, (current, selected) => {
+      const plan = compose(current, workspaceSettingsRef.current, selected);
+      if (!plan || "refused" in plan) return plan;
+      return { shapes: plan.shapes, selectedIds: plan.selectedIds, message: plan.message, plates: { workspace: normalizeWorkspaceSettings(plan.workspace), map: plan.map } };
+    })
+  ), [editShapes]);
+  editPlatesRef.current = editPlates;
 
   /**
    * The same boundary for a change that a HELD key makes: judged exactly as `editShapes` judges it, but written into the key run's session (not committed;
@@ -6079,14 +6173,11 @@ export function LayerlingEditor({
     selectedCount: selectedIds.length,
     overhangs,
     roundPlate: bedPrinter?.round === true,
-    commitShapes,
-    editShapes,
-    updateWorkspace: updateProjectWorkspaceSettings,
+    editPlates,
     setNotice,
     refuseWholeDesign,
   });
   const { ontoActivePlate } = buildPlates;
-  plateResizeRef.current = (before, after) => commitShapes(shapesAfterPlateResize(before, after, shapesRef.current), selectedIdsRef.current);
 
   /**
    * Notizen aendern sich wie Koerper: ueber den Verlauf. Deshalb liegt hier
@@ -8188,6 +8279,7 @@ export function LayerlingEditor({
     const nextIndex = currentIndex - 1;
     const entry = currentHistory[nextIndex];
     restoreMembership(currentHistory[currentIndex], "undo");
+    restorePlateLayout(entry?.plateLayout);
     const undoneStep = modifierCancelled ? null : describeHistoryStep(entry, currentHistory[currentIndex], openGroupCount);
     const nextShapes = (entry?.shapes ?? []).map(canonicalizeShape);
     const nextSelection = (entry?.selectedIds ?? []).filter((id) => nextShapes.some((shape) => shape.id === id));
@@ -8213,7 +8305,7 @@ export function LayerlingEditor({
       : workplaneChanged ? t(placementWorkplaneIsBase(nextWorkplane) ? "status.undoWorkplaneBase" : "status.undoWorkplaneFace")
         : undoneStep ? t("status.undoneStep", { step: historyStepText(undoneStep, workspaceSettingsRef.current.accuracy) }) : t("status.undo"));
     }); // end of the "undo" transaction
-  }, [invalidateCadModifierSession, openGroupCount, restoreMembership, setOpenGroupLevels, syncProjectShapes]);
+  }, [invalidateCadModifierSession, openGroupCount, restoreMembership, restorePlateLayout, setOpenGroupLevels, syncProjectShapes]);
 
   const redo = useCallback(() => {
     return documentStore.transact("redo", () => {
@@ -8232,6 +8324,7 @@ export function LayerlingEditor({
     const nextIndex = currentIndex + 1;
     const entry = currentHistory[nextIndex];
     restoreMembership(entry, "redo");
+    restorePlateLayout(entry?.plateLayout);
     const redoneStep = modifierCancelled ? null : describeHistoryStep(currentHistory[currentIndex], entry, openGroupCount);
     const nextShapes = (entry?.shapes ?? []).map(canonicalizeShape);
     const nextSelection = (entry?.selectedIds ?? []).filter((id) => nextShapes.some((shape) => shape.id === id));
@@ -8257,7 +8350,7 @@ export function LayerlingEditor({
       : workplaneChanged ? t(placementWorkplaneIsBase(nextWorkplane) ? "status.redoWorkplaneBase" : "status.redoWorkplaneFace")
         : redoneStep ? t("status.redoneStep", { step: historyStepText(redoneStep, workspaceSettingsRef.current.accuracy) }) : t("status.redo"));
     }); // end of the "redo" transaction
-  }, [invalidateCadModifierSession, openGroupCount, restoreMembership, setOpenGroupLevels, syncProjectShapes]);
+  }, [invalidateCadModifierSession, openGroupCount, restoreMembership, restorePlateLayout, setOpenGroupLevels, syncProjectShapes]);
 
   /**
    * Der Verlaufsblick oeffnet beim aktuellen Stand; von dort fuehrt der Schieber
@@ -12486,7 +12579,13 @@ export function LayerlingEditor({
 
   // The Honeycomb is gone as a shape (#223): one in an older design becomes a box with hexagonal holes, grouped, as the
   // hole pattern makes it. Each is converted once - Undo may bring the old one back, and it then stays as it was.
+  // P18 decision 2: a REPRESENTATION UPGRADE, named and validated (lib/honeycombUpgrade.ts): the holes stand exactly on the legacy cells, the result is
+  // checked against the legacy honeycomb before it is written, and the final write declares the upgrade, so it may reach a LOCKED honeycomb (the rules check
+  // it again: same id, identity, appearance, locks, visibility, place and size). A honeycomb the hole-pattern form cannot reproduce exactly is KEPT as it is,
+  // and the editor says so (fidelity outranks conversion). The asynchronous guard is unchanged (whole-project fingerprint, class C; L1-5).
   const honeycombConvertedRef = useRef(new Set<string>());
+  /** The legacy honeycombs kept as they are this session, and why (for the report and the tests). */
+  const honeycombKeptRef = useRef(new Map<string, HoneycombKeptReason>());
   useEffect(() => {
     if (historyViewState) return;
     const pending = shapes.filter((shape) => shape.kind === "honeycomb" && !shape.hole && !honeycombConvertedRef.current.has(shape.id));
@@ -12496,23 +12595,39 @@ export function LayerlingEditor({
     const startedContext = contextActivation();
     const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
     void (async () => {
-      const replacements = new Map<string, WorkplaneShape>();
+      const replacements = new Map<string, { from: WorkplaneShape; to: WorkplaneShape }>();
+      const kept = new Map<string, HoneycombKeptReason>();
       for (const shape of pending) {
-        const parts = honeycombReplacementParts(shape);
-        if (!parts) continue;
+        const parts = faithfulHoneycombParts(shape);
+        if ("kept" in parts) {
+          kept.set(shape.id, parts.kept);
+          continue;
+        }
         const result = await buildGroupedShapeOffThread([parts.body, ...parts.holes], workspaceSettingsRef.current.booleanTriangleLimit, geometryAbortRef.current?.signal);
-        if (!result.group) continue;
-        replacements.set(shape.id, canonicalizeShape({ ...result.group, id: shape.id, name: shape.name, color: shape.color, locked: shape.locked, groupOperation: "group" }));
+        const upgraded = result.group ? canonicalizeShape(upgradedHoneycomb(shape, result.group)) : null;
+        if (!upgraded || !honeycombUpgradeHolds(shape, upgraded)) {
+          kept.set(shape.id, "unverified");
+          continue;
+        }
+        replacements.set(shape.id, { from: shape, to: upgraded });
+      }
+      if (kept.size > 0) {
+        honeycombKeptRef.current = new Map([...honeycombKeptRef.current, ...kept]);
+        setNotice(t("status.honeycombKept", { count: kept.size }), true);
       }
       if (replacements.size === 0) return;
       if (projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext)) return;
-      commitShapes(
-        shapesRef.current.map((shape) => (shape.kind === "honeycomb" ? replacements.get(shape.id) ?? shape : shape)),
-        selectedIdsRef.current,
-        t("status.honeycombConverted", { count: replacements.size }),
-      );
+      editAfterWait("C", "honeycomb upgrade", (current) => ({
+        // Only the honeycomb exactly as it was checked is replaced (the guard above has already refused a changed design).
+        shapes: current.map((shape) => {
+          const entry = replacements.get(shape.id);
+          return entry && (shape === entry.from || workplaneShapesEqual(shape, entry.from)) ? entry.to : shape;
+        }),
+        message: t("status.honeycombConverted", { count: replacements.size }),
+        upgrade: { kind: "honeycomb", ids: [...replacements.keys()] },
+      }));
     })();
-  }, [commitShapes, historyViewState, shapes]);
+  }, [contextActivation, contextChanged, editAfterWait, historyViewState, setNotice, shapes]);
 
   // A resized group with a thread in it is cut again from its parts (Discussion #1066), so a tapped hole stays round and
   // keeps its size instead of being stretched with the body. It finishes the step that resized it: one Undo takes both
@@ -20901,6 +21016,7 @@ export function LayerlingEditor({
       portScrews: choosePortPresetWithScrewHoles, vaseAccessories: layOutVaseAccessories, scalePercent: scaleSelectionByPercent, moveInList: moveShapeInList,
       addShape, plateMove: buildPlates.move, plateRemove: buildPlates.remove, toPlate: buildPlates.moveSelectionToPlate,
       // L1-4 (P18): the rest of the plates bar (Add, Rename) and the workplane settings (another plate size), for the plate transactions.
+      honeycombKept: () => Object.fromEntries(honeycombKeptRef.current),
       plateAdd: buildPlates.add, plateRename: buildPlates.rename, workspaceSettings: (patch: Partial<WorkplaneWorkspaceSettings>) => updateProjectWorkspaceSettings({ workspace: { ...workspaceSettingsRef.current, ...patch }, snap: snapGridRef.current }),
       // Family 6b: the reference-image panel's controls, the calibration's picked points, the Array panel's open and Apply, and Insert Design's batch (the host's `designInsert.v1`).
       referenceImage: referenceImageControls, calibrationPoint: addImageCalibrationPoint, arrayOpen: toggleArrayTool, arrayApply: applyArrayTool, insertDesigns: insertDesignFiles,

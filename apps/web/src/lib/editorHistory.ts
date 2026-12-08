@@ -31,9 +31,46 @@ export type EditorHistoryEntry = {
    * Verlaufsblick zeigt dann nur die Nummer des Standes.
    */
   at?: number;
+  /**
+   * The plate layout this state was made with (L1-4, P18): the plates' names and their size. A plate operation (add, rename, reorder, remove, another
+   * size, a command that adds plates) is ONE step with its bodies, so Undo and Redo bring back the plates with them. Held for the session only: a saved
+   * file does not carry it (the package writes its history field by field, `lylProject.ts`), so a state read from a file has none, and restoring such a
+   * state leaves the plates as they are (as before P18). Not part of the fingerprint, which a saved file is checked against.
+   */
+  plateLayout?: PlateLayout;
   fingerprint: string;
   estimatedBytes: number;
 };
+
+/** The plates' names (`""` for an unnamed one, one entry per plate) and the plates' width (which decides where each plate lies), as a history state recorded them. */
+export type PlateLayout = { readonly plates: readonly string[]; readonly width: number };
+
+function plateLayoutsEqual(a: PlateLayout | undefined, b: PlateLayout | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.width === b.width && a.plates.length === b.plates.length && a.plates.every((name, index) => name === b.plates[index]);
+}
+
+/**
+ * Whether two states have the same plate layout, as far as a step is concerned: the same plates (names, order); with more than one plate also the same
+ * width, which then decides where each plate lies. With one plate its size is a setting like any other (it moves nothing) and makes no step. A state
+ * without a layout (read from a file) is not told apart.
+ */
+export function samePlateLayout(a: PlateLayout | undefined, b: PlateLayout | undefined): boolean {
+  if (!a || !b || a === b) return true;
+  if (a.plates.length !== b.plates.length || a.plates.some((name, index) => name !== b.plates[index])) return false;
+  return a.plates.length <= 1 || a.width === b.width;
+}
+
+/** `entry` with the plate layout `layout`, the same entry when it already has exactly that one. The result is canonical as `entry` was. */
+export function withPlateLayout(entry: EditorHistoryEntry, layout: PlateLayout | undefined): EditorHistoryEntry {
+  if (plateLayoutsEqual(entry.plateLayout, layout)) return entry;
+  const { plateLayout: _previous, ...rest } = entry;
+  const next: EditorHistoryEntry = layout ? { ...rest, plateLayout: layout } : rest;
+  const built = builtEntries.get(entry);
+  if (built) builtEntries.set(next, { ...built, plateLayout: next.plateLayout });
+  return next;
+}
 
 export type EditorHistoryState = {
   entries: EditorHistoryEntry[];
@@ -321,6 +358,7 @@ const builtEntries = new WeakMap<object, {
   notes: WorkplaneNote[] | undefined;
   placementWorkplane: PlacementWorkplane | undefined;
   at: number | undefined;
+  plateLayout?: PlateLayout | undefined;
 }>();
 
 export function editorHistoryEntry(
@@ -484,7 +522,7 @@ export function appendEditorHistorySnapshot(
 ) {
   const index = Math.min(Math.max(0, requestedIndex), Math.max(0, entries.length - 1));
   const current = entries[index];
-  if (current?.fingerprint === entry.fingerprint) {
+  if (current?.fingerprint === entry.fingerprint && samePlateLayout(current.plateLayout, entry.plateLayout)) {
     const selectionChanged = current.selectedIds.join("\0") !== entry.selectedIds.join("\0");
     return {
       entries: selectionChanged ? entries.map((candidate, candidateIndex) => candidateIndex === index ? { ...candidate, selectedIds: entry.selectedIds } : candidate) : entries,
@@ -498,7 +536,7 @@ export function appendEditorHistorySnapshot(
   const stamped: EditorHistoryEntry = typeof entry.at === "number" && Number.isFinite(entry.at) ? entry : { ...entry, at: now };
   if (replaceCurrent && index > 0 && index === entries.length - 1) {
     const before = entries[index - 1];
-    const nextEntries = before.fingerprint === entry.fingerprint
+    const nextEntries = before.fingerprint === entry.fingerprint && samePlateLayout(before.plateLayout, entry.plateLayout)
       ? entries.slice(0, index)
       : [...entries.slice(0, index), stamped];
     return { entries: nextEntries, index: nextEntries.length - 1, changed: true };
@@ -521,6 +559,7 @@ const hydratedEntryCache = new WeakMap<object, {
   notes: unknown;
   placementWorkplane: unknown;
   at: unknown;
+  plateLayout: unknown;
   /** Only matters for an entry without a workplane of its own, which takes the current one. */
   inheritedWorkplane: string | null;
   result: EditorHistoryEntry;
@@ -553,6 +592,7 @@ export function hydrateEditorHistoryState(
         && built.notes === entry.notes
         && built.placementWorkplane === entry.placementWorkplane
         && built.at === entry.at
+        && built.plateLayout === entry.plateLayout
         && (entry.placementWorkplane !== undefined || currentWorkplane === undefined || placementWorkplaneIsBase(currentWorkplane))
       ) {
         return entry;
@@ -566,17 +606,18 @@ export function hydrateEditorHistoryState(
         && cached.notes === entry.notes
         && cached.placementWorkplane === entry.placementWorkplane
         && cached.at === entry.at
+        && cached.plateLayout === entry.plateLayout
         && cached.inheritedWorkplane === inherited
       ) {
         return cached.result;
       }
-      const result = editorHistoryEntry(
+      const result = withPlateLayout(editorHistoryEntry(
         Array.isArray(entry?.shapes) ? entry.shapes : [],
         Array.isArray(entry?.selectedIds) ? entry.selectedIds.filter((id): id is string => typeof id === "string") : [],
         normalizeNotes(entry?.notes),
         entry?.placementWorkplane ?? currentWorkplane,
         typeof entry?.at === "number" && Number.isFinite(entry.at) ? entry.at : undefined,
-      );
+      ), entry?.plateLayout);
       if (cacheable) {
         hydratedEntryCache.set(entry, {
           shapes: entry.shapes,
@@ -584,6 +625,7 @@ export function hydrateEditorHistoryState(
           notes: entry.notes,
           placementWorkplane: entry.placementWorkplane,
           at: entry.at,
+          plateLayout: entry.plateLayout,
           inheritedWorkplane: inherited,
           result,
         });

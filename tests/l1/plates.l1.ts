@@ -64,14 +64,17 @@ describe("plates today (investigation, P17 decision 1)", () => {
     expect({ plates: after.plates.length, x: after.x }).toEqual({ plates: 1, x: { A: 0, B: 10 } });
   });
 
-  it("a LOCKED body on a removed plate is moved with it today (the named transitional exception)", async () => {
+  // CHANGED BY DECISION (P18, Bill 2026-12-07): until 0161 a locked body on a removed plate was moved with it (measured here, the named transitional
+  // exception). P18 decided that removing a plate that holds a locked object refuses the whole operation; `platesTx.l1.ts` (L1-V78) is the full case.
+  it("a LOCKED body on a removed plate: the removal is refused and the body stays (P18; before P18 it was moved)", async () => {
     await opened([box("A", { x: 0 }), box("B", { x: 10 })]);
     await twoPlates();
     app.setLocked("B", true);
     await app.settle(400);
+    const before = await look();
     h().plateRemove(1);
     await app.settle(600);
-    expect(await look()).toMatchObject({ plates: [""], x: { A: 0, B: 10 }, locked: ["B"] });
+    expect(await look()).toEqual(before);
   });
 
   it("moving plate 2 before plate 1 moves the bodies of both plates, a locked one included (absolute X changes)", async () => {

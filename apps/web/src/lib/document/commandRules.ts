@@ -6,10 +6,12 @@
  * Plain TypeScript. These are the rules the editor already has, gathered where every converted command passes; none of
  * them is wider than before.
  */
+import { plateCenterX, plateCount, plateOfShape, shapeMovedAlongX } from "@/lib/buildPlates";
 import { prepareContextCommit } from "@/lib/editingContext";
+import { honeycombUpgradeHolds } from "@/lib/honeycombUpgrade";
 import { groupHeld, holdsShapeLock, patchFitsShapeLock, shapeLockBroken } from "@/lib/shapeLock";
 import { workplaneShapesEqual } from "@/lib/workplaneShapes";
-import type { WorkplaneShape } from "@/types/layerling";
+import type { WorkplaneShape, WorkplaneWorkspaceSettings } from "@/types/layerling";
 
 /** What an object with Lock Object still takes: the locks themselves, its visibility and its name (and the display fields below). */
 export const OBJECT_LOCK_KEYS: ReadonlySet<string> = new Set(["locked", "shapeLocked", "hidden", "name"]);
@@ -146,6 +148,70 @@ export function locksTakenOff(before: readonly WorkplaneShape[], after: readonly
   return null;
 }
 
+/**
+ * THE PLATE-LAYOUT DECLARATION (L1-4, P18 decision 1). A plate operation says how the plates change: the layout before and after, and where each plate of the
+ * layout before goes (`map[old] = new index`, or null for a plate that is removed). It is NOT a way round the locks:
+ *  - a locked object may change only by exactly its own plate's move along X (from the old plate's middle to the new one's): then it rode with its plate, as
+ *    Bill decided for reordering and for another plate size; ANY other change of it is judged by Lock Object as usual (and refused);
+ *  - a plate that is removed may not hold a locked object, at the top or inside a group: the whole operation is refused;
+ *  - everything else is judged as every edit is (Lock Properties, removal, the editing context).
+ * It is narrow on purpose: one plate operation, one validated translation per plate. It is not a general frame translation (P18: User-Defined Document Origin
+ * stays a separate, future design).
+ */
+type PlateLayoutWorkspace = Pick<WorkplaneWorkspaceSettings, "width" | "depth"> & { plates?: readonly string[] };
+export type PlateLayoutDeclaration = { before: PlateLayoutWorkspace; after: PlateLayoutWorkspace; map: readonly (number | null)[] };
+
+/** Whether this object, or a part inside it, has Lock Object. */
+export function lockedAnywhere(shape: WorkplaneShape): boolean {
+  return Boolean(shape.locked) || (shape.groupedShapes ?? []).some(lockedAnywhere);
+}
+
+/**
+ * Judges `next` against `current` under a plate-layout declaration. Refused: a removed plate holds a locked object (the first one found is named). Otherwise
+ * the scene the lock rules see: each locked object that changed ONLY by its plate's move is shown to them as it was (it rode with its plate).
+ */
+export function plateLayoutJudged(
+  current: readonly WorkplaneShape[],
+  next: readonly WorkplaneShape[],
+  declared: PlateLayoutDeclaration,
+): { refused: WorkplaneShape; plate: number } | { judged: WorkplaneShape[] } {
+  const count = plateCount(declared.before);
+  const target = (shape: WorkplaneShape) => {
+    const from = plateOfShape(declared.before, shape);
+    return { from, to: from < count && from < declared.map.length ? declared.map[from] : from };
+  };
+  for (const shape of current) {
+    const { from, to } = target(shape);
+    if (to === null && lockedAnywhere(shape)) return { refused: shape, plate: from };
+  }
+  const was = new Map(current.map((shape) => [shape.id, shape]));
+  const judged = next.map((shape) => {
+    const old = was.get(shape.id);
+    if (!old || old === shape || !old.locked) return shape;
+    const { from, to } = target(old);
+    if (to === null) return shape;
+    const rode = shapeMovedAlongX(old, plateCenterX(declared.after, to) - plateCenterX(declared.before, from));
+    return rode === shape || workplaneShapesEqual(rode, shape) ? old : shape;
+  });
+  return { judged };
+}
+
+/**
+ * A DECLARED REPRESENTATION UPGRADE (P18 decision 2). Not a modeling edit and not a loading exemption: one named kind ("honeycomb"), each object named, and
+ * each judged HERE (`honeycombUpgradeHolds`: same id, identity, appearance, locks and visibility, a group in the same place and size). An object that passes
+ * is shown to the lock rules as it was (the upgrade may reach a locked one); one that does not is judged as any other change (and a locked one is refused).
+ */
+export type RepresentationUpgrade = { kind: "honeycomb"; ids: readonly string[] };
+
+function upgradeJudged(current: readonly WorkplaneShape[], next: readonly WorkplaneShape[], upgrade: RepresentationUpgrade): WorkplaneShape[] {
+  const named = new Set(upgrade.ids);
+  const was = new Map(current.map((shape) => [shape.id, shape]));
+  return next.map((shape) => {
+    const old = was.get(shape.id);
+    return old && named.has(shape.id) && honeycombUpgradeHolds(old, shape) ? old : shape;
+  });
+}
+
 /** Whether two scenes differ: another number or order of objects, or an object that is not equal. */
 export function sceneDiffers(before: readonly WorkplaneShape[], after: readonly WorkplaneShape[]): boolean {
   return before.length !== after.length || after.some((shape, index) => shape !== before[index] && !workplaneShapesEqual(before[index], shape));
@@ -156,7 +222,8 @@ export type EditReview =
   | { outcome: "apply" }
   | { outcome: "refused"; reason: "context" }
   | { outcome: "refused"; reason: "replaceLocked" | "replaceHeld" | "replaceInvalid"; shape?: WorkplaneShape }
-  | { outcome: "refused"; reason: "shapeLock" | "objectLock" | "removeLocked" | "removeHeld"; shape: WorkplaneShape };
+  | { outcome: "refused"; reason: "shapeLock" | "objectLock" | "removeLocked" | "removeHeld"; shape: WorkplaneShape }
+  | { outcome: "refused"; reason: "plateLocked"; shape: WorkplaneShape; plate: number };
 
 /**
  * May `next` replace `current`? `members` is the editing context's membership (null: no context). A change that changes
@@ -165,21 +232,30 @@ export type EditReview =
 export function reviewEdit(
   current: readonly WorkplaneShape[],
   next: readonly WorkplaneShape[],
-  options: { members: ReadonlySet<string> | null; canonicalize: (shape: WorkplaneShape) => WorkplaneShape; replaces?: readonly Replacement[]; keepLocks?: boolean },
+  options: { members: ReadonlySet<string> | null; canonicalize: (shape: WorkplaneShape) => WorkplaneShape; replaces?: readonly Replacement[]; keepLocks?: boolean; plateLayout?: PlateLayoutDeclaration; upgrade?: RepresentationUpgrade },
 ): EditReview {
+  // A plate operation is judged even when no body moves (a removed plate that holds a locked body is refused whatever the bodies' change looks like).
+  if (options.plateLayout) {
+    const plates = plateLayoutJudged(current, next, options.plateLayout);
+    if ("refused" in plates) return { outcome: "refused", reason: "plateLocked", shape: plates.refused, plate: plates.plate };
+  }
   if (next === current) return { outcome: "unchanged" };
   const prepared = prepareContextCommit(options.members, current as WorkplaneShape[], next, options.canonicalize);
   if (!prepared.ok) return { outcome: "refused", reason: "context" };
   if (!sceneDiffers(current, prepared.shapes)) return { outcome: "unchanged" };
+  // What the lock rules see: under a plate-layout declaration a locked body that only rode with its plate counts as unchanged (and nothing else does).
+  const plated = options.plateLayout ? (plateLayoutJudged(current, prepared.shapes, options.plateLayout) as { judged: WorkplaneShape[] }).judged : prepared.shapes;
+  // A declared upgrade: an object that passes its check counts as unchanged for the lock rules (Lock Object and Lock Properties); nothing else does.
+  const judged = options.upgrade ? upgradeJudged(current, plated, options.upgrade) : plated;
   // `keepLocks` (L1-4 family 6b): a write that is not an unlock (an asynchronous command's final write) may not take a lock off. Without it, a result built
   // from a copy taken BEFORE a lock would pass as "unlocked in the same change" and silently drop the lock (L1-V76).
   if (options.keepLocks) {
-    const unlocked = locksTakenOff(current, prepared.shapes);
+    const unlocked = locksTakenOff(current, judged);
     if (unlocked) return { outcome: "refused", reason: unlocked.shapeLocked && !unlocked.locked ? "shapeLock" : "objectLock", shape: unlocked };
   }
-  const held = shapeLockBroken(current as WorkplaneShape[], prepared.shapes);
+  const held = shapeLockBroken(current as WorkplaneShape[], options.upgrade ? judged : prepared.shapes);
   if (held) return { outcome: "refused", reason: "shapeLock", shape: held };
-  const locked = objectLockBroken(current, prepared.shapes);
+  const locked = objectLockBroken(current, judged);
   if (locked) return { outcome: "refused", reason: "objectLock", shape: locked };
   // A declared replacement is judged as a whole (it names what leaves and what arrives); what it does not name is judged as before.
   const replaces = options.replaces ?? [];
