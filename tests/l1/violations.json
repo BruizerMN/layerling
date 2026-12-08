@@ -7,6 +7,48 @@
       "invariant": "I7",
       "mechanism": "M3",
       "stage": "L1-5"
+    },
+    {
+      "id": "L1-V78",
+      "title": "Removing a plate that holds a locked body moves the locked body (P18: refuse the whole removal)",
+      "invariant": "P18",
+      "mechanism": "plates: document setting outside the history step",
+      "stage": "L1-4"
+    },
+    {
+      "id": "L1-V79",
+      "title": "Undo of a plate removal restores the bodies but not the plate",
+      "invariant": "P18",
+      "mechanism": "plates: document setting outside the history step",
+      "stage": "L1-4"
+    },
+    {
+      "id": "L1-V80",
+      "title": "Undo of a plate reorder restores the bodies but not the order of the plates",
+      "invariant": "P18",
+      "mechanism": "plates: document setting outside the history step",
+      "stage": "L1-4"
+    },
+    {
+      "id": "L1-V81",
+      "title": "Undo of another plate size restores the bodies but not the size",
+      "invariant": "P18",
+      "mechanism": "plates: document setting outside the history step",
+      "stage": "L1-4"
+    },
+    {
+      "id": "L1-V82",
+      "title": "Add Plate and Rename Plate are not history steps (Undo does not take them back)",
+      "invariant": "P18",
+      "mechanism": "plates: document setting outside the history step",
+      "stage": "L1-4"
+    },
+    {
+      "id": "L1-V83",
+      "title": "A plate a command adds (to a new plate, Arrange) stays after Undo of that command",
+      "invariant": "P18",
+      "mechanism": "plates: document setting outside the history step",
+      "stage": "L1-4"
     }
   ],
   "randomInterleaved": {},
@@ -62,7 +104,7 @@
     ],
     "handedInSceneReasons": {
       "LayerlingEditor.tsx: commitGroupPartsStep -> editShapes (scene handed in, adapter)": "family 5's group-parts step (Add to group, Take out, Done): its callers rebuild the group after a worker under the whole-project fingerprint and hand the rebuilt scene in with a DECLARED regroup; every caller is checked by staleHandOffs (none composes before an await).",
-      "LayerlingEditor.tsx: mcpCommit -> editShapes (scene handed in, adapter)": "the MCP adapter (development server only, L1-4-FAMILY6-CENSUS §1): MCP's 58 writes keep their own composition; every call is checked by staleHandOffs (no scene composed before an await). Its retirement from the product is decision 4 (L1-6)."
+      "LayerlingEditor.tsx: mcpCommit -> editShapes (scene handed in, adapter)": "the MCP adapter (development server only, L1-4-FAMILY6-CENSUS \u00a71): MCP's 58 writes keep their own composition; every call is checked by staleHandOffs (no scene composed before an await). Its retirement from the product is decision 4 (L1-6)."
     },
     "asyncFinalCommits": [
       "LayerlingEditor.tsx: LayerlingEditor -> editAfterWait [C]",

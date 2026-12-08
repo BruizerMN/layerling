@@ -20900,6 +20900,8 @@ export function LayerlingEditor({
       wrap: wrapSelectionAroundCylinder, textBlock: makeTextBlock, iconTags: makeIconTags, removeTexture: removeSelectedSurfaceTexture,
       portScrews: choosePortPresetWithScrewHoles, vaseAccessories: layOutVaseAccessories, scalePercent: scaleSelectionByPercent, moveInList: moveShapeInList,
       addShape, plateMove: buildPlates.move, plateRemove: buildPlates.remove, toPlate: buildPlates.moveSelectionToPlate,
+      // L1-4 (P18): the rest of the plates bar (Add, Rename) and the workplane settings (another plate size), for the plate transactions.
+      plateAdd: buildPlates.add, plateRename: buildPlates.rename, workspaceSettings: (patch: Partial<WorkplaneWorkspaceSettings>) => updateProjectWorkspaceSettings({ workspace: { ...workspaceSettingsRef.current, ...patch }, snap: snapGridRef.current }),
       // Family 6b: the reference-image panel's controls, the calibration's picked points, the Array panel's open and Apply, and Insert Design's batch (the host's `designInsert.v1`).
       referenceImage: referenceImageControls, calibrationPoint: addImageCalibrationPoint, arrayOpen: toggleArrayTool, arrayApply: applyArrayTool, insertDesigns: insertDesignFiles,
     };
