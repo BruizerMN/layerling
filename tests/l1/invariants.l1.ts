@@ -101,7 +101,7 @@ describe("I5: Save, recovery and export see one coherent revision", () => {
 });
 
 describe("I7: an asynchronous operation does not overwrite an edit made while it ran", () => {
-  async function run(editWhilePending: boolean) {
+  async function run(editWhilePending: boolean | ((app: App) => void)) {
     gate.wait = new Promise<void>((resolve) => { gate.open = resolve; });
     app = await App.open([box("Q", { qrCode: { text: "one", errorCorrection: "M", style: "code", codeHeight: 2 } } as never), box("B", { x: 90 })]);
     app.select("Q");
@@ -113,7 +113,7 @@ describe("I7: an asynchronous operation does not overwrite an edit made while it
     [...card.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Make again")!.click();
     await app.settle();
     if (editWhilePending) {
-      app.rename("Q", "Renamed");
+      if (typeof editWhilePending === "function") editWhilePending(app); else app.rename("Q", "Renamed");
       await app.settle(300);
     }
     gate.open!();
@@ -121,15 +121,21 @@ describe("I7: an asynchronous operation does not overwrite an edit made while it
     const saved = await app.save();
     const state = saved.document.states.find((entry: any) => entry.id === saved.document.sceneStateId) ?? saved.document.states.at(-1);
     const q = state.nodes.map((node: any) => node.definition).find((definition: any) => definition.id === "Q");
-    return { name: q.name, text: q.qrCode.text, revision: saved.revision };
+    return { name: q.name, text: q.qrCode.text, width: q.width, revision: saved.revision };
   }
-  it("Make again keeps a rename made while the code was being built (L1-V12)", async () => {
-    // The approved policy (P9): refuse, with an explanation. The rename stays, the code is not rebuilt, and the refused
-    // operation adds no step. Silently dropping the rename is the fault (L1-5).
-    expectViolation("L1-V12", await run(true), { name: "Renamed", text: "one", revision: 1 }, { name: "Q", text: "two", revision: 2 });
+  it("Make again keeps a rename made while the code was being built (L1-V12, resolved in L1-5)", async () => {
+    // RESOLVED (L1-5, P18). Until L1-5 the rebuilt code, built from the code as it was BEFORE the wait, replaced it and silently dropped the rename. The
+    // policy (P9: an asynchronous CONFLICT refuses, with PRECISE dependencies, unrelated edits do not block; P18: compatible intervening edits are kept and the
+    // command applies where its intent is still valid): the rebuild does not depend on the code's name, so a rename is not a conflict. Both are kept: the
+    // rename AND the rebuilt code. (This test's "correct" outcome was a refusal while no precise dependencies existed; P18 decided the compatible case.)
+    // The faulty outcome recorded until L1-5 was { name: "Q", text: "two", revision: 2 }.
+    expect(await run(true)).toEqual({ name: "Renamed", text: "two", width: 20, revision: 2 });
+  });
+  it("Make again REFUSES when the code itself was changed in what the rebuild depends on (its size) while it was being built: the edit stays, no step (P9, P18)", async () => {
+    expect(await run((a) => { a.inspectorShown(); a.inspector("Q", "width", "setValue", { text: "30" }); })).toMatchObject({ name: "Q", text: "one", width: 30 });
   });
   it("control: with nothing edited meanwhile", async () => {
-    expect(await run(false)).toEqual({ name: "Q", text: "two", revision: 1 });
+    expect(await run(false)).toEqual({ name: "Q", text: "two", width: 20, revision: 1 });
   });
 });
 

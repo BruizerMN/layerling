@@ -88,6 +88,8 @@ export class DocumentStore {
   private frames: Array<{ history: EditorHistoryEntry[]; historyIndex: number }> = [];
   private draftFrames: DocumentStore["frames"] | null = null;
   private currentRevision = 0;
+  /** How many times the whole document was replaced (open, revert, recovery, history restore, load): what an asynchronous command's ticket holds (L1-5). */
+  private replacementCount = 0;
   private readonly listeners = new Set<(commit: Commit) => void>();
   private readonly frozen = new WeakSet<object>();
 
@@ -103,6 +105,10 @@ export class DocumentStore {
 
   /** The last committed state: one object per revision of anything, safe to hand to a renderer. */
   getSnapshot = (): Readonly<DocumentState> => this.committed;
+
+  get replacements(): number {
+    return this.replacementCount;
+  }
 
   get revision(): number {
     return this.currentRevision;
@@ -244,6 +250,7 @@ export class DocumentStore {
     if (this.options.freeze) for (const value of Object.values(this.committed)) this.freeze(value);
     this.frames = [];
     this.currentRevision += 1;
+    this.replacementCount += 1;
     this.publish({ label: `replace: ${reason}`, changed, revisionChanged: true, replaced: reason });
   }
 

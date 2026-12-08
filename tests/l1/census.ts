@@ -260,7 +260,7 @@ export function wholeSceneWriters(root = path.join(ROOT, "apps/web/src")): strin
  *                       docs/L1-5-ASYNC-INVENTORY.md). The boundary judges that write; the RESULT was computed before the wait, so these are the remaining
  *                       asynchronous correctness limitations, by name. The list matches the source exactly (a site that changes class is a change).
  */
-const BOUNDARY = new Set(["editShapes", "editHeld", "editAfterWait"]);
+const BOUNDARY = new Set(["editShapes", "editHeld", "editAfterWait", "editWithTicket"]);
 
 export interface HandOffs { handedInScenes: string[]; staleHandOffs: string[]; asyncFinalCommits: string[] }
 
@@ -360,6 +360,8 @@ export function handOffs(files: readonly string[] = CENSUS_FILES, rootDir = ROOT
           const kind = node.arguments[0] && ts.isStringLiteral(node.arguments[0]) ? node.arguments[0].text : "?";
           asyncCommits.push(`${short}: ${owner(node)} -> editAfterWait [${kind}]`);
         }
+        // L1-5: a final write judged by a dependency ticket (lib/document/asyncTicket.ts)
+        if (callee === "editWithTicket") asyncCommits.push(`${short}: ${owner(node)} -> editWithTicket [T]`);
         if (!compose) {
           // a compose handed on by name (a wrapper's own parameter, such as `propertyEdit`'s): its callers are read where it is defined
           if (!(node.arguments.some((argument) => ts.isIdentifier(argument) && enclosing(node)?.parameters.some((p) => ts.isIdentifier(p.name) && p.name.text === argument.text)))) handed.push(`${short}: ${owner(node)} -> ${callee} (compose not inline)`);
