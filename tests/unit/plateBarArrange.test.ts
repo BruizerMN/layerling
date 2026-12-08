@@ -45,16 +45,14 @@ function mount(shapes: WorkplaneShape[], selected: string[] = []) {
       selectedCount: selected.length,
       overhangs: [],
       roundPlate: false,
-      commitShapes: (next, _selection, message) => commits.push({ shapes: next, message }),
-      // The editor's command boundary, reduced to what this test needs: the plan composed from the current scene and selection is the commit.
-      editShapes: (_label, compose) => {
-        const plan = compose(shapesRef.current, selectedIdsRef.current);
+      // The editor's plate operation (L1-4, P18: plates and bodies in one step), reduced to what this test needs: the plan composed from the current scene,
+      // plates and selection is the commit. (Before P18 the hook took `commitShapes`, `editShapes` and `updateWorkspace`; the expectations are unchanged.)
+      editPlates: (_label, compose) => {
+        const plan = compose(shapesRef.current, workspaceRef.current, selectedIdsRef.current);
         if (!plan || "refused" in plan) return "unchanged";
-        plan.effects?.();
         commits.push({ shapes: [...plan.shapes], message: plan.message });
         return "applied";
       },
-      updateWorkspace: () => {},
       setNotice: () => {},
     });
     return createElement(PlateBar, {

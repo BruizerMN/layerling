@@ -189,7 +189,10 @@ describe("S: the editor's wiring (source census; native-only; one refusal mechan
     }
     const plates = read("apps/web/src/components/workplane/useBuildPlates.ts");
     for (const fn of ["const add = useCallback", "const rename = useCallback", "const move = useCallback", "const remove = useCallback", "const arrange = useCallback"]) expect(plates.slice(plates.indexOf(fn), plates.indexOf(fn) + 260), fn).toContain("refuseWholeDesign?.()");
-    expect(slice("const updateProjectWorkspaceSettings = useCallback(", "const workspaceBefore")).toContain("platePitch(workspaceSettingsRef.current) !== platePitch(nextWorkspace) && refuseWholeDesign()");
+    // L1-4 (P18): another plate size is a plate operation now (one step with the bodies); it is still refused during Group Editing BEFORE anything is written.
+    const resize = slice("const updateProjectWorkspaceSettings = useCallback(", "if (resizesPlates) {");
+    expect(resize).toContain("buildPlateCount(workspaceSettingsRef.current) > 1 && platePitch(workspaceSettingsRef.current) !== platePitch(nextWorkspace)");
+    expect(resize).toContain("if (resizesPlates && refuseWholeDesign()) return;");
   });
   it("N6: a transition of the chain (and only that) ends the modeling tools and the interrupted drag; every tool state is covered (permanent census)", () => {
     const setter = slice("const setOpenGroupLevels = useCallback(", "/** The activation an asynchronous operation starts in");
