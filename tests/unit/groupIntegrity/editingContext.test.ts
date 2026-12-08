@@ -151,8 +151,9 @@ describe("S: the editor's wiring (source census; native-only; one refusal mechan
     expect(commit).toContain("): boolean => {");
     const returnsFalse = (commit.match(/return false;/g) ?? []).length;
     const marks = (commit.match(/markCommit\(false\);/g) ?? []).length;
-    expect(returnsFalse).toBe(3);                                         // history view, context protection, shape lock: the one mechanism
-    expect(marks).toBe(3);                                                // each of them drops the queued associated state
+    // history view, context protection, shape lock, and (L1-6a, P20) an amendment that can no longer be written: the one mechanism
+    expect(returnsFalse).toBe(4);
+    expect(marks).toBe(4);                                                // each of them drops the queued associated state
     expect(commit.indexOf("prepareContextCommit(")).toBeGreaterThan(-1);
     expect(commit.indexOf("prepareContextCommit(")).toBeLessThan(commit.indexOf("shapeLockBroken("));   // the lock rule stays independent, applied to what will be stored
     expect(commit).toContain("for (const apply of markCommit(true)) apply();");
@@ -213,11 +214,15 @@ describe("S: the editor's wiring (source census; native-only; one refusal mechan
     expect(asyncGaps()).toEqual([]);
     const unguardedFingerprint = editor.split("\n").filter((line) => /!== sourceFingerprint/.test(line) && !/contextChanged\(startedContext\)/.test(line) && !/session\.sourceFingerprint/.test(line));
     expect(unguardedFingerprint).toEqual([]);
-    const rebuild = slice("const replaceRebuiltShape = useCallback(", "const current = shapesRef.current;");
-    expect(rebuild).toContain("startedContext: number");
-    expect(rebuild).toContain("contextChanged(startedContext)");
-    expect(rebuild).toContain("!editableNow(staleId)");           // in ADDITION to (never instead of) the target identity and fingerprint checks below
-    expect(editor).toContain("const startedContext = contextActivation();\n      sketchRebuildBusyRef.current = true;");
+    // L1-6a (P20): the rebuild obeys the activation through its TICKET (taken before the wait: the document, the editing context, the body exactly as read),
+    // judged inside the boundary, and through `editableNow`; the context refusal keeps its notice.
+    const rebuild = slice("const replaceRebuiltShape = useCallback(", "const rehollowedShape = useCallback(");
+    expect(rebuild).toContain("ticket: AsyncTicket");
+    expect(rebuild).toContain("editWithTicket(ticket");
+    expect(rebuild).toContain('refusal.reason === "context" ? t("status.contextChanged")');
+    expect(rebuild).toContain("!editableNow(stale.id)");          // in ADDITION to (never instead of) the ticket's operand and context checks
+    expect(editor).toContain('const ticket = takeAsyncTicket("sketch rebuild", [{ base: stale, use: "consume" }]);\n      sketchRebuildBusyRef.current = true;');
+    expect(editor).toContain('const ticket = takeAsyncTicket("hollow rebuild", [{ base: stale, use: "consume" }]);');
     expect(editor).toContain("const stale = shapes.find((shape) => !shape.locked && editableNow(shape.id) && shellNeedingRebuild(shape)");
   });
   it("notes: the notes store refuses changes to notes attached to surroundings (and reports it)", () => {
