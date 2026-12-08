@@ -192,7 +192,7 @@ import { replaceAtFirst } from "@/lib/openGroupParts";
 import { existingGroupId, visualGroupsMenuFits, visualGroupsOutline, visualGroupsPaletteState, type ChooserGroup } from "@/lib/visualGroupsSnapshot";
 import { EMPTY_VISUAL_GROUPS, descendantObjectIds, applyMerge, showOnlyGroupedObjects, setGroupLocked, toggleObjectLocked, findVisualGroup, focusGroupVisibility, moveItemsToGroup, createVisualGroup, deleteVisualGroup, liveObjectIds, membershipMap, mergeDestination, copyPairs, mergePickCandidates, moveObjectsToGroup, placeDerivedObjects, placeReplacementObjects, placementOf, revertMembership, type MembershipChange, moveVisualGroup, removeObjectsFromGroups, renameVisualGroup, resolveVisualGroups, toggleGroupVisibility, visualGroupsFingerprint, type VisualGroupsRegistry } from "@/lib/visualGroups";
 import { ATTACHMENT_MCP_READ_ACTIONS, attachmentMcpCommand, attachmentMcpList } from "@/lib/projectAttachmentsMcp";
-import { appendEditorHistorySnapshot, boundedEditorHistoryState, continuesKeyRun, type KeyRun, editorHistoryBranch, editorHistoryEntry, editorHistoryForExport, historyStateAt, hydrateEditorHistoryState, notesForHistoryIndex, projectSceneFingerprint, projectShapesFingerprint, samePlateLayout, withPlateLayout, workplaneForHistoryIndex, type EditorHistoryEntry, type EditorHistoryState, type PlateLayout } from "@/lib/editorHistory";
+import { amendCurrentEntry, appendEditorHistorySnapshot, boundedEditorHistoryState, continuesKeyRun, entryRecords, finishesHistoryStep, markHistoryStep, restorationOf, type HistoryRestoration, type HistoryStepMark, type KeyRun, editorHistoryBranch, editorHistoryEntry, editorHistoryForExport, historyStateAt, hydrateEditorHistoryState, notesForHistoryIndex, projectSceneFingerprint, projectShapesFingerprint, samePlateLayout, withPlateLayout, workplaneForHistoryIndex, type EditorHistoryEntry, type EditorHistoryState, type PlateLayout } from "@/lib/editorHistory";
 import { deleteHistoryEntries, formatHistoryBytes, historyFreedBytes, historyIndexAfterDelete } from "@/lib/historyStepSizes";
 import { snapShapeFootprintToVisibleGrid, visibleGridStep } from "@/lib/gridSnap";
 import { composedShapeRotation, geometryRotationDegreesForShortcut, geometryRotationDelta, rotatedGeometryShapePatch } from "@/lib/geometryRotation";
@@ -3115,14 +3115,27 @@ function readMcpEditorIdentity() {
  * `replaces` (structure): the objects the command takes out and those it puts in, DECLARED and of a closed set of kinds, judged by the boundary (commandRules.ts);
  * `staleMessage` says why a replacement that no longer fits the document is refused.
  */
+/**
+ * L1-6a (P20): how an asynchronous command's write AMENDS a step instead of adding one, judged inside the boundary at the write (`amendmentHolds`), after any
+ * editing session in progress has completed:
+ *  - `finishes`: the command finishes the step it made (the keep-parts rebuild, the thread recut, Add to group after Take out): the step marked when the command
+ *    started must still be the current and newest step (`finishesHistoryStep`); otherwise the write is refused with `refused` ("" says nothing), as approved
+ *    (L1-6 plan §3, P20): never another step amended in its place, never the Redo thrown away, never a step of its own.
+ *  - `normalizes`: the hollowed-body rebuild: the current step, wherever it stands, must record the body exactly as the rebuild read it; it is replaced in
+ *    place (`amendCurrentEntry`, keeping its time, plate layout and Visual Groups membership changes). Otherwise nothing is written, silently.
+ * The amendment adds a condition; it replaces none: the ticket (document, context, operands, settings), Lock Object, Lock Properties, the editing context and
+ * the history view are judged as for every write.
+ */
+type Amendment = { finishes: HistoryStepMark | null; refused: string } | { normalizes: WorkplaneShape };
 type EditPlan =
   /** `notes` (L1-4 family 6b): the notes this command writes WITH its scene (Insert Design, Finish sketch), composed from the notes as they are now; written in the same transaction, and only if the commit is. */
   /** `effects`: associated changes (Visual Group membership) queued with `afterCommit`; they happen only if the commit does. */
-  | { shapes: readonly WorkplaneShape[]; selectedIds?: string[]; message?: string; effects?: () => void; keyRunKey?: string; amendNewest?: boolean; replaces?: readonly Replacement[]; staleMessage?: string; notes?: (current: readonly WorkplaneNote[]) => WorkplaneNote[]; keepLocks?: boolean; upgrade?: RepresentationUpgrade; plates?: { workspace: WorkplaneWorkspaceSettings; map: readonly (number | null)[] } }
+  | { shapes: readonly WorkplaneShape[]; selectedIds?: string[]; message?: string; effects?: () => void; keyRunKey?: string; amendNewest?: boolean; amends?: Amendment; replaces?: readonly Replacement[]; staleMessage?: string; notes?: (current: readonly WorkplaneNote[]) => WorkplaneNote[]; keepLocks?: boolean; upgrade?: RepresentationUpgrade; plates?: { workspace: WorkplaneWorkspaceSettings; map: readonly (number | null)[] } }
   /** `refused: ""`: the reason was already shown. */
   | { refused: string; sticky?: boolean }
   | null;
 type EditOutcome = "applied" | "unchanged" | "refused";
+type TicketWriteOptions = { refusalText?: (refusal: TicketRefusal) => string };
 /**
  * What a PLATE OPERATION asks for (L1-4, P18): the workplane settings after it (the plates and their size), where each plate of the layout before goes
  * (`map[old] = new index`, null: removed) and the bodies after it. Judged and written as ONE transaction and ONE history step by `editPlates`.
@@ -5741,6 +5754,33 @@ export function LayerlingEditor({
     [appendHistoryEntry],
   );
 
+  /** L1-6a (P20): the amendment of the write being committed (set by `editShapes` around its commit; null otherwise). */
+  const amendmentRef = useRef<Amendment | null>(null);
+  /** Whether an amendment may still be written, judged against the history as it is NOW (see `Amendment`). */
+  const amendmentHolds = useCallback((amendment: Amendment): boolean => (
+    "finishes" in amendment
+      ? finishesHistoryStep(amendment.finishes, historyRef.current, historyIndexRef.current)
+      : entryRecords(historyRef.current[historyIndexRef.current], amendment.normalizes)
+  ), []);
+  /**
+   * L1-6a: the current step NORMALIZED in place (the hollowed-body rebuild; `amendCurrentEntry`): only if it records `base` exactly. It keeps its time, its
+   * plate layout (L1-V90) and its Visual Groups membership changes; the open group levels are recorded for the new content, as for every step.
+   */
+  const normalizeCurrentHistoryEntry = useCallback((base: WorkplaneShape, nextShapes: WorkplaneShape[], nextSelection: string[], nextNotes: WorkplaneNote[]): boolean => (
+    documentStore.transact("history step", () => {
+      const index = historyIndexRef.current;
+      const was = historyRef.current[index];
+      const entries = amendCurrentEntry(historyRef.current, index, base, () => editorHistoryEntry(nextShapes, nextSelection, nextNotes, placementWorkplaneRef.current));
+      if (!entries) return false;
+      const now = entries[index];
+      openGroupHistoryRef.current.set(now.fingerprint, openGroupsRef.current);
+      const carried = was ? membershipHistoryRef.current.get(was) : undefined;
+      if (carried && !membershipHistoryRef.current.has(now)) membershipHistoryRef.current.set(now, carried);
+      setHistory(entries);
+      return true;
+    })
+  ), [documentStore]);
+
   /** The one history step of a drag, a focused field or a gesture: written when the session completes. */
   const finishInteractionStep = useCallback((startKey: string) => {
     documentStore.transact("history step", () => {
@@ -5992,6 +6032,16 @@ export function LayerlingEditor({
         editSessions.complete();
         inspectorDragRef.current?.();
       }
+      // L1-6a (P20): an amendment is judged HERE, after the session in progress (a held key, a field) has written its own step: that step is then the newest,
+      // and a command that finishes an earlier one must not amend it. A refusal changes nothing further (the session's step is the person's own work).
+      const amendment = amendmentRef.current;
+      if (amendment && !amendmentHolds(amendment)) {
+        const refusedText = "finishes" in amendment ? amendment.refused : "";
+        lastCommitRefusalRef.current = refusedText;
+        if (refusedText) setNotice(refusedText, true);
+        markCommit(false);
+        return false;
+      }
       // Build 0142: KEEP_SELECTION = whatever is selected NOW. An Inspector edit of an object is not a selection change, and a render snapshot of the selection can be older.
       const requestedSelection = nextSelection === KEEP_SELECTION ? selectedIdsRef.current : Array.isArray(nextSelection) ? nextSelection : nextSelection ? [nextSelection] : [];
       let validSelection = requestedSelection.filter((id, index) => requestedSelection.indexOf(id) === index && canonicalNext.some((shape) => shape.id === id));
@@ -6021,9 +6071,20 @@ export function LayerlingEditor({
       const now = Date.now();
       const currentIndex = historyIndexRef.current;
       // `amendNewest` finishes the newest step instead of adding one, so Undo takes both back together.
+      // L1-6a: a `finishes` amendment replaces the step it was judged to finish (the current, newest one).
       const replaceCurrent = (amendNewest && currentIndex === historyRef.current.length - 1)
+        || Boolean(amendment && "finishes" in amendment)
         || (keyRunKey !== undefined && continuesKeyRun(keyRunRef.current, keyRunKey, now, historyRef.current[currentIndex], currentIndex === historyRef.current.length - 1));
-      const changed = appendHistorySnapshot(canonicalNext, validSelection, nextNotes, placementWorkplaneRef.current, replaceCurrent);
+      const replaced = replaceCurrent ? historyRef.current[currentIndex] : undefined;
+      const changed = amendment && "normalizes" in amendment
+        ? normalizeCurrentHistoryEntry(amendment.normalizes, canonicalNext, validSelection, nextNotes)
+        : appendHistorySnapshot(canonicalNext, validSelection, nextNotes, placementWorkplaneRef.current, replaceCurrent);
+      // An amended step carries the Visual Groups membership changes of the step it replaced (Undo and Redo find them by the entry).
+      if (replaced) {
+        const newest = historyRef.current[historyIndexRef.current];
+        const carried = membershipHistoryRef.current.get(replaced);
+        if (carried && newest && newest !== replaced && !membershipHistoryRef.current.has(newest)) membershipHistoryRef.current.set(newest, carried);
+      }
       if (keyRunKey !== undefined) {
         // Only a step the keys just made can be replaced by the next press.
         const newest = historyRef.current[historyIndexRef.current];
@@ -6042,7 +6103,7 @@ export function LayerlingEditor({
       return true;
       }); // end of the "commit" transaction
   },
-    [appendHistorySnapshot, markCommit, nativeDocument, notes, selectedIds, setNotice, setOpenGroupLevels, syncProjectShapes],
+    [amendmentHolds, appendHistorySnapshot, markCommit, nativeDocument, normalizeCurrentHistoryEntry, notes, selectedIds, setNotice, setOpenGroupLevels, syncProjectShapes],
   );
 
   /**
@@ -6062,6 +6123,8 @@ export function LayerlingEditor({
     const plan = compose(current, selectedIdsRef.current);
     if (!plan) return "unchanged";
     if ("refused" in plan) return refuse(plan.refused, plan.sticky);
+    // L1-6a: an amendment that can no longer be written refuses before anything is touched (judged again inside the commit, after any session completes).
+    if (plan.amends && !amendmentHolds(plan.amends)) return refuse("finishes" in plan.amends ? plan.amends.refused : "", true);
     const levels = openGroupsRef.current;
     const members = nativeDocument && levels.length > 0 && !openGroupTransitionRef.current
       ? editableIds(levels.map((level) => level.childIds), new Set(current.map((shape) => shape.id)))
@@ -6080,7 +6143,7 @@ export function LayerlingEditor({
       return refuse(review.reason === "shapeLock" ? t("status.shapeLockHeld", { name: displayShapeName(review.shape) }) : t("status.objectLocked"));
     }
     return { shapes: current, plan };
-  }, [nativeDocument, setNotice]);
+  }, [amendmentHolds, nativeDocument, setNotice]);
 
   /**
    * THE command boundary (L1-4). A command hands in no scene of its own: it is given the document as it is NOW and returns
@@ -6107,11 +6170,13 @@ export function LayerlingEditor({
       }
       // A declared upgrade passed `reviewEdit` (which checked each named object); the commit's own Lock Properties check is told which, for this commit only.
       upgradeJudgedRef.current = plan.upgrade ? new Set(plan.upgrade.ids) : null;
+      amendmentRef.current = plan.amends ?? null;
       let committed: boolean;
       try {
         committed = commitShapes(plan.shapes as WorkplaneShape[], plan.selectedIds ?? KEEP_SELECTION, plan.message, plan.keyRunKey, plan.amendNewest === true);
       } finally {
         upgradeJudgedRef.current = null;
+        amendmentRef.current = null;
       }
       if (!committed && (plan.notes || plan.plates)) documentStore.abort();
       if (committed && plan.plates && projectId && onProjectWorkspaceChange) {
@@ -6167,10 +6232,12 @@ export function LayerlingEditor({
    * NOW: compatible edits made during the wait are kept, and a field both the person and the result changed refuses (never the stale value over the newer).
    * Locks: as every asynchronous write (`keepLocks`), and Lock Object judges the merged object like any other change.
    */
-  const editWithTicketNow = useCallback((ticket: AsyncTicket, compose: (current: readonly WorkplaneShape[], write: { rebuild: (id: string, result: WorkplaneShape) => WorkplaneShape }, selected: readonly string[]) => EditPlan): EditOutcome => (
+  const editWithTicketNow = useCallback((ticket: AsyncTicket, compose: (current: readonly WorkplaneShape[], write: { rebuild: (id: string, result: WorkplaneShape) => WorkplaneShape }, selected: readonly string[]) => EditPlan, options: TicketWriteOptions = {}): EditOutcome => (
     editAfterWait("T", ticket.label, (current, selected) => {
+      // L1-6a: `refusalText` words a refusal for a command that has its own (a background rebuild says nothing when its body changed, as it always has).
+      const say = (refusal: TicketRefusal) => (options.refusalText ? options.refusalText(refusal) : ticketRefusalText(refusal, current));
       const refusal = judgeTicket(ticket, { document: { store: documentStore, replacements: documentStore.replacements }, context: contextGenerationRef.current, shapes: current, settings: documentStore.state.workspace });
-      if (refusal) return { refused: ticketRefusalText(refusal, current), sticky: true };
+      if (refusal) return { refused: say(refusal), sticky: true };
       let conflict: TicketRefusal | null = null;
       const write = {
         rebuild: (id: string, result: WorkplaneShape): WorkplaneShape => {
@@ -6189,7 +6256,7 @@ export function LayerlingEditor({
         },
       };
       const plan = compose(current, write, selected);
-      if (conflict) return { refused: ticketRefusalText(conflict, current), sticky: true };
+      if (conflict) return { refused: say(conflict), sticky: true };
       return plan;
     })
   ), [documentStore, editAfterWait, ticketRefusalText]);
@@ -6220,8 +6287,8 @@ export function LayerlingEditor({
     return "conflict" in merged ? ticketRefusalText({ reason: "conflict", id, fields: merged.conflict }, current) : merged;
   }, [documentStore, ticketRefusalNow, ticketRefusalText]);
   /** The same, stable: an asynchronous command's closure calls the boundary as it is when its wait ends, never one captured before. */
-  const editWithTicket = useCallback((ticket: AsyncTicket, compose: (current: readonly WorkplaneShape[], write: { rebuild: (id: string, result: WorkplaneShape) => WorkplaneShape }, selected: readonly string[]) => EditPlan): EditOutcome => (
-    editWithTicketRef.current(ticket, compose)
+  const editWithTicket = useCallback((ticket: AsyncTicket, compose: (current: readonly WorkplaneShape[], write: { rebuild: (id: string, result: WorkplaneShape) => WorkplaneShape }, selected: readonly string[]) => EditPlan, options?: TicketWriteOptions): EditOutcome => (
+    editWithTicketRef.current(ticket, compose, options)
   ), []);
 
   /**
@@ -8377,6 +8444,28 @@ export function LayerlingEditor({
     return () => document.removeEventListener("paste", handlePaste);
   }, []);
 
+  /**
+   * L1-6a (P20): THE HISTORY RESTORATION TRANSACTION, the one way Undo and Redo write: every part of the document a history step holds, from the entry alone
+   * (`restorationOf`), in the caller's transaction, in this order: the Visual Groups membership changes of the step crossed, the plate layout (where the
+   * entry records one), the history position, the shapes (the entry's own objects: A2), the open group levels recorded with the entry, the notes, the
+   * selection (through the selection rules, after the levels), the workplane and its elevation, and the save. Nothing else is written. Before: Undo and Redo
+   * each wrote every part by hand, in two copies that had to be kept the same.
+   */
+  const restoreHistoryEntry = useCallback((to: number): HistoryRestoration => {
+    const plan = restorationOf(historyRef.current, historyIndexRef.current, to);
+    restoreMembership(plan.membership.entry, plan.membership.direction);
+    restorePlateLayout(plan.plateLayout);
+    setHistoryIndex(plan.index);
+    setShapes(plan.shapes);
+    setOpenGroupLevels((plan.entry && openGroupHistoryRef.current.get(plan.entry.fingerprint)) ?? (groupSessionRef.current ? openGroupsRef.current : []));
+    setNotes(plan.notes);
+    setSelectedIds(plan.selectedIds);
+    setPlacementWorkplane(plan.placementWorkplane);
+    setPlacementElevation(plan.placementElevation);
+    syncProjectShapes(plan.shapes);
+    return plan;
+  }, [restoreMembership, restorePlateLayout, setOpenGroupLevels, syncProjectShapes]);
+
   const undo = useCallback(() => {
     return documentStore.transact("undo", () => {
     if (projectInteractionActiveRef.current) {
@@ -8391,36 +8480,17 @@ export function LayerlingEditor({
       setNotice(modifierCancelled ? t("status.edgeCancelled") : t("status.nothingToUndo"));
       return;
     }
-    const nextIndex = currentIndex - 1;
-    const entry = currentHistory[nextIndex];
-    restoreMembership(currentHistory[currentIndex], "undo");
-    restorePlateLayout(entry?.plateLayout);
-    const undoneStep = modifierCancelled ? null : describeHistoryStep(entry, currentHistory[currentIndex], openGroupCount);
-    const nextShapes = (entry?.shapes ?? []).map(canonicalizeShape);
-    const nextSelection = (entry?.selectedIds ?? []).filter((id) => nextShapes.some((shape) => shape.id === id));
-    const nextNotes = normalizeNotes(entry?.notes);
-    const nextWorkplane = normalizePlacementWorkplane(entry?.placementWorkplane);
+    const undoneStep = modifierCancelled ? null : describeHistoryStep(currentHistory[currentIndex - 1], currentHistory[currentIndex], openGroupCount);
+    const workplaneBefore = placementWorkplaneFingerprint(placementWorkplaneRef.current);
+    const restored = restoreHistoryEntry(currentIndex - 1);
     // A workplane that comes back or goes away is a step of its own - say so (#246).
-    const workplaneChanged = placementWorkplaneFingerprint(nextWorkplane) !== placementWorkplaneFingerprint(placementWorkplaneRef.current);
-    const nextElevation = Math.abs(nextWorkplane.normal.x) < 1e-6
-      && Math.abs(nextWorkplane.normal.y - 1) < 1e-6
-      && Math.abs(nextWorkplane.normal.z) < 1e-6
-      ? nextWorkplane.origin.y
-      : 0;
-    setHistoryIndex(nextIndex);
-    setShapes(nextShapes);
-    setOpenGroupLevels((entry && openGroupHistoryRef.current.get(entry.fingerprint)) ?? (groupSessionRef.current ? openGroupsRef.current : []));
-    setNotes(nextNotes);
-    setSelectedIds(nextSelection);
-    setPlacementWorkplane(nextWorkplane);
-    setPlacementElevation(nextElevation);
-    syncProjectShapes(nextShapes);
+    const workplaneChanged = placementWorkplaneFingerprint(restored.placementWorkplane) !== workplaneBefore;
     setNotice(modifierCancelled
       ? t("status.edgeCancelledUndo")
-      : workplaneChanged ? t(placementWorkplaneIsBase(nextWorkplane) ? "status.undoWorkplaneBase" : "status.undoWorkplaneFace")
+      : workplaneChanged ? t(placementWorkplaneIsBase(restored.placementWorkplane) ? "status.undoWorkplaneBase" : "status.undoWorkplaneFace")
         : undoneStep ? t("status.undoneStep", { step: historyStepText(undoneStep, workspaceSettingsRef.current.accuracy) }) : t("status.undo"));
     }); // end of the "undo" transaction
-  }, [invalidateCadModifierSession, openGroupCount, restoreMembership, restorePlateLayout, setOpenGroupLevels, syncProjectShapes]);
+  }, [invalidateCadModifierSession, openGroupCount, restoreHistoryEntry]);
 
   const redo = useCallback(() => {
     return documentStore.transact("redo", () => {
@@ -8436,36 +8506,17 @@ export function LayerlingEditor({
       return;
     }
     const modifierCancelled = invalidateCadModifierSession();
-    const nextIndex = currentIndex + 1;
-    const entry = currentHistory[nextIndex];
-    restoreMembership(entry, "redo");
-    restorePlateLayout(entry?.plateLayout);
-    const redoneStep = modifierCancelled ? null : describeHistoryStep(currentHistory[currentIndex], entry, openGroupCount);
-    const nextShapes = (entry?.shapes ?? []).map(canonicalizeShape);
-    const nextSelection = (entry?.selectedIds ?? []).filter((id) => nextShapes.some((shape) => shape.id === id));
-    const nextNotes = normalizeNotes(entry?.notes);
-    const nextWorkplane = normalizePlacementWorkplane(entry?.placementWorkplane);
+    const redoneStep = modifierCancelled ? null : describeHistoryStep(currentHistory[currentIndex], currentHistory[currentIndex + 1], openGroupCount);
+    const workplaneBefore = placementWorkplaneFingerprint(placementWorkplaneRef.current);
+    const restored = restoreHistoryEntry(currentIndex + 1);
     // A workplane that comes back or goes away is a step of its own - say so (#246).
-    const workplaneChanged = placementWorkplaneFingerprint(nextWorkplane) !== placementWorkplaneFingerprint(placementWorkplaneRef.current);
-    const nextElevation = Math.abs(nextWorkplane.normal.x) < 1e-6
-      && Math.abs(nextWorkplane.normal.y - 1) < 1e-6
-      && Math.abs(nextWorkplane.normal.z) < 1e-6
-      ? nextWorkplane.origin.y
-      : 0;
-    setHistoryIndex(nextIndex);
-    setShapes(nextShapes);
-    setOpenGroupLevels((entry && openGroupHistoryRef.current.get(entry.fingerprint)) ?? (groupSessionRef.current ? openGroupsRef.current : []));
-    setNotes(nextNotes);
-    setSelectedIds(nextSelection);
-    setPlacementWorkplane(nextWorkplane);
-    setPlacementElevation(nextElevation);
-    syncProjectShapes(nextShapes);
+    const workplaneChanged = placementWorkplaneFingerprint(restored.placementWorkplane) !== workplaneBefore;
     setNotice(modifierCancelled
       ? t("status.edgeCancelledRedo")
-      : workplaneChanged ? t(placementWorkplaneIsBase(nextWorkplane) ? "status.redoWorkplaneBase" : "status.redoWorkplaneFace")
+      : workplaneChanged ? t(placementWorkplaneIsBase(restored.placementWorkplane) ? "status.redoWorkplaneBase" : "status.redoWorkplaneFace")
         : redoneStep ? t("status.redoneStep", { step: historyStepText(redoneStep, workspaceSettingsRef.current.accuracy) }) : t("status.redo"));
     }); // end of the "redo" transaction
-  }, [invalidateCadModifierSession, openGroupCount, restoreMembership, restorePlateLayout, setOpenGroupLevels, syncProjectShapes]);
+  }, [invalidateCadModifierSession, openGroupCount, restoreHistoryEntry]);
 
   /**
    * Der Verlaufsblick oeffnet beim aktuellen Stand; von dort fuehrt der Schieber
@@ -10553,30 +10604,17 @@ export function LayerlingEditor({
    * in that history entry, so one undo takes back the resize as a whole. If
    * the body changed meanwhile, nothing happens: the next round picks it up.
    */
-  const replaceRebuiltShape = useCallback((staleId: string, fingerprint: string, rebuilt: WorkplaneShape, startedContext: number) => {
-    return documentStore.transact("rebuilt shape", () => {
-    // Build 0130 (N5): a rebuild belongs to the activation of the editing context it began in. Cancel (or any context transition) is authoritative over pending background work: the result is discarded, and the object keeps
-    // the state it has (the same stale-but-valid state it had when the rebuild began; the effect that started it finds it again and rebuilds against the new context). Never a member-only or no-context shortcut.
-    if (contextChanged(startedContext)) { setNotice(t("status.contextChanged"), true); return false; }
-    if (!editableNow(staleId)) return false;
-    const current = shapesRef.current;
-    if (!current.some((shape) => shape.id === staleId && projectShapesFingerprint([shape]) === fingerprint)) return false;
-    const next = current.map((shape) => shape.id === staleId ? canonicalizeShape(rebuilt) : shape);
-    const scene = editorHistoryEntry(current, selectedIdsRef.current, notesRef.current, placementWorkplaneRef.current);
-    const entryNow = editorHistoryEntry(next, selectedIdsRef.current, notesRef.current, placementWorkplaneRef.current);
-    const index = historyIndexRef.current;
-    setShapes(next);
-    if (historyRef.current[index]?.fingerprint === scene.fingerprint) {
-      openGroupHistoryRef.current.set(entryNow.fingerprint, openGroupsRef.current);
-      const entries = historyRef.current.map((candidate, candidateIndex) => candidateIndex === index ? entryNow : candidate);
-      setHistory(entries);
-    } else {
-      appendHistoryEntry(entryNow);
-    }
-    syncProjectShapes(next);
-    return true;
-    }); // end of the "rebuilt shape" transaction
-  }, [appendHistoryEntry, syncProjectShapes]);
+  // L1-6a (P20): through the command boundary, judged by its ticket (the document, the context, the body exactly as the rebuild read it: CONSUMED, any change
+  // refuses, silently: the next round rebuilds what the body has become), and written as a NORMALIZATION of the current step (`amends.normalizes`): the step
+  // that records the body as read takes the rebuilt body in place, keeping its time, plate layout (L1-V90) and membership changes. Before: a whole-scene write
+  // outside the boundary (no Lock Object, Lock Properties or history-view judgement) that rewrote the entry and dropped its plate layout.
+  const replaceRebuiltShape = useCallback((ticket: AsyncTicket, stale: WorkplaneShape, rebuilt: WorkplaneShape): boolean => {
+    if (!editableNow(stale.id)) return false;
+    return editWithTicket(ticket, (current) => ({
+      shapes: current.map((shape) => (shape.id === stale.id ? canonicalizeShape(rebuilt) : shape)),
+      amends: { normalizes: stale },
+    }), { refusalText: (refusal) => (refusal.reason === "context" ? t("status.contextChanged") : "") }) === "applied";
+  }, [editWithTicket]);
 
   /**
    * A hollowed body that has been resized, hollowed again from its state before the hollowing, brought to its new size,
@@ -10610,14 +10648,15 @@ export function LayerlingEditor({
   const shellRebuildFailedRef = useRef(new Set<string>());
   const [shellRebuildRound, setShellRebuildRound] = useState(0);
   useEffect(() => {
-    if (projectInteractionActive || edgeModifier || shellTool || deleteFaceTool || shellRebuildBusyRef.current) return;
+    // L1-6a: not while the history view is open (a write is refused there; the round would only start again).
+    if (historyViewState || projectInteractionActive || edgeModifier || shellTool || deleteFaceTool || shellRebuildBusyRef.current) return;
     const stale = shapes.find((shape) => !shape.locked && editableNow(shape.id) && shellNeedingRebuild(shape) && !shellRebuildFailedRef.current.has(projectShapesFingerprint([shape])));
     if (!stale) return;
     const timer = window.setTimeout(() => {
       const entry = shellNeedingRebuild(stale);
       if (!entry) return;
       const fingerprint = projectShapesFingerprint([stale]);
-      const startedContext = contextActivation();
+      const ticket = takeAsyncTicket("hollow rebuild", [{ base: stale, use: "consume" }]);
       const { amount } = entry.feature;
       shellRebuildBusyRef.current = true;
       void rehollowedShape(stale)
@@ -10627,7 +10666,7 @@ export function LayerlingEditor({
             setNotice(t("status.shellRebuildFailed"), true);
             return;
           }
-          if (replaceRebuiltShape(stale.id, fingerprint, rebuilt, startedContext)) setNotice(t("status.shellRebuilt", { size: Number(amount.toFixed(2)) }));
+          if (replaceRebuiltShape(ticket, stale, rebuilt)) setNotice(t("status.shellRebuilt", { size: Number(amount.toFixed(2)) }));
         })
         .catch((error: unknown) => {
           const message = error instanceof Error ? localizedError(error.message) : String(error);
@@ -10642,7 +10681,7 @@ export function LayerlingEditor({
         });
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [contextActivation, deleteFaceTool, edgeModifier, editableNow, projectInteractionActive, rehollowedShape, replaceRebuiltShape, shapes, shellRebuildRound, shellTool]);
+  }, [deleteFaceTool, edgeModifier, editableNow, historyViewState, projectInteractionActive, rehollowedShape, replaceRebuiltShape, shapes, shellRebuildRound, shellTool, takeAsyncTicket]);
 
   /**
    * "Fit the body to the neck" (issue #1482): the body's top made as wide as a standard's neck under the thread
@@ -10726,18 +10765,18 @@ export function LayerlingEditor({
   const sketchRebuildFailedRef = useRef(new Set<string>());
   const [sketchRebuildRound, setSketchRebuildRound] = useState(0);
   useEffect(() => {
-    if (projectInteractionActive || edgeModifier || shellTool || deleteFaceTool || sketchActive || sketchRebuildBusyRef.current) return;
+    if (historyViewState || projectInteractionActive || edgeModifier || shellTool || deleteFaceTool || sketchActive || sketchRebuildBusyRef.current) return;
     const stale = shapes.find((shape) => editableNow(shape.id) && sketchBodyStretch(shape) && !sketchRebuildFailedRef.current.has(projectShapesFingerprint([shape])));
     if (!stale?.sketchProfile) return;
     const timer = window.setTimeout(() => {
       const stretch = sketchBodyStretch(stale);
       if (!stretch || !stale.sketchProfile) return;
       const fingerprint = projectShapesFingerprint([stale]);
-      const startedContext = contextActivation();
+      const ticket = takeAsyncTicket("sketch rebuild", [{ base: stale, use: "consume" }]);
       sketchRebuildBusyRef.current = true;
       void cadShapeFromSketchProfile(stretchedSketchProfile(stale.sketchProfile, stretch.x, stretch.z), stretch.height, stale)
         .then((extrusion) => {
-          replaceRebuiltShape(stale.id, fingerprint, placeSketchShape(extrusion, placementWorkplaneRef.current, stale), startedContext);
+          replaceRebuiltShape(ticket, stale, placeSketchShape(extrusion, placementWorkplaneRef.current, stale));
         })
         .catch(() => {
           sketchRebuildFailedRef.current.add(fingerprint);
@@ -10749,7 +10788,7 @@ export function LayerlingEditor({
         });
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [contextActivation, deleteFaceTool, edgeModifier, editableNow, projectInteractionActive, replaceRebuiltShape, shapes, shellTool, sketchActive, sketchRebuildRound]);
+  }, [deleteFaceTool, edgeModifier, editableNow, historyViewState, projectInteractionActive, replaceRebuiltShape, shapes, shellTool, sketchActive, sketchRebuildRound, takeAsyncTicket]);
 
   useEffect(() => {
     const base = cadModifierBaseShapeRef.current;
@@ -12778,10 +12817,11 @@ export function LayerlingEditor({
   // A resized group with a thread in it is cut again from its parts (Discussion #1066), so a tapped hole stays round and
   // keeps its size instead of being stretched with the body. It finishes the step that resized it: one Undo takes both
   // back. Each size is cut once; Undo and Redo then leave the group as they bring it.
-  // L1-5 part 2 (P19): a STRICTER guard is KEPT here, by decision: the recut AMENDS THE NEWEST STEP (`amendNewest`), which is only right while the newest
-  // step is still the resize it finishes. Any accepted edit made during the wait becomes the newest step, and a precise ticket would let the recut amend THAT
-  // step (an unrelated rename would carry the recut, and Undo of the rename would take the recut back with it). The whole-project fingerprint refuses exactly
-  // then. Class C, listed in the ratchet as a documented exception (docs/L1-5-ASYNC-INVENTORY.md).
+  // L1-6a (P20): the whole-project fingerprint (kept in L1-5 part 2 for the amendment) is replaced by its two precise halves: the TICKET (the document, the
+  // context, each group exactly as it was cut, rebuilt under its own id; the triangle limit read) and the STEP it finishes (`amends.finishes`): the step
+  // current and newest when the recut began. Any step made during the wait (a rename, a plate, a note) ends that step, and the recut is refused, silently, as
+  // before for an edit to a shape; an Undo during the wait no longer turns the recut into a new step that throws the Redo away (L1-V89), and a step that
+  // changes no shape is no longer amended in the resize's place (L1-V88).
   const threadRecutRef = useRef(new Set<string>());
   useEffect(() => {
     if (historyViewState || projectInteractionActiveRef.current) return;
@@ -12789,24 +12829,24 @@ export function LayerlingEditor({
     const pending = shapes.filter((shape) => !threadRecutRef.current.has(recutKey(shape)) && groupNeedsThreadRecut(shape));
     if (pending.length === 0) return;
     pending.forEach((shape) => threadRecutRef.current.add(recutKey(shape)));
-    const sourceProjectId = projectInfoRef.current.projectId;
-    const startedContext = contextActivation();
-    const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
+    const recutTicket = takeAsyncTicket("thread recut", pending.map((base) => ({ base, use: "rebuild" as const })), ["booleanTriangleLimit"]);
     void (async () => {
+      // The resize that made these groups writes its step as it ends: the step the recut finishes is the one current after that (as keep parts does).
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
+      const finishes = markHistoryStep(historyRef.current, historyIndexRef.current);
       const replacements = new Map<string, WorkplaneShape>();
       for (const shape of pending) {
         const result = await buildGroupedShapeOffThread(threadRecutParts(shape), workspaceSettingsRef.current.booleanTriangleLimit, geometryAbortRef.current?.signal);
         if (result.group) replacements.set(shape.id, placeRecutGroup(result.group, shape));
       }
       if (replacements.size === 0) return;
-      if (projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext)) return;
-      replacements.forEach((shape) => threadRecutRef.current.add(recutKey(shape)));
-      editAfterWait("C", "thread recut", (current) => ({
-        shapes: current.map((shape) => replacements.get(shape.id) ?? shape),
-        amendNewest: true,
-      }));
+      const outcome = editWithTicket(recutTicket, (current, write) => ({
+        shapes: current.map((shape) => (replacements.has(shape.id) ? write.rebuild(shape.id, replacements.get(shape.id)!) : shape)),
+        amends: { finishes, refused: "" },
+      }), { refusalText: () => "" });
+      if (outcome === "applied") replacements.forEach((shape) => threadRecutRef.current.add(recutKey(shape)));
     })();
-  }, [historyViewState, shapes, editAfterWait]);
+  }, [historyViewState, shapes, editWithTicket, takeAsyncTicket]);
 
   const centerSelectionOnWorkplane = useCallback(() => {
     editShapes("center", (current, selected) => {
@@ -14092,11 +14132,12 @@ export function LayerlingEditor({
    * Commits a part put into or taken out of a group, or says why not: a group holding a part of locked shape keeps
    * its size (#1277), and the commit would refuse it without a word to the caller. `amendNewest` joins the step before.
    */
-  const commitGroupPartsStep = useCallback((next: WorkplaneShape[], selection: string, message: string, amendNewest = false, replaces: readonly Replacement[] = []): string | null => {
+  const commitGroupPartsStep = useCallback((next: WorkplaneShape[], selection: string, message: string, amend: boolean | Amendment = false, replaces: readonly Replacement[] = []): string | null => {
     const held = shapeLockBroken(shapesRef.current, next.map(canonicalizeShape));
     if (held) return t("status.shapeLockHeld", { name: displayShapeName(held) });
     // `next` was composed from the document in this same synchronous run, after the caller's conflict guard; the boundary judges it with the declared replacement.
-    const outcome = editShapes("group parts", () => ({ shapes: next, selectedIds: [selection], message, amendNewest, replaces, staleMessage: t("status.groupChanged") }));
+    // `amend`: true joins the step before in the same synchronous run (a nested open); an Amendment (L1-6a) finishes a step marked before a wait.
+    const outcome = editShapes("group parts", () => ({ shapes: next, selectedIds: [selection], message, ...(typeof amend === "boolean" ? { amendNewest: amend } : { amends: amend }), replaces, staleMessage: t("status.groupChanged") }));
     if (outcome === "refused") return lastCommitRefusalRef.current || t("status.groupChanged");
     return shapesRef.current.some((shape) => shape.id === selection) ? null : t("status.groupChanged");
   }, [editShapes]);
@@ -14125,6 +14166,8 @@ export function LayerlingEditor({
     const asked = readOperands();
     if (typeof asked === "string") return refuseOpenGroupStep(asked);
     const startedContext = contextActivation();
+    // L1-6a (P20): the step this add FINISHES (the take-out it joins), marked before the question and the build; judged at the write (`amends.finishes`).
+    const finishes = amendNewest ? markHistoryStep(historyRef.current, historyIndexRef.current) : null;
     // Visual Groups (the merge rules over the group and what is added). The group keeps its id, so its own Visual Group may change here; asked first if the
     // objects are in different groups (Cancel stops the step).
     const mergeSources = [groupId, ...inSelectionOrder(asked.added.map((shape) => shape.id))];
@@ -14135,15 +14178,12 @@ export function LayerlingEditor({
     if (typeof operands === "string") return refuseOpenGroupStep(operands);
     const { group, added } = operands;
     // L1-5 part 2 (P19): the group is REBUILT under its own id (a rename, colour or visibility change of it during the wait is kept on the result); what is
-    // added is CONSUMED (it becomes a part). A step that AMENDS the newest one keeps the whole-project guard as well (see thread recut: an edit made during
-    // the wait would otherwise become the step it amends).
+    // added is CONSUMED (it becomes a part). L1-6a: joined to the take-out, the add finishes THAT step or is refused (never another step amended in its place).
     const addTicket = takeAsyncTicket("add to group", [{ base: group, use: "rebuild" }, ...added.map((base) => ({ base, use: "consume" as const }))]);
-    const amendFingerprint = amendNewest ? projectShapesFingerprint(shapesRef.current) : null;
     openGroupBusyRef.current = true;
     setOpenGroupBusy(true);
     try {
       const result = await rebuildGroupFromParts(group, [...restoreGroupedChildren(group), ...added]);
-      if (amendFingerprint !== null && projectShapesFingerprint(shapesRef.current) !== amendFingerprint) return refuseOpenGroupStep(t("status.groupChanged"));
       const refused = ticketRefusalNow(addTicket);
       if (refused) return refuseOpenGroupStep(refused);
       if (!result.group) return refuseOpenGroupStep(result.failure);
@@ -14159,7 +14199,7 @@ export function LayerlingEditor({
         shapesRef.current.filter((shape) => !wanted.has(shape.id)).map((shape) => (shape.id === group.id ? regrouped : shape)),
         regrouped.id,
         message,
-        amendNewest,
+        amendNewest ? { finishes, refused: t("status.groupChanged") } : false,
         [{ kind: "regroup", from: [...wanted], to: [group.id] }],
       );
       if (held) return refuseOpenGroupStep(held);
@@ -14241,19 +14281,19 @@ export function LayerlingEditor({
    * every group does; the rebuild finishes the step that resized it, so one Undo takes both back. The groups found
    * the same way at once share one run, so MCP can wait for the run the editor starts for the same step.
    */
-  // L1-5 part 2 (P19): a STRICTER guard is KEPT for the keep-parts rebuild, by decision, for the reason given at the thread recut: it AMENDS THE NEWEST
-  // STEP (the resize it finishes). Class C, a documented exception in the ratchet.
+  // L1-6a (P20): as the thread recut: a TICKET (the document, the context, each group as it was resized, rebuilt under its own id; the triangle limit) and the
+  // STEP it finishes (marked once the resize's step is written); a step made during the wait refuses the rebuild, silently (the group stays stretched, as before
+  // when anything changed), and is never amended in the resize's place (L1-V88) nor followed by a step that throws the Redo away (L1-V89).
   const keptPartsRunsRef = useRef(new Map<string, Promise<void>>());
   const rebuildKeepingParts = useCallback((groups: readonly WorkplaneShape[]): Promise<void> => {
     const key = groups.map((group) => [group.id, shapeWidth(group), group.height, shapeDepth(group), group.groupedBaseWidth, group.groupedBaseHeight, group.groupedBaseDepth].join(":")).join("|");
     const running = keptPartsRunsRef.current.get(key);
     if (running) return running;
-    const sourceProjectId = projectInfoRef.current.projectId;
-    const startedContext = contextActivation();
-    const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
+    const keepTicket = takeAsyncTicket("keep parts rebuild", groups.map((base) => ({ base, use: "rebuild" as const })), ["booleanTriangleLimit"]);
     const run = (async () => {
       // A drag writes its step just after it ends: the rebuild finishes that step, not the one before it.
       await new Promise((resolve) => window.setTimeout(resolve, 0));
+      const finishes = markHistoryStep(historyRef.current, historyIndexRef.current);
       const replacements = new Map<string, WorkplaneShape>();
       let failure = "";
       let mergeWarning = "";
@@ -14271,22 +14311,21 @@ export function LayerlingEditor({
         if (kept.shrunk > 0) shrunkName ||= displayShapeName(group);
         shrunkCount += kept.shrunk;
       }
-      if (projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext)) return;
       // A group that could not be built again stays stretched, and the notice says why.
       const message = failure || mergeWarning || (shrunkCount > 0 ? t("status.groupPartsShrunk", { name: shrunkName, count: shrunkCount }) : "");
       if (replacements.size === 0) {
         if (message) setNotice(message);
         return;
       }
-      editAfterWait("C", "keep parts rebuild", (current) => ({
-        shapes: current.map((shape) => replacements.get(shape.id) ?? shape),
+      editWithTicket(keepTicket, (current, write) => ({
+        shapes: current.map((shape) => (replacements.has(shape.id) ? write.rebuild(shape.id, replacements.get(shape.id)!) : shape)),
         message: message || undefined,
-        amendNewest: true,
-      }));
+        amends: { finishes, refused: "" },
+      }), { refusalText: () => "" });
     })().finally(() => keptPartsRunsRef.current.delete(key));
     keptPartsRunsRef.current.set(key, run);
     return run;
-  }, [rebuildGroupFromParts, editAfterWait]);
+  }, [rebuildGroupFromParts, editWithTicket, takeAsyncTicket]);
 
   /** A hull built again with its parts' holes kept open or filled (Discussion #1440), as one step. */
   const setHullKeepHoles = useCallback(async (hullId: string, keepHoles: boolean): Promise<{ ok: true; hull: WorkplaneShape } | { ok: false; message: string }> => {

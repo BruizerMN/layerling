@@ -1,5 +1,7 @@
 import type { WorkplaneNote, WorkplaneShape } from "@/types/layerling";
 import { canonicalizeShape } from "@/lib/workplaneShapes";
+import { canonicalizeChanged } from "@/lib/document/canonicalOnce";
+import { changedFields } from "@/lib/document/asyncTicket";
 import { normalizeNotes, notesSignature } from "@/lib/workplaneNotes";
 import {
   normalizePlacementWorkplane,
@@ -368,7 +370,10 @@ export function editorHistoryEntry(
   workplane?: PlacementWorkplane,
   at?: number,
 ): EditorHistoryEntry {
-  const canonicalShapes = shapes.map(canonicalizeShape);
+  // L1-6a (P20, the A2 identity invariant): an entry holds the document's own canonical objects, not copies of them, so Undo and Redo bring back the very
+  // objects of the step (its groups, their parts arrays at every depth, their meshes). A shape not yet canonical is canonicalized here, once, and is canonical
+  // from then on (`canonicalizeChanged`); canonicalizing a canonical shape again would give an equal copy, and the same fingerprint.
+  const canonicalShapes = shapes.map(canonicalizeChanged);
   const validSelection = selectedIds.filter((id, index) => selectedIds.indexOf(id) === index && canonicalShapes.some((shape) => shape.id === id));
   const canonicalNotes = normalizeNotes(notes);
   const normalizedWorkplane = workplane ? normalizePlacementWorkplane(workplane) : undefined;
@@ -505,6 +510,93 @@ export type KeyRun = { key: string; at: number; entry: unknown };
 
 export function continuesKeyRun(run: KeyRun | null, key: string, now: number, currentEntry: unknown, currentIsNewest: boolean) {
   return run !== null && run.key === key && currentIsNewest && currentEntry !== undefined && run.entry === currentEntry && now - run.at <= KEY_RUN_GAP_MS;
+}
+
+/**
+ * L1-6a (P20): A STEP OF THE HISTORY AS AN AMENDMENT NAMES IT. A command that FINISHES the step it made, after a wait (the keep-parts rebuild, the thread
+ * recut, Add to group after Take out), marks that step when it starts and amends it only if it is still THE step: the current one, the newest one, and the
+ * same step (made at the same time, with the same content). A step added after it, an Undo, a Redo to another step, a branch, another history (a group
+ * editing session's, a document opened in its place) all end it. A rewrite that is not a new step (the selection it records, a plate layout stamped on it)
+ * does not. The mark says nothing about the document: the command's ticket and the boundary's checks judge that, every time; this only says whether amending
+ * is still the appropriate way to write.
+ */
+export type HistoryStepMark = { readonly index: number; readonly length: number; readonly at: number | undefined; readonly fingerprint: string };
+
+export function markHistoryStep(entries: readonly EditorHistoryEntry[], index: number): HistoryStepMark | null {
+  const entry = entries[index];
+  return entry ? { index, length: entries.length, at: entry.at, fingerprint: entry.fingerprint } : null;
+}
+
+/** Whether the step `mark` names may be FINISHED now: it is the current step, the newest one, and the same step (see `HistoryStepMark`). */
+export function finishesHistoryStep(mark: HistoryStepMark | null, entries: readonly EditorHistoryEntry[], index: number): boolean {
+  if (!mark || mark.index !== mark.length - 1) return false;
+  const entry = entries[index];
+  return Boolean(entry) && index === mark.index && entries.length === mark.length && entry.at === mark.at && entry.fingerprint === mark.fingerprint;
+}
+
+/** Whether `entry` records `shape` exactly as it is (by id, every field). */
+export function entryRecords(entry: EditorHistoryEntry | undefined, shape: WorkplaneShape): boolean {
+  const recorded = entry?.shapes.find((candidate) => candidate.id === shape.id);
+  return Boolean(recorded) && (recorded === shape || changedFields(recorded!, shape).length === 0);
+}
+
+/**
+ * L1-6a: THE CURRENT STEP NORMALIZED IN PLACE (the hollowed-body rebuild). A hollowed body that was resized is hollowed again in the background; its result
+ * is what the step should have held all along, so it replaces the body IN the current step (wherever that step stands: after an Undo to it, the Redo after
+ * it stays as it was) instead of adding a step (Undo could never keep the stale body: the rebuild would run again). Only if the current step records the body
+ * exactly as the rebuild read it (`base`); null otherwise (nothing is written). The replacement keeps when the step was made and its plate layout: before,
+ * the rewrite dropped the plate layout, and Undo or Redo to that step then left the plates as they were (L1-V90). Every other entry is the same object.
+ */
+export function amendCurrentEntry(
+  entries: readonly EditorHistoryEntry[],
+  index: number,
+  base: WorkplaneShape,
+  rebuild: (entry: EditorHistoryEntry) => EditorHistoryEntry,
+): EditorHistoryEntry[] | null {
+  const current = entries[index];
+  if (!current || !entryRecords(current, base)) return null;
+  const made = rebuild(current);
+  const timed: EditorHistoryEntry = typeof current.at === "number" ? { ...made, at: current.at } : made;
+  const amended = withPlateLayout(timed, current.plateLayout);
+  return entries.map((entry, at) => (at === index ? amended : entry));
+}
+
+/**
+ * L1-6a (P20): WHAT UNDO AND REDO WRITE, from the entry alone, for both directions (one function; before, Undo and Redo each restored every part by hand).
+ * The shapes are the entry's own objects (A2: restored historical objects, not equal copies); the selection keeps only objects the entry holds; the
+ * elevation follows the workplane (a face workplane has none); the plate layout is the entry's (none for a state read from a file: the plates stay as they
+ * are); the Visual Groups membership changes to take back (Undo) or bring again (Redo) are those of the step crossed.
+ */
+export type HistoryRestoration = {
+  index: number;
+  entry: EditorHistoryEntry;
+  shapes: WorkplaneShape[];
+  selectedIds: string[];
+  notes: WorkplaneNote[];
+  placementWorkplane: PlacementWorkplane;
+  placementElevation: number;
+  plateLayout: PlateLayout | undefined;
+  membership: { entry: EditorHistoryEntry; direction: "undo" | "redo" };
+};
+
+export function restorationOf(entries: readonly EditorHistoryEntry[], from: number, to: number): HistoryRestoration {
+  const entry = entries[to];
+  const shapes = (entry?.shapes ?? []).map(canonicalizeChanged);
+  const selectedIds = (entry?.selectedIds ?? []).filter((id) => shapes.some((shape) => shape.id === id));
+  const placementWorkplane = normalizePlacementWorkplane(entry?.placementWorkplane);
+  const horizontal = Math.abs(placementWorkplane.normal.x) < 1e-6 && Math.abs(placementWorkplane.normal.y - 1) < 1e-6 && Math.abs(placementWorkplane.normal.z) < 1e-6;
+  const direction = to < from ? "undo" : "redo";
+  return {
+    index: to,
+    entry,
+    shapes,
+    selectedIds,
+    notes: normalizeNotes(entry?.notes),
+    placementWorkplane,
+    placementElevation: horizontal ? placementWorkplane.origin.y : 0,
+    plateLayout: entry?.plateLayout,
+    membership: { entry: direction === "undo" ? entries[from] : entry, direction },
+  };
 }
 
 /**

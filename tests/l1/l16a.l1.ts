@@ -240,3 +240,43 @@ describe("Take out and into another group: Add to group amends the take-out only
     expect(stable(state().shapes)).toBe(afterRelease);
   });
 });
+
+describe("thread recut: the recut amends the resize only while the resize is still the step it finishes", () => {
+  /** A plate with a tapped hole (a thread made a hole), grouped: resizing the group cuts it again from its parts (Discussion #1066). */
+  async function threadedPlate() {
+    await opened([box("P", { width: 60, size: 60, depth: 40, height: 6 }), box("T", { kind: "thread", hole: true, threadDiameter: 6, threadPitch: 1, width: 6, depth: 6, size: 6, height: 6 }), box("X", { x: 120 })], ["P", "T"]);
+    ribbon("group");
+    await app.settle(GEOMETRY);
+    const group = state().shapes.find((shape) => shape.groupedShapes?.length)!;
+    objects("rename", { id: group.id, name: "G" });
+    await app.settle(300);
+    return named("G")!.id;
+  }
+  it("nothing in between: the recut finishes the resize, and one Undo takes both back", async () => {
+    const id = await threadedPlate();
+    const before = persistent(state());
+    const steps = state().history.length;
+    arm();
+    gate.calls = 0;
+    app.inspector(id, "width", "setValue", { text: "90" });
+    await app.settle(600);
+    expect(gate.calls).toBeGreaterThan(0);
+    await release();
+    expect(state().history.length).toBe(steps + 1);
+    await app.undo();
+    expect(persistent(state())).toBe(before);
+  });
+  it("a plate added during the wait: the recut does not amend it, and one Undo takes back only the plate", async () => {
+    const id = await threadedPlate();
+    arm();
+    app.inspector(id, "width", "setValue", { text: "90" });
+    await app.settle(600);
+    h().plateAdd();
+    await app.settle(400);
+    await release();
+    const afterRelease = stable(state().shapes);
+    await app.undo();
+    expect(plates()).toBeLessThan(2);
+    expect(stable(state().shapes)).toBe(afterRelease);
+  });
+});
