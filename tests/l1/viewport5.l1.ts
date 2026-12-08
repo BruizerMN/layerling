@@ -318,13 +318,15 @@ describe("Arrange", () => {
     await app.undo();
     expect(await scene()).not.toBe(arranged); // the one step it made is the one Undo takes back
   });
-  it("Undo takes the objects back; the plates stay named (they are the design's settings, not a history step)", async () => {
+  // CHANGED BY DECISION (P18, Bill 2026-12-07): until 0161 the plates Arrange added stayed after Undo (a document setting outside the history step). P18
+  // made plate operations atomic: the plates Arrange adds are part of its step, and Undo takes them away with the bodies (`platesTx.l1.ts`, L1-V83).
+  it("Undo takes the objects back AND the plates Arrange added (one step, P18)", async () => {
     app = await App.open(big(3));
     app.send("ribbon.native", { enabled: true });
     await app.settle(400);
     await settled(() => h().arrange(), 800);
     await app.undo();
     expect((await scene()).startsWith("P0@0,0 w150")).toBe(true);
-    expect(await plates()).toEqual(["", "", ""]);
+    expect(await plates()).toBeNull();
   });
 });

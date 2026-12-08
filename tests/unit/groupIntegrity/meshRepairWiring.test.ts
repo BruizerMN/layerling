@@ -24,7 +24,11 @@ describe("Repair Open Meshes wiring", () => {
     expect((body.match(/commitShapes\(/g) ?? []).length).toBe(0);
     expect((body.match(/editAfterWait\(/g) ?? []).length).toBe(1);
     expect(body).toContain("current === source ? { shapes: applied.shapes } : null");
-    expect(body).toContain("if (!apply || scan.repairs.size === 0) return { ok: true, report };");
+    // L1-5 (P18): the read-only scan returns before anything is written, after recording what it described; a confirmed repair must find exactly that.
+    expect(body).toMatch(/if \(!apply\) \{\s*meshRepairDescribedRef\.current = [^;]+;\s*return \{ ok: true, report \};\s*\}/);
+    expect(body).toContain("if (scan.repairs.size === 0) return { ok: true, report };");
+    expect(body).toContain("asked.keys !== described.keys");
+    expect(body).toContain("t(\"status.meshRepairChangedSinceAsked\")");
     expect(body).toContain("shapesRef.current !== source");
     expect(body).toContain("createKernelMeshCheck");
   });
