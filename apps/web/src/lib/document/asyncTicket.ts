@@ -12,6 +12,11 @@
  *      "consume" it is taken away or replaced by other objects. ANY change of it during the wait refuses: what the person changed would be lost with it.
  *    What an operand's result does NOT depend on is said by the command, per operand (`compatible`): fields whose change cannot make the result wrong. The
  *    always-compatible fields are what no geometry depends on (name, colour, visibility, see-through, the locks: a lock is judged by the boundary itself).
+ *    L1-5 part 2 (P19): what the computation READS is not the same as what its result WRITES. A command that copies an operand's name or colour into what it
+ *    makes (a hole named after the punch, a body in the source's colour) READS those fields: it names them (`reads`), and they leave the compatible set,
+ *    so a change of them during the wait refuses instead of being merged (a three-way merge alone would keep the new name on the operand and the old one in
+ *    the copy). Every field that is neither compatible nor written is a dependency by default: a command must say what it does NOT read, never the reverse.
+ *  - the document SETTINGS the computation read (`settings`: e.g. the triangle limit of a Boolean, the printer a plate is split for): any change refuses.
  *
  * The ticket never retargets: it names its operands by id, and a missing operand refuses. Selection changes are not dependencies (the command acts on what it
  * captured). Superseding requests stay the command's own (a latest-request token), the ticket adds the document, context and operand protections to them.
@@ -21,16 +26,26 @@ import type { WorkplaneShape } from "@/types/layerling";
 export type DocumentIdentity = { readonly store: object; readonly replacements: number };
 export type OperandUse = "input" | "rebuild" | "consume";
 export type TicketOperand = { readonly id: string; readonly base: WorkplaneShape; readonly use: OperandUse; readonly compatible: ReadonlySet<string> };
-export type AsyncTicket = { readonly label: string; readonly document: DocumentIdentity; readonly context: number; readonly operands: readonly TicketOperand[] };
+export type AsyncTicket = {
+  readonly label: string;
+  readonly document: DocumentIdentity;
+  readonly context: number;
+  readonly operands: readonly TicketOperand[];
+  /** Document settings the computation read, with the values it read (L1-5 part 2). */
+  readonly settings: Readonly<Record<string, unknown>>;
+};
 
 /** Fields no asynchronous result depends on: what an object is called, its colour, whether it is shown or see-through, and its locks (judged by the boundary). */
 export const ALWAYS_COMPATIBLE: readonly string[] = ["name", "color", "hidden", "transparent", "locked", "shapeLocked"];
+/** The display fields a command COPIES when it copies an operand into what it makes (L1-5 part 2: `reads` for such an operand). */
+export const COPIED_DISPLAY_FIELDS: readonly string[] = ["name", "color", "hidden", "transparent"];
 /** Where an object stands: compatible for a result built in the object's own frame (a QR code, a board, an icon) and placed by the object's own fields. */
 export const PLACEMENT_FIELDS: readonly string[] = ["x", "z", "elevation", "rotation", "rotationX", "rotationZ"];
 
 export type TicketRefusal =
   | { reason: "document" }
   | { reason: "context" }
+  | { reason: "settings"; keys: string[] }
   | { reason: "gone"; id: string }
   | { reason: "changed"; id: string; fields: string[] }
   | { reason: "conflict"; id: string; fields: string[] };
@@ -47,27 +62,37 @@ export function takeTicket(
   label: string,
   document: DocumentIdentity,
   context: number,
-  operands: ReadonlyArray<{ base: WorkplaneShape; use: OperandUse; compatible?: readonly string[] }>,
+  operands: ReadonlyArray<{ base: WorkplaneShape; use: OperandUse; compatible?: readonly string[]; reads?: readonly string[] }>,
+  settings: Readonly<Record<string, unknown>> = {},
 ): AsyncTicket {
   return {
     label,
     document,
     context,
-    operands: operands.map((operand) => ({
-      id: operand.base.id,
-      base: operand.base,
-      use: operand.use,
-      compatible: new Set(operand.use === "consume" ? [] : [...ALWAYS_COMPATIBLE, ...(operand.compatible ?? [])]),
-    })),
+    operands: operands.map((operand) => {
+      const read = new Set(operand.reads ?? []);
+      const compatible = operand.use === "consume" ? [] : [...ALWAYS_COMPATIBLE, ...(operand.compatible ?? [])].filter((field) => !read.has(field));
+      return { id: operand.base.id, base: operand.base, use: operand.use, compatible: new Set(compatible) };
+    }),
+    settings: { ...settings },
   };
 }
 
 /**
  * Judges the ticket against the document as it is now. Null: every dependency holds (a "rebuild" operand may have compatible changes, which `rebuilt` keeps).
  */
-export function judgeTicket(ticket: AsyncTicket, now: { document: DocumentIdentity; context: number; shapes: readonly WorkplaneShape[] }): TicketRefusal | null {
+export function judgeTicket(
+  ticket: AsyncTicket,
+  now: { document: DocumentIdentity; context: number; shapes: readonly WorkplaneShape[]; settings?: Readonly<Record<string, unknown>> },
+): TicketRefusal | null {
   if (now.document.store !== ticket.document.store || now.document.replacements !== ticket.document.replacements) return { reason: "document" };
   if (now.context !== ticket.context) return { reason: "context" };
+  const settingKeys = Object.keys(ticket.settings);
+  if (settingKeys.length) {
+    // A ticket that read settings is judged against them; a judge that cannot say what they are now refuses (never assumed unchanged).
+    const changed = settingKeys.filter((key) => !now.settings || !same(now.settings[key], ticket.settings[key]));
+    if (changed.length) return { reason: "settings", keys: changed };
+  }
   const byId = new Map(now.shapes.map((shape) => [shape.id, shape]));
   for (const operand of ticket.operands) {
     const current = byId.get(operand.id);

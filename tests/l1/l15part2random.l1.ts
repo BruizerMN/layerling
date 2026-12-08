@@ -72,17 +72,20 @@ describe("L1-5 part 2 randomized: Group against an independent model", () => {
       const b = pick(free.filter((o) => o !== a));
       const operands = loose.filter((o) => o === a || o === b);
       const others = loose.filter((o) => o !== a && o !== b);
-      const event = EVENTS[Math.floor(random() * EVENTS.length)];
-      const target = event.endsWith("Operand") ? pick(operands) : pick(others);
+      const drawn = EVENTS[Math.floor(random() * EVENTS.length)];
+      // The edit made during the wait targets an object that is not locked: what Lock Object refuses is its own policy (family1-6, platesTx), not this model's.
+      const unlockedOthers = others.filter((o) => !o.locked);
+      const target = drawn.endsWith("Operand") ? pick(operands) : unlockedOthers.length ? pick(unlockedOthers) : undefined;
+      const event = target || drawn === "none" ? drawn : "none";
       app.select(a.id, b.id);
       await app.settle(400);
       gate.wait = new Promise<void>((resolve) => { gate.open = resolve; });
       app.send("ribbon.invoke", { toolId: "group" });
       await app.settle(300);
-      if (event.startsWith("rename")) { target.name = `${target.id}${step}`; app.rename(target.id, target.name); steps += 1; }
-      if (event.startsWith("move")) { target.x += 5; app.inspector(target.id, "positionX", "setValue", { text: String(target.x) }); steps += 1; }
-      if (event.startsWith("lock")) { target.locked = true; app.setLocked(target.id, true); steps += 1; }
-      if (event.startsWith("delete")) { app.select(target.id); app.command("edit.delete"); loose = loose.filter((o) => o !== target); steps += 1; }
+      if (target && event.startsWith("rename")) { target.name = `${target.id}${step}`; app.rename(target.id, target.name); steps += 1; }
+      if (target && event.startsWith("move")) { target.x += 5; app.inspector(target.id, "positionX", "setValue", { text: String(target.x) }); steps += 1; }
+      if (target && event.startsWith("lock")) { target.locked = true; app.setLocked(target.id, true); steps += 1; }
+      if (target && event.startsWith("delete")) { app.select(target.id); app.command("edit.delete"); loose = loose.filter((o) => o !== target); steps += 1; }
       await app.settle(400);
       gate.open!();
       gate.wait = null;

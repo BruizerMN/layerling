@@ -52,6 +52,25 @@ describe("L1 ratchet", () => {
   it("asyncFinalCommits: every asynchronous final write behind the boundary is listed with its L1-5 class, exactly", () => {
     expect(handed.asyncFinalCommits).toEqual(stat.asyncFinalCommits ?? []);
   });
+  // L1-5 part 2 (P19): the whole-project fingerprint is the over-broad guard the dependency tickets replace. Shrinks only; each one left has its reason.
+  it("wholeProjectFingerprints: nothing new, nothing listed that is gone, and each one left has its reason", () => {
+    expect(handed.wholeProjectFingerprints.filter((item) => !(stat.wholeProjectFingerprints ?? []).includes(item)), "a new whole-project guard: give the command a dependency ticket (asyncTicket.ts)").toEqual([]);
+    expect((stat.wholeProjectFingerprints ?? []).filter((item: string) => !handed.wholeProjectFingerprints.includes(item)), "resolved: remove from violations.json").toEqual([]);
+    expect((stat.wholeProjectFingerprints ?? []).filter((item: string) => !stat.wholeProjectFingerprintReasons?.[item]), "every one left is named WITH its reason").toEqual([]);
+  });
+  it("the fingerprint census sees a whole-project guard, and not a per-object one (control)", () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "l1-fingerprint-"));
+    writeFileSync(path.join(directory, "New.tsx"), `export function Editor() {
+      const whole = async () => { const before = projectShapesFingerprint(shapesRef.current); await work(); return before === projectShapesFingerprint(shapesRef.current); };
+      const one = (shape) => projectShapesFingerprint([shape]);
+      const bridge = () => projectShapesFingerprint(currentShapes());
+    }`);
+    try {
+      expect(handOffs(["New.tsx"], directory).wholeProjectFingerprints).toEqual(["New.tsx: bridge (whole project)", "New.tsx: whole (whole project)", "New.tsx: whole (whole project) (2)"]);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
   it("the hand-off census sees a handed-in scene, an adapter and a stale hand-off", () => {
     const directory = mkdtempSync(path.join(tmpdir(), "l1-handoff-"));
     writeFileSync(path.join(directory, "New.tsx"), `export function Editor({ editShapes, editAfterWait }) {
@@ -68,6 +87,8 @@ describe("L1 ratchet", () => {
       handedInScenes: ["New.tsx: adapter -> editShapes (scene handed in, adapter)", "New.tsx: outside -> editShapes (scene handed in)"],
       staleHandOffs: ["New.tsx: run -> adapter (scene assigned before an await; line 6)"],
       asyncFinalCommits: ["New.tsx: tail -> editAfterWait [D]"],
+      // L1-5 part 2: the fixture compares no whole-project fingerprint (the fingerprint census has its own control below).
+      wholeProjectFingerprints: [],
     });
     rmSync(directory, { recursive: true });
   });

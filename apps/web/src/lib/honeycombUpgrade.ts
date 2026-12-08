@@ -20,8 +20,9 @@ import type { WorkplaneShape } from "@/types/layerling";
  *  - "metadata":    the honeycomb carries something the group would not (paint, a texture, edge treatments, formulas...);
  *  - "noCells":     no cell fits (the hole pattern makes nothing);
  *  - "unverified":  the independent check failed (a defect: the original is kept).
+ *  - "changed":     (L1-5 part 2) the honeycomb was edited while its upgrade was built: it stays as the person left it.
  */
-export type HoneycombKeptReason = "halfCells" | "orientation" | "metadata" | "noCells" | "unverified";
+export type HoneycombKeptReason = "halfCells" | "orientation" | "metadata" | "noCells" | "unverified" | "changed";
 
 /** What the honeycomb itself is, and what the upgrade carries over to the group. Any other field with a value keeps the honeycomb ("metadata"). */
 const GEOMETRY_KEYS = new Set(["id", "kind", "x", "z", "elevation", "size", "width", "depth", "height", "rotation", "rotationX", "rotationZ", "mirrorX", "mirrorY", "mirrorZ", "honeycombCellSize", "honeycombWallThickness", "honeycombFrameWidth", "hole"]);

@@ -2396,6 +2396,7 @@ export const MESSAGES_CS: Record<MessageKey, string> = {
   "status.asyncDocumentChanged": "The document changed while this was being made (it was replaced, reverted or reopened), so the result was not applied.",
   "status.asyncOperandGone": "What this was made for is no longer in the design, so the result was not applied.",
   "status.asyncOperandChanged": "{name} changed while this was being made, so the result was not applied. Try again.",
+  "status.asyncSettingsChanged": "A setting this used was changed while it was being made, so the result was not applied. Try again.",
   "status.documentWideBlocked": "This changes the whole design, so it is unavailable while a group is being edited",
   "status.contextMixedAction": "Some of these objects are outside the group being edited, so nothing was changed",
   "status.historyViewEmpty": "Zatím není žádný dřívější stav",

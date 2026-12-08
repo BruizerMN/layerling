@@ -172,6 +172,7 @@ export const NOTICE_ERROR_KEYS: readonly string[] = [
   "status.asyncDocumentChanged",
   "status.asyncOperandGone",
   "status.asyncOperandChanged",
+  "status.asyncSettingsChanged",
   "status.plateRemoveLocked",
   "status.paintNeedsSolid",
   "status.paintNothing",

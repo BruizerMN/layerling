@@ -262,12 +262,18 @@ export function wholeSceneWriters(root = path.join(ROOT, "apps/web/src")): strin
  */
 const BOUNDARY = new Set(["editShapes", "editHeld", "editAfterWait", "editWithTicket"]);
 
-export interface HandOffs { handedInScenes: string[]; staleHandOffs: string[]; asyncFinalCommits: string[] }
+/**
+ * L1-5 part 2 (P19): `wholeProjectFingerprints` lists every comparison of the WHOLE project's fingerprint (`projectShapesFingerprint(shapesRef.current)` or
+ * the AI bridge's `currentShapes()`) by the function it is in: the conservative guard L1-5 replaces with dependency tickets. What is left is listed with its
+ * reason (a stricter guard kept by decision, a test that is not a guard, the development-only AI bridge); nothing may be added without one.
+ */
+export interface HandOffs { handedInScenes: string[]; staleHandOffs: string[]; asyncFinalCommits: string[]; wholeProjectFingerprints: string[] }
 
 export function handOffs(files: readonly string[] = CENSUS_FILES, rootDir = ROOT): HandOffs {
   const handed: string[] = [];
   const stale: string[] = [];
   const asyncCommits: string[] = [];
+  const fingerprints: string[] = [];
   for (const relative of files) {
     const file = path.join(rootDir, relative);
     const text = readFileSync(file, "utf8");
@@ -450,10 +456,18 @@ export function handOffs(files: readonly string[] = CENSUS_FILES, rootDir = ROOT
       ts.forEachChild(node, visitCalls);
     };
     visitCalls(source);
+    const visitFingerprints = (node: ts.Node) => {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "projectShapesFingerprint" && node.arguments[0]) {
+        const argument = node.arguments[0].getText(source);
+        if (argument === "shapesRef.current" || argument === "currentShapes()") fingerprints.push(`${short}: ${owner(node)} (whole project)`);
+      }
+      ts.forEachChild(node, visitFingerprints);
+    };
+    visitFingerprints(source);
   }
   const numbered = (items: string[]) => {
     const seen = new Map<string, number>();
     return items.map((item) => { const n = (seen.get(item) ?? 0) + 1; seen.set(item, n); return n === 1 ? item : `${item} (${n})`; }).sort();
   };
-  return { handedInScenes: numbered(handed), staleHandOffs: stale.sort(), asyncFinalCommits: numbered(asyncCommits) };
+  return { handedInScenes: numbered(handed), staleHandOffs: stale.sort(), asyncFinalCommits: numbered(asyncCommits), wholeProjectFingerprints: numbered(fingerprints) };
 }

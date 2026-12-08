@@ -104,7 +104,7 @@ import { normalizeStencilBridgeTool, readStencilBridgeToolSettings, stencilBridg
 import { faceToolBody } from "@/lib/faceToolBody";
 import { DEFAULT_HOLE_PATTERN, holeTiltRadians, normalizeHolePattern, type HolePatternSettings } from "@/lib/holePattern";
 import { holePatternCustomFootprint, holePatternScrewPatch, holePatternScrewSizes, holePatternShapes, isRoundWallFace, readHolePatternFace, readPerforableFace, type HolePatternFace, type PerforableFace } from "@/lib/holePatternShapes";
-import { judgeTicket, rebuilt, takeTicket, PLACEMENT_FIELDS, type AsyncTicket, type OperandUse, type TicketRefusal } from "@/lib/document/asyncTicket";
+import { judgeTicket, rebuilt, takeTicket, COPIED_DISPLAY_FIELDS, PLACEMENT_FIELDS, type AsyncTicket, type OperandUse, type TicketRefusal } from "@/lib/document/asyncTicket";
 import { faithfulHoneycombParts, honeycombUpgradeHolds, upgradedHoneycomb, type HoneycombKeptReason } from "@/lib/honeycombUpgrade";
 import { groupNeedsThreadRecut, placeRecutGroup, threadRecutParts } from "@/lib/groupThreadRecut";
 import { groupsStretchedInstead, groupsToKeepParts, keptPartsForResize, placeKeptPartsGroup } from "@/lib/groupKeepParts";
@@ -506,7 +506,12 @@ type SplitSession = {
   rotation: SplitRotation;
   position: number;
   pivot: [number, number, number];
-  sourceFingerprint: string;
+  /**
+   * L1-5 part 2 (P19): the split's DEPENDENCY TICKET, taken when the session opens: the document, the context, and the bodies to split, CONSUMED (the
+   * parts replace them; the plane was laid through them). Before: a whole-project fingerprint, so that ANY edit anywhere (a rename of another object)
+   * closed the session and threw a running split away.
+   */
+  ticket: AsyncTicket;
   /** Build 0130: the activation of the editing context the split began in. */
   startedContext: number;
   busy: boolean;
@@ -5432,12 +5437,13 @@ export function LayerlingEditor({
     const sameTargets = splitSession.targetIds.length === selectedIds.length
       && splitSession.targetIds.every((id) => selectedIds.includes(id))
       && splitTargetShapes.length === splitSession.targetIds.length;
-    const sceneUnchanged = projectShapesFingerprint(shapes) === splitSession.sourceFingerprint;
-    if (sameTargets && sceneUnchanged) return;
+    // L1-5 part 2: the split's own dependencies hold (its bodies as they were, the document, the context); an edit elsewhere leaves the session open.
+    const dependenciesHold = judgeTicket(splitSession.ticket, { document: { store: documentStore, replacements: documentStore.replacements }, context: contextGenerationRef.current, shapes: documentStore.state.shapes, settings: documentStore.state.workspace }) === null;
+    if (sameTargets && dependenciesHold) return;
     splitRunRef.current += 1;
     setSplitSession(null);
     setNotice(t("status.splitCancelledChanged"));
-  }, [selectedIds, shapes, splitSession, splitTargetShapes.length]);
+  }, [documentStore, selectedIds, shapes, splitSession, splitTargetShapes.length]);
 
   const syncProjectShapes = useCallback(
     (nextShapes: WorkplaneShape[], force = false) => {
@@ -6137,12 +6143,20 @@ export function LayerlingEditor({
    * L1-5 (P18): an asynchronous command's DEPENDENCY TICKET (lib/document/asyncTicket.ts), taken before its wait: the document (this store, not replaced
    * since), the editing context, and each operand as the result is built from it, with how the command uses it and what its result does not depend on.
    */
-  const takeAsyncTicket = useCallback((label: string, operands: ReadonlyArray<{ base: WorkplaneShape; use: OperandUse; compatible?: readonly string[] }>): AsyncTicket => (
-    takeTicket(label, { store: documentStore, replacements: documentStore.replacements }, contextGenerationRef.current, operands)
+  const takeAsyncTicket = useCallback((
+    label: string,
+    operands: ReadonlyArray<{ base: WorkplaneShape; use: OperandUse; compatible?: readonly string[]; reads?: readonly string[] }>,
+    // L1-5 part 2 (P19): the document settings the computation reads, recorded with the values it reads (the editor's own copy of the settings, which is
+    // what the computation is handed); judged against the document's settings at the final write.
+    settings: ReadonlyArray<keyof WorkplaneWorkspaceSettings> = [],
+  ): AsyncTicket => (
+    takeTicket(label, { store: documentStore, replacements: documentStore.replacements }, contextGenerationRef.current, operands,
+      Object.fromEntries(settings.map((key) => [key, workspaceSettingsRef.current[key]])))
   ), [documentStore]);
   const ticketRefusalText = useCallback((refusal: TicketRefusal, current: readonly WorkplaneShape[]): string => {
     if (refusal.reason === "document") return t("status.asyncDocumentChanged");
     if (refusal.reason === "context") return t("status.contextChanged");
+    if (refusal.reason === "settings") return t("status.asyncSettingsChanged");
     const shape = current.find((entry) => entry.id === refusal.id);
     return refusal.reason === "gone" ? t("status.asyncOperandGone") : t("status.asyncOperandChanged", { name: shape ? displayShapeName(shape) : refusal.id });
   }, []);
@@ -6155,7 +6169,7 @@ export function LayerlingEditor({
    */
   const editWithTicketNow = useCallback((ticket: AsyncTicket, compose: (current: readonly WorkplaneShape[], write: { rebuild: (id: string, result: WorkplaneShape) => WorkplaneShape }, selected: readonly string[]) => EditPlan): EditOutcome => (
     editAfterWait("T", ticket.label, (current, selected) => {
-      const refusal = judgeTicket(ticket, { document: { store: documentStore, replacements: documentStore.replacements }, context: contextGenerationRef.current, shapes: current });
+      const refusal = judgeTicket(ticket, { document: { store: documentStore, replacements: documentStore.replacements }, context: contextGenerationRef.current, shapes: current, settings: documentStore.state.workspace });
       if (refusal) return { refused: ticketRefusalText(refusal, current), sticky: true };
       let conflict: TicketRefusal | null = null;
       const write = {
@@ -6181,6 +6195,30 @@ export function LayerlingEditor({
   ), [documentStore, editAfterWait, ticketRefusalText]);
   const editWithTicketRef = useRef(editWithTicketNow);
   editWithTicketRef.current = editWithTicketNow;
+  /**
+   * L1-5 part 2 (P19): the ticket judged NOW, outside a write: the refusal's text, or null. For a command that would otherwise go on with work its result can no
+   * longer be used for (a second kernel call after the first), and for the AI bridge's own final writes, which compose their scene in the same synchronous run.
+   * The final write of the editor's own paths is judged again inside the boundary (`editWithTicket`): this never replaces that.
+   */
+  const ticketRefusalNow = useCallback((ticket: AsyncTicket): string | null => {
+    const current = documentStore.state.shapes;
+    const refusal = judgeTicket(ticket, { document: { store: documentStore, replacements: documentStore.replacements }, context: contextGenerationRef.current, shapes: current, settings: documentStore.state.workspace });
+    return refusal ? ticketRefusalText(refusal, current) : null;
+  }, [documentStore, ticketRefusalText]);
+  /**
+   * L1-5 part 2: a REBUILT operand's result put onto the object as it is NOW (as `write.rebuild` does inside the boundary), for the two group-parts steps
+   * whose write (`commitGroupPartsStep`) takes a scene composed in the same synchronous run: the ticket is judged, then merged; a refusal's text otherwise.
+   */
+  const mergedRebuild = useCallback((ticket: AsyncTicket, id: string, result: WorkplaneShape): WorkplaneShape | string => {
+    const refused = ticketRefusalNow(ticket);
+    if (refused) return refused;
+    const current = documentStore.state.shapes;
+    const operand = ticket.operands.find((entry) => entry.id === id && entry.use === "rebuild");
+    const now = current.find((entry) => entry.id === id);
+    if (!operand || !now) return ticketRefusalText({ reason: "gone", id }, current);
+    const merged = rebuilt(operand, now, result);
+    return "conflict" in merged ? ticketRefusalText({ reason: "conflict", id, fields: merged.conflict }, current) : merged;
+  }, [documentStore, ticketRefusalNow, ticketRefusalText]);
   /** The same, stable: an asynchronous command's closure calls the boundary as it is when its wait ends, never one captured before. */
   const editWithTicket = useCallback((ticket: AsyncTicket, compose: (current: readonly WorkplaneShape[], write: { rebuild: (id: string, result: WorkplaneShape) => WorkplaneShape }, selected: readonly string[]) => EditPlan): EditOutcome => (
     editWithTicketRef.current(ticket, compose)
@@ -6357,24 +6395,24 @@ export function LayerlingEditor({
       setNotice(t("status.chooseEdgeFeature"), true);
       return;
     }
-    const startedContext = contextActivation();
-    const sourceFingerprint = projectShapesFingerprint([selectedShape]);
-    const sourceProjectId = projectInfoRef.current.projectId;
+    // L1-5 part 2 (P19): the body is REBUILT under its own id (the treatment taken back): a rename, colour or visibility change of it during the wait is kept
+    // (before: a per-object fingerprint refused even a rename); a change of anything else refuses. The triangle limit is read.
+    const removeTicket = takeAsyncTicket("remove edge treatment", [{ base: selectedShape, use: "rebuild" }], ["booleanTriangleLimit"]);
     const restored = await restoreEdgeTreatmentInShape(selectedShape, option.path, option.entryId, workspaceSettingsRef.current.booleanTriangleLimit);
     if (!restored) {
       setNotice(selectedEdgeFeatureCount > 0 ? t("status.edgeNoUndoHistory") : t("status.noEdgeFeature"));
       return;
     }
-    const currentTarget = shapesRef.current.find((shape) => shape.id === selectedShape.id);
-    if (projectInfoRef.current.projectId !== sourceProjectId || !currentTarget || projectShapesFingerprint([currentTarget]) !== sourceFingerprint || contextChanged(startedContext)) {
-      setNotice(t("status.edgeRemoveChanged"));
+    const refused = ticketRefusalNow(removeTicket);
+    if (refused) {
+      setNotice(refused, true);
       return;
     }
     // The Fillet or Chamfer tool stays open, so that several features can be taken back one after the other (#514).
     const openTool = edgeModifier ? { kind: edgeModifier.kind, amount: edgeModifier.amount, chamferAngle: edgeModifier.chamferAngle, endAmount: edgeModifier.endAmount ?? null, concave: edgeModifier.concave === true } : null;
     invalidateCadModifierSession();
-    const outcome = editAfterWait("C", "remove edge treatment", (current) => ({
-      shapes: current.map((shape) => shape.id === selectedShape.id ? restored.shape : shape),
+    const outcome = editWithTicket(removeTicket, (current, write) => ({
+      shapes: current.map((shape) => shape.id === selectedShape.id ? write.rebuild(selectedShape.id, restored.shape) : shape),
       selectedIds: [restored.shape.id],
     }));
     // A refused write (the boundary has said why) reopens nothing and claims nothing.
@@ -6388,7 +6426,7 @@ export function LayerlingEditor({
       setEdgeEditRound((round) => round + 1);
     }
     setNotice(t("status.removedFeature", { label: restored.label }));
-  }, [edgeModifier, invalidateCadModifierSession, selectedEdgeFeatureCount, selectedEdgeHistoryOptions, selectedShape, editAfterWait]);
+  }, [edgeModifier, invalidateCadModifierSession, selectedEdgeFeatureCount, selectedEdgeHistoryOptions, selectedShape, editWithTicket, takeAsyncTicket, ticketRefusalNow]);
 
   // "Edit" on a stored treatment (#227): it is taken back as in the list, and the tool opens again with
   // its value and its edges to change. A fillet or chamfer waits for the body to be there again first.
@@ -6406,22 +6444,21 @@ export function LayerlingEditor({
       setNotice(t("status.objectLocked"));
       return;
     }
-    const startedContext = contextActivation();
-    const sourceFingerprint = projectShapesFingerprint([selectedShape]);
-    const sourceProjectId = projectInfoRef.current.projectId;
+    // L1-5 part 2 (P19): as Remove (the body REBUILT under its own id; compatible edits kept).
+    const editTicket = takeAsyncTicket("edit edge treatment", [{ base: selectedShape, use: "rebuild" }], ["booleanTriangleLimit"]);
     const restored = await restoreEdgeTreatmentInShape(selectedShape, option.path, option.entryId, workspaceSettingsRef.current.booleanTriangleLimit);
     if (!restored) {
       setNotice(selectedEdgeFeatureCount > 0 ? t("status.edgeNoUndoHistory") : t("status.noEdgeFeature"));
       return;
     }
-    const currentTarget = shapesRef.current.find((shape) => shape.id === selectedShape.id);
-    if (projectInfoRef.current.projectId !== sourceProjectId || !currentTarget || projectShapesFingerprint([currentTarget]) !== sourceFingerprint || contextChanged(startedContext)) {
-      setNotice(t("status.edgeRemoveChanged"));
+    const refused = ticketRefusalNow(editTicket);
+    if (refused) {
+      setNotice(refused, true);
       return;
     }
     invalidateCadModifierSession();
-    const outcome = editAfterWait("C", "edit edge treatment", (current) => ({
-      shapes: current.map((shape) => shape.id === selectedShape.id ? restored.shape : shape),
+    const outcome = editWithTicket(editTicket, (current, write) => ({
+      shapes: current.map((shape) => shape.id === selectedShape.id ? write.rebuild(selectedShape.id, restored.shape) : shape),
       selectedIds: [restored.shape.id],
     }));
     // A refused write (the boundary has said why) reopens nothing and claims nothing.
@@ -6440,7 +6477,7 @@ export function LayerlingEditor({
       setEdgeEditRound((round) => round + 1);
     }
     setNotice(t("status.editingFeature", { label: restored.label }));
-  }, [invalidateCadModifierSession, selectedEdgeFeatureCount, selectedEdgeHistoryOptions, selectedShape, editAfterWait]);
+  }, [invalidateCadModifierSession, selectedEdgeFeatureCount, selectedEdgeHistoryOptions, selectedShape, editWithTicket, takeAsyncTicket, ticketRefusalNow]);
 
   /** The arrow keys' last step in the sketch; a run of presses is one step of its history (#370). */
   const sketchKeyRunRef = useRef<KeyRun | null>(null);
@@ -7471,6 +7508,9 @@ export function LayerlingEditor({
   const finishSketch = useCallback(async () => {
       const { profile: sketchProfile } = sketchStore.get();
     const startedContext = contextActivation();
+    // L1-5 part 2 (P19), assessed: the existing guard (the edited body must be the very object that was opened, by identity, and the context) is KEPT; it is
+    // stronger for the body than a field comparison. The ticket ADDS what it did not hold: the DOCUMENT (a new body is never added to another document, or to
+    // this one replaced while the extrusion ran) and the edited body CONSUMED (the same check, by fields, inside the boundary).
     // Drawn on the plate for a turned body: back into the body's frame, which it keeps.
     const turn = sketchEditTurnRef.current;
     // The notes are not part of the body's sketch: they become the body's own.
@@ -7478,6 +7518,7 @@ export function LayerlingEditor({
     const editedBody = editingSketchShapeId ? shapesRef.current.find((shape) => shape.id === editingSketchShapeId) ?? null : null;
     // A body baked by an edge treatment is built again where its sketch lay, turned as it was (#1006).
     const edited = editedBody ? sketchPoseOf(editedBody) : null;
+    const sketchTicket = takeAsyncTicket("finish sketch", editedBody ? [{ base: editedBody, use: "consume" }] : []);
     // Switched to another kind of body (#655): a new body of that kind takes the edited one's place.
     const switchedBody = edited && sketchOperationSwitchRef.current ? edited : null;
     const existing = switchedBody ? null : edited;
@@ -7550,7 +7591,7 @@ export function LayerlingEditor({
     // the body whose sketch this is must be the very one that was opened (stronger than an id; whether the sketch session already keeps every other edit
     // out during the build is L1-5's to verify, docs/L1-5-ASYNC-INVENTORY.md §D).
     const frame = sketchNotes ? sketchNoteFrame(resolved, sketchOperation, drawnProfile, sketchRevolveSettings) : null;
-    editAfterWait("D", "finish sketch", (current) => ({
+    editWithTicket(sketchTicket, (current) => ({
       shapes: edited ? current.map((shape) => (shape.id === edited.id ? resolved : shape)) : [...current, resolved],
       selectedIds: [resolved.id],
       message: edited
@@ -7571,7 +7612,7 @@ export function LayerlingEditor({
     sketchEditTurnRef.current = null;
     sketchOperationSwitchRef.current = null;
     setToolbarMode("geometry");
-  }, [activeSketchWorkplane, editingSketchShapeId, ontoActivePlate, shapes, sketchOperation, sketchProfile, sketchRevolveSettings, editAfterWait]);
+  }, [activeSketchWorkplane, editingSketchShapeId, ontoActivePlate, shapes, sketchOperation, sketchProfile, sketchRevolveSettings, editWithTicket, takeAsyncTicket]);
 
   useEffect(() => {
     if (!projectId) {
@@ -8727,7 +8768,7 @@ export function LayerlingEditor({
       rotation: plane.rotation,
       position: plane.position,
       pivot: plane.origin,
-      sourceFingerprint: projectShapesFingerprint(shapesRef.current),
+      ticket: takeAsyncTicket("split", selectedIds.map((id) => shapesRef.current.find((shape) => shape.id === id)).filter((shape): shape is WorkplaneShape => Boolean(shape)).map((base) => ({ base, use: "consume" as const }))),
       startedContext: contextActivation(),
       busy: false,
       error: null,
@@ -8737,7 +8778,7 @@ export function LayerlingEditor({
       stretch: DEFAULT_STRETCH_LENGTH,
     });
     setNotice(t("status.splitReady"));
-  }, [refuseLockedSelection, cancelSplit, canSplitSelection, invalidateCadModifierSession, selectedShapes, splitSession, refuseBodyLockedSelection]);
+  }, [refuseLockedSelection, cancelSplit, canSplitSelection, invalidateCadModifierSession, selectedIds, selectedShapes, splitSession, refuseBodyLockedSelection, takeAsyncTicket]);
 
   const changeSplitAxis = useCallback((axis: AlignAxis) => {
     const plane = modelSplitPlane(splitTargetPoints, axis);
@@ -8816,7 +8857,7 @@ export function LayerlingEditor({
   const [splitConnectorPreview, setSplitConnectorPreview] = useState<SplitConnectorPreviewState>({ state: "idle" });
   const splitConnectorAbortRef = useRef<AbortController | null>(null);
   const splitConnectorQuestion = splitSession && !splitSession.busy && splitSession.mode === "split" && splitSession.connectors.kind !== "none" && splitPlane
-    ? JSON.stringify([splitSession.connectors, splitPlane.normal, splitPlane.position, splitSession.targetIds, splitSession.sourceFingerprint])
+    ? JSON.stringify([splitSession.connectors, splitPlane.normal, splitPlane.position, splitSession.targetIds, splitSession.ticket.operands.map((operand) => operand.base.id)])
     : "";
   useEffect(() => {
     splitConnectorAbortRef.current?.abort();
@@ -8875,7 +8916,7 @@ export function LayerlingEditor({
       return splitProjectIdRef.current === sourceProjectId
         && currentSelection.length === session.targetIds.length
         && session.targetIds.every((id) => currentSelection.includes(id))
-        && projectShapesFingerprint(shapesRef.current) === session.sourceFingerprint
+        && ticketRefusalNow(session.ticket) === null
         && !contextChanged(session.startedContext);
     };
     if (!sourceContextIsCurrent()) {
@@ -8895,7 +8936,8 @@ export function LayerlingEditor({
     splitAbortRef.current = splitAbort;
     const stretch = session.mode === "stretch" ? session.stretch : undefined;
     const connectors = stretch !== undefined || session.connectors.kind === "none" ? undefined : session.connectors;
-    const outcome = await splitShapesByPlaneOffThread(splitTargetShapes, plane, () => splitRunRef.current === runId && sourceContextIsCurrent(), splitAbort.signal, connectors, stretch, rebuildStretchedGroupRef.current);
+    // The bodies split are the ticket's own (what it protects; equal to the document's while the ticket holds), never a render of them.
+    const outcome = await splitShapesByPlaneOffThread(session.ticket.operands.map((operand) => operand.base), plane, () => splitRunRef.current === runId && sourceContextIsCurrent(), splitAbort.signal, connectors, stretch, rebuildStretchedGroupRef.current);
     if (splitRunRef.current !== runId) return;
     if (outcome.status === "stale" || !sourceContextIsCurrent()) {
       splitRunRef.current += 1;
@@ -8922,9 +8964,9 @@ export function LayerlingEditor({
 
     const nextSelection = [...replacements.values()].flat().map((shape) => shape.id);
     setSplitSession(null);
-    // L1-4 family 6b: the final write behind the boundary, composed from the document as it is; each split body is replaced by its parts (the result was
-    // made from the body as it was before the wait: L1-5, docs/L1-5-ASYNC-INVENTORY.md §D).
-    editAfterWait("D", stretch !== undefined ? "stretch" : "split", (current) => ({
+    // L1-4 family 6b: the final write behind the boundary, composed from the document as it is; each split body is replaced by its parts. L1-5 part 2: judged
+    // by the session's ticket (the bodies exactly as they were split, the document, the context).
+    editWithTicket(session.ticket, (current) => ({
       shapes: current.flatMap((shape) => replacements.get(shape.id) ?? [shape]),
       selectedIds: nextSelection,
       message: stretch !== undefined
@@ -8935,7 +8977,7 @@ export function LayerlingEditor({
       // Visual Groups: the parts of each split (or stretched) body take its place in its Visual Group.
       effects: () => placeDerived([...replacements.entries()].map(([sourceId, parts]) => [sourceId, parts.map((part) => part.id)] as const)),
     }));
-  }, [splitPlane, splitSession, splitTargetShapes, placeDerived, editAfterWait]);
+  }, [splitPlane, splitSession, placeDerived, editWithTicket, ticketRefusalNow]);
 
   useEffect(() => {
     if (!splitSession) return;
@@ -9332,9 +9374,9 @@ export function LayerlingEditor({
     lay?: (modified: WorkplaneShape) => void,
   ) => {
     invalidateCadModifierSession();
-    const startedContext = contextActivation();
-    const sourceFingerprint = projectShapesFingerprint([shape]);
-    const sourceProjectId = projectInfoRef.current.projectId;
+    // L1-5 part 2 (P19): the body is REBUILT under its own id (its edges treated): a rename, colour or visibility change of it during the wait is kept
+    // (before: a per-object fingerprint refused even a rename); a change of anything else refuses.
+    const edgeTicket = takeAsyncTicket("edge treatment", [{ base: shape, use: "rebuild" }]);
     const kind: CadModifierKind = params.kind === "fillet" ? "fillet" : params.kind === "chamfillet" ? "chamfillet" : "chamfer";
     const sharpAngle = Math.max(1, Math.min(CAD_MODIFIER_MAX_SHARP_ANGLE, mcpNumber(params.sharpAngle, 25)));
     // "largest": the largest size the picked edges take, searched as the panel's button does (Discussion #1635).
@@ -9455,21 +9497,16 @@ export function LayerlingEditor({
       lay(modifiedShape);
       return null;
     }
-    const currentTarget = shapesRef.current.find((candidate) => candidate.id === shape.id);
-    if (
-      projectInfoRef.current.projectId !== sourceProjectId ||
-      !currentTarget ||
-      projectShapesFingerprint([currentTarget]) !== sourceFingerprint || contextChanged(startedContext)
-    ) {
-      throw new Error("The target object or project changed while the edge treatment was running; try again");
-    }
-    editAfterWait("C", "edge treatment", (current) => ({
-      shapes: current.map((candidate) => candidate.id === shape.id ? modifiedShape : candidate),
+    const refused = ticketRefusalNow(edgeTicket);
+    if (refused) throw new Error(refused);
+    const edgeOutcome = editWithTicket(edgeTicket, (current, write) => ({
+      shapes: current.map((candidate) => candidate.id === shape.id ? write.rebuild(shape.id, modifiedShape) : candidate),
       selectedIds: [modifiedShape.id],
       message: selectedEdgeIds.length === 1
         ? t(kind === "fillet" ? "status.filletedMcpOne" : "status.chamferedMcpOne")
         : t(kind === "fillet" ? "status.filletedMcpMany" : "status.chamferedMcpMany", { count: selectedEdgeIds.length }),
     }));
+    if (edgeOutcome !== "applied") throw new Error(lastCommitRefusalRef.current || "The target object changed while the edge treatment was running; try again");
     return {
       object: mcpShapeSummary(modifiedShape),
       ...(largest ? { amount } : {}),
@@ -9479,7 +9516,7 @@ export function LayerlingEditor({
       ...(previewResponse.innerCorners ? { innerCorners: previewResponse.innerCorners } : {}),
       selectableEdgeIds: selectableIds,
     };
-  }, [invalidateCadModifierSession, prepareCadModifierForMcp, postCadModifierRequestAsync, editAfterWait]);
+  }, [invalidateCadModifierSession, prepareCadModifierForMcp, postCadModifierRequestAsync, editWithTicket, takeAsyncTicket, ticketRefusalNow]);
   const applyCadModifierForMcp = useCallback(async (shape: WorkplaneShape, params: Record<string, unknown>) => {
     const result = await edgeTreatedShape(shape, params);
     if (!result) throw new Error("The edge treatment returned nothing");
@@ -9791,22 +9828,26 @@ export function LayerlingEditor({
       if (shape.groupOperation === "bundle") throw new Error("A bundle is not one body; group it (layerling_group_objects) first");
     }
     if (part.id === host.id) throw new Error("The part and the body to cut must be two different objects");
+    // L1-5 part 2 (P19): taken BEFORE the first wait. Before, the whole-project fingerprint was taken after the clearance offset had been computed, so a
+    // change of the part during the offset was never seen and the hole could be cut where the part no longer was (L1-V86). The host is CONSUMED (the group
+    // replaces it); the part is an INPUT copied into the hole (its geometry, place, name, colour and visibility are read); the triangle limit is read.
+    const ticket = takeAsyncTicket("cut out", [{ base: host, use: "consume" }, { base: part, use: "input", reads: COPIED_DISPLAY_FIELDS }], ["booleanTriangleLimit"]);
     const hole = clearance > 0.0001
       ? await offsetShape(part, clearance, false, "round", true)
       : withHoleMode(cloneWorkplaneShapeTreeWithFreshIds(part, "cutout"), true);
-    const startedContext = contextActivation();
-    const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
-    const sourceProjectId = projectInfoRef.current.projectId;
+    const before = ticketRefusalNow(ticket);
+    if (before) throw new Error(before);
     const result = await buildGroupedShapeOffThread([host, hole], workspaceSettingsRef.current.booleanTriangleLimit, geometryAbortRef.current?.signal);
-    if (projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext)) {
-      throw new Error(t("status.cutOutChanged"));
-    }
+    // Judged now for the AI bridge, whose final write composes in this same synchronous run; the panel's write is judged again inside the boundary.
+    const after = ticketRefusalNow(ticket);
+    if (after) throw new Error(after);
     if (!result.group && !result.consumed) throw new Error(result.failureNotice);
     return {
       group: result.group ? canonicalizeShape({ ...result.group, groupOperation: "group" }) : null,
       closedHoles: result.closedHoles,
+      ticket,
     };
-  }, [offsetShape]);
+  }, [offsetShape, takeAsyncTicket, ticketRefusalNow]);
 
   const startCutOutTool = useCallback(() => {
     if (cutOutTool) {
@@ -9838,11 +9879,11 @@ export function LayerlingEditor({
     const { clearance } = cutOutTool;
     setCutOutTool((current) => current ? { ...current, busy: true, error: null } : current);
     void cutOutShape(part, host, clearance)
-      .then(({ group, closedHoles }) => {
+      .then(({ group, closedHoles, ticket }) => {
         const size = Number(clearance.toFixed(2));
         const message = clearance > 0.0001 ? t("status.cutOutDoneClearance", { part: part.name, host: host.name, size }) : t("status.cutOutDone", { part: part.name, host: host.name });
-        // The host body is replaced by the new group (the part is untouched), composed from the document as it is, only if it still has the host.
-        editShapes("cut out", (current) => {
+        // The host body is replaced by the new group (the part is untouched), composed from the document as it is, judged by the ticket (L1-5 part 2).
+        editWithTicket(ticket, (current) => {
           if (!current.some((shape) => shape.id === host.id)) return { refused: t("status.groupChanged") };
           return {
             shapes: group ? [...current.filter((shape) => shape.id !== host.id), group] : current.filter((shape) => shape.id !== host.id),
@@ -9860,7 +9901,7 @@ export function LayerlingEditor({
         const message = error instanceof Error ? localizedError(error.message) : String(error);
         setCutOutTool((current) => current ? { ...current, busy: false, error: message } : current);
       });
-  }, [editShapes, cutOutShape, cutOutTool]);
+  }, [editWithTicket, cutOutShape, cutOutTool]);
 
   // The panel belongs to the two selected bodies; another selection closes it.
   useEffect(() => {
@@ -9879,10 +9920,14 @@ export function LayerlingEditor({
     }
     if (punch.id === target.id) throw new Error("The punch and the body to punch must be two different objects");
     const names = { punch: displayShapeName(punch), target: displayShapeName(target), axis: sectionAxisLetter(axis) };
-    const startedContext = contextActivation();
-    const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
-    const sourceProjectId = projectInfoRef.current.projectId;
-    const changed = () => projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext);
+    // L1-5 part 2 (P19): the target is CONSUMED (the group replaces it); the punch is an INPUT whose outline is read and whose name and colour the hole takes
+    // (`reads`); the triangle limit is read.
+    const ticket = takeAsyncTicket("punch", [{ base: target, use: "consume" }, { base: punch, use: "input", reads: COPIED_DISPLAY_FIELDS }], ["booleanTriangleLimit"]);
+    const changed = () => {
+      const refusal = ticketRefusalNow(ticket);
+      if (refusal) throw new Error(refusal);
+      return false;
+    };
     const plan = punchPlan(await getManifoldRuntime(), meshForShape(punch), meshForShape(target), axis, clearance);
     if (!plan.ok) {
       throw new Error(plan.problem === "miss"
@@ -9890,15 +9935,17 @@ export function LayerlingEditor({
         : plan.problem === "tooMany" ? t("status.punchTooMany", { ...names, count: MAX_PUNCH_SEGMENTS }) : t("status.punchEmpty", names));
     }
     const hole = await punchHoleShape(plan, { name: t("punch.holeName", { name: names.punch }), color: punch.color });
-    if (changed()) throw new Error(t("status.punchChanged"));
+    changed();
     const result = await buildGroupedShapeOffThread([target, hole], workspaceSettingsRef.current.booleanTriangleLimit, geometryAbortRef.current?.signal);
-    if (changed()) throw new Error(t("status.punchChanged"));
+    // Judged now for the AI bridge (see Cut out); the panel's write is judged again inside the boundary.
+    changed();
     if (!result.group && !result.consumed) throw new Error(result.failureNotice);
     return {
       group: result.group ? canonicalizeShape({ ...result.group, groupOperation: "group" }) : null,
       closedHoles: result.closedHoles,
+      ticket,
     };
-  }, []);
+  }, [takeAsyncTicket, ticketRefusalNow]);
 
   /** A body's name as the panels show it, empty when it is gone. */
   const shapeNameById = (id: string) => {
@@ -9934,8 +9981,8 @@ export function LayerlingEditor({
     const { axis, clearance } = punchTool;
     setPunchTool((current) => current ? { ...current, busy: true, error: null } : current);
     void punchShape(punch, target, axis, clearance)
-      .then(({ group, closedHoles }) => {
-        editShapes("punch", (current) => {
+      .then(({ group, closedHoles, ticket }) => {
+        editWithTicket(ticket, (current) => {
           if (!current.some((shape) => shape.id === target.id)) return { refused: t("status.groupChanged") };
           return {
             shapes: group ? [...current.filter((shape) => shape.id !== target.id), group] : current.filter((shape) => shape.id !== target.id),
@@ -9952,7 +9999,7 @@ export function LayerlingEditor({
         const message = error instanceof Error ? localizedError(error.message) : String(error);
         setPunchTool((current) => current ? { ...current, busy: false, error: message } : current);
       });
-  }, [editShapes, punchShape, punchTool]);
+  }, [editWithTicket, punchShape, punchTool]);
 
   useEffect(() => {
     setPunchTool((current) => current && !current.busy && !(selectedIds.length === 2 && selectedIds.includes(current.punchId) && selectedIds.includes(current.targetId)) ? null : current);
@@ -9972,27 +10019,25 @@ export function LayerlingEditor({
     if (!targets.some((shape) => !shape.hole)) return fail(t("flexi.error.needsBody"));
     if (targets.some((shape) => bodyLocked(shape))) return fail(t("status.objectLocked"));
     const options = normalizeFlexiOptions(given);
-    const startedContext = contextActivation();
-    const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
-    const sourceProjectId = projectInfoRef.current.projectId;
+    // L1-5 part 2 (P19): the bodies are CONSUMED (the links replace them); no document setting is read.
+    const flexiTicket = takeAsyncTicket("flexi", targets.map((base) => ({ base, use: "consume" as const })));
     setNotice(t("flexi.working"), true);
     const result = await articulateShapesOffThread(targets, options);
     if (!result.links) return fail(result.error);
-    if (projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext)) {
-      return fail(t("flexi.error.changed"));
-    }
     const group = groupedShape(result.links);
     if (!group) return fail(t("flexi.error.empty", { link: 1 }));
     const body = withSelectionPivot(canonicalizeShape({ ...group, name: t("flexi.name", { name: targets.find((shape) => !shape.hole)?.name ?? "" }), groupOperation: "bundle" }), activeRotationPivot);
     const consumed = new Set(targets.map((shape) => shape.id));
-    editAfterWait("C", "flexi", (current) => ({
+    const outcome = editWithTicket(flexiTicket, (current) => ({
       shapes: [...current.filter((shape) => !consumed.has(shape.id)), body],
       selectedIds: [body.id],
       message: t(result.bend === "fold" ? "status.flexiFolded" : "status.flexiMade", { joints: result.joints, links: result.links.length, swing: result.swing }),
       effects: () => placeReplacementRef.current([...consumed], [body.id]),
     }));
+    // A refused write (the boundary has said why) made nothing (before: reported as made whatever the boundary said).
+    if (outcome !== "applied") return { ok: false as const, message: lastCommitRefusalRef.current || t("flexi.error.changed") };
     return { ok: true as const, id: body.id, joints: result.joints, links: result.links.length, swing: result.swing, axis: result.axis, bend: result.bend };
-  }, [selectedShapes, activeRotationPivot, editAfterWait]);
+  }, [selectedShapes, activeRotationPivot, editWithTicket, takeAsyncTicket]);
 
   /** How long the bodies are along x and along z (the depth), as the flexi tool cuts them. */
   const flexiExtent = useCallback((targets: WorkplaneShape[]) => {
@@ -10115,16 +10160,18 @@ export function LayerlingEditor({
     const changesBody = options.magnets || options.hinge || options.latches > 0 || options.clickBumps || options.handle === "notch" || options.type === "screw" || options.type === "screwIn" || options.type === "bayonet" || options.type === "slide";
     if (changesBody && targets.some((shape) => bodyLocked(shape))) return fail(t("status.objectLocked"));
     if (changesBody && targets.some((shape) => shape.groupOperation === "bundle")) return fail(t("lid.error.magnetsBundle"));
-    const startedContext = contextActivation();
-    const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
-    const sourceProjectId = projectInfoRef.current.projectId;
-    const changed = () => projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext);
+    // L1-5 part 2 (P19): a lid that changes the body (pockets, hinge, thread, ...) CONSUMES the bodies (the group replaces them; the triangle limit is read);
+    // a plain lid only READS them (their shape and place, and the colour the lid takes, lib/lidTool.ts) and is added beside them: a rename of the body is kept.
+    const lidTicket = takeAsyncTicket("lid", targets.map((base) => (changesBody ? { base, use: "consume" as const } : { base, use: "input" as const, reads: ["color"] })), changesBody ? ["booleanTriangleLimit"] : []);
+    const changed = () => ticketRefusalNow(lidTicket);
     setNotice(t("lid.working"), true);
     const result = await lidForShapesOffThread(targets, options);
     if (!result.lid) return fail(result.error);
-    if (changed()) return fail(t("lid.error.changed"));
+    const afterLid = changed();
+    if (afterLid) return fail(afterLid);
     const lid = (await exactLid(targets, options, result.lid, result.magnets)) ?? result.lid;
-    if (changed()) return fail(t("lid.error.changed"));
+    const afterExact = changed();
+    if (afterExact) return fail(afterExact);
     const type = t(`lid.type.${options.type}`);
     const hinge = result.hinge;
     const latch = result.latch;
@@ -10168,7 +10215,7 @@ export function LayerlingEditor({
           ? t("status.lidMadeScrewCapOnly", { standard: standardName, diameter: millimetres(screw.diameter), measured: millimetres(screw.capOnly.diameter), neck: lidStandardThread(screw.standard as Exclude<LidThreadStandard, "own">).minor.toLocaleString(numberLocale()) })
           : t("status.lidMadeScrewCapOnlyNotRound", { standard: standardName, diameter: millimetres(screw.diameter) })
         : withExtras(t("status.lidMade", { type }));
-      const committed = editAfterWait("C", "lid", (current) => ({
+      const committed = editWithTicket(lidTicket, (current) => ({
         shapes: [...current, lid],
         selectedIds: [lid.id],
         message: message,
@@ -10183,7 +10230,8 @@ export function LayerlingEditor({
     // The body's knuckles, a screw lid's thread (a screw-in lid's in its opening), a bayonet's lugs and a tether's bead are grouped
     // with it as the magnets' posts are.
     const grouped = await groupedWithMagnets(targets, { posts: [...posts, ...(hinge ? [hinge.knuckles] : []), ...(latch ? [latch.body] : []), ...(screwThread ? [screwThread] : []), ...(bayonet ? [bayonet.lugs] : []), ...(tether ? [tether.bead] : [])], pockets }, (shapes) => buildGroupedShapeOffThread(shapes, workspaceSettingsRef.current.booleanTriangleLimit, geometryAbortRef.current?.signal));
-    if (changed()) return fail(t("lid.error.changed"));
+    const afterGroup = changed();
+    if (afterGroup) return fail(afterGroup);
     if (!grouped.group) return fail(grouped.failureNotice || t(screw ? "lid.error.screwKernel" : bayonet ? "lid.error.bayonetKernel" : slide ? "lid.error.slideKernel" : hinge ? "lid.error.hingeKernel" : result.magnets ? "lid.error.magnetsKernel" : "lid.error.cutsKernel"));
     const body = canonicalizeShape({ ...grouped.group, groupOperation: "group", name: targets.find((shape) => !shape.hole)?.name ?? grouped.group.name });
     const consumed = new Set(targets.map((shape) => shape.id));
@@ -10223,7 +10271,7 @@ export function LayerlingEditor({
         : t("status.lidMade", { type });
     // A pin printed apart, end plugs and a tether are bodies of their own beside the lid.
     // Visual Groups: the body, the lid and their extra parts are made from the targets: they take the targets' Visual Group.
-    const committed = editAfterWait("C", "lid and body", (current) => ({
+    const committed = editWithTicket(lidTicket, (current) => ({
       shapes: [...current.filter((shape) => !consumed.has(shape.id)), body, lid, ...(hinge?.pin ? [hinge.pin] : []), ...(hinge?.plugs ? [hinge.plugs] : []), ...(latch ? [latch.clips] : []), ...(tether ? [tether.part] : [])],
       selectedIds: [lid.id],
       message: withClosedHolesNote(withExtras(message), grouped.closedHoles),
@@ -10248,7 +10296,7 @@ export function LayerlingEditor({
       } } : {}),
       ...(slide ? { slide: { side: slide.side, grooveDepth: Math.round(slide.depth * 1000) / 1000, wall: Math.round(slide.wall * 1000) / 1000, ...(slide.frame > 0 ? { frame: slide.frame } : {}) } } : {}),
     };
-  }, [exactLid, selectedShapes, editAfterWait]);
+  }, [exactLid, selectedShapes, editWithTicket, takeAsyncTicket, ticketRefusalNow]);
 
   const startLidTool = useCallback(() => {
     if (lidTool) {
@@ -10320,22 +10368,23 @@ export function LayerlingEditor({
       ...cableChannelShapeFields(path, options.diameter),
       name: t("cable.name", { name }),
     } as WorkplaneShape);
-    const startedContext = contextActivation();
-    const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
-    const sourceProjectId = projectInfoRef.current.projectId;
+    // L1-5 part 2 (P19): the body is CONSUMED (the group replaces it; the channel was found in it and is named after it); the triangle limit is read.
+    const cableTicket = takeAsyncTicket("cable channel", [{ base: target, use: "consume" }], ["booleanTriangleLimit"]);
     const result = await buildGroupedShapeOffThread([target, hole], workspaceSettingsRef.current.booleanTriangleLimit, geometryAbortRef.current?.signal);
-    if (projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext)) throw new Error(t("status.groupChanged"));
+    const refused = ticketRefusalNow(cableTicket);
+    if (refused) throw new Error(refused);
     if (!result.group) throw new Error(result.failureNotice || t("cable.error.kernel"));
     const group = canonicalizeShape({ ...result.group, groupOperation: "group" });
     const length = Math.round(path.length);
-    editAfterWait("C", "cable channel", (current) => ({
+    const outcome = editWithTicket(cableTicket, (current) => ({
       shapes: [...current.filter((shape) => shape.id !== target.id), group],
       selectedIds: [group.id],
       message: path.tight ? t("status.cableMadeTight", { length, name, bend: Math.round(path.minBend * 10) / 10 }) : t("status.cableMade", { length, name }),
       effects: () => placeReplacementRef.current([target.id], [group.id]),
     }));
+    if (outcome !== "applied") throw new Error(lastCommitRefusalRef.current || t("status.groupChanged"));
     return { group, hole };
-  }, [editAfterWait]);
+  }, [editWithTicket, takeAsyncTicket, ticketRefusalNow]);
 
   const startCableTool = useCallback(() => {
     if (cableTool) {
@@ -10609,10 +10658,9 @@ export function LayerlingEditor({
     const patch = lidNeckFitPatch(target, standard);
     if (!patch) return fail(t("lid.error.neckFitShape"));
     if (bodyLocked(target)) return fail(t("status.objectLocked"));
-    const startedContext = contextActivation();
-    const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
-    const sourceProjectId = projectInfoRef.current.projectId;
-    const changed = () => projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext);
+    // L1-5 part 2 (P19): the body is REBUILT under its own id (resized, hollowed again): what the person changed during the wait that the rebuild neither
+    // reads nor writes (its name, colour, visibility, see-through) is kept; a change of anything else refuses.
+    const neckTicket = takeAsyncTicket("fit body to neck", [{ base: target, use: "rebuild" }]);
     let fitted: WorkplaneShape | null = shapeWithInspectorPatch(target, patch);
     if (shellNeedingRebuild(fitted)) {
       try {
@@ -10623,16 +10671,17 @@ export function LayerlingEditor({
       }
       if (!fitted) return fail(t("status.shellRebuildFailed"));
     }
-    if (changed()) return fail(t("lid.error.changed"));
     const diameter = patch.width;
-    editAfterWait("C", "fit body to neck", (current) => ({
-      shapes: current.map((shape) => shape.id === target.id ? canonicalizeShape(fitted!) : shape),
+    const resized = canonicalizeShape(fitted);
+    const outcome = editWithTicket(neckTicket, (current, write) => ({
+      shapes: current.map((shape) => shape.id === target.id ? write.rebuild(target.id, resized) : shape),
       message: t("status.lidNeckFitted", {
       name: displayShapeName(target), diameter: diameter.toLocaleString(numberLocale()), standard: lidStandardThread(standard).name,
     }),
     }));
+    if (outcome !== "applied") return fail(lastCommitRefusalRef.current || t("lid.error.changed"));
     return { ok: true as const, diameter };
-  }, [rehollowedShape, editAfterWait]);
+  }, [rehollowedShape, editWithTicket, takeAsyncTicket]);
 
   /**
    * The lid panel's line on the body's top, for a standard's thread (issue #1482): measured off the page as Make lid
@@ -11569,7 +11618,6 @@ export function LayerlingEditor({
   }, [threadInsertTool, faceReadForClick, moveThreadInsertFace]);
 
   const applyThreadInsert = useCallback(async () => {
-    const startedContext = contextActivation();
     const tool = threadInsertTool;
     const spec = threadInsertSizeSpec;
     if (!tool?.face || !spec || tool.busy) return;
@@ -11584,15 +11632,17 @@ export function LayerlingEditor({
       return;
     }
     if (bodyLocked(live)) return;
-    const projectId = projectInfoRef.current.projectId;
-    const fingerprint = projectShapesFingerprint(shapesRef.current);
+    // L1-5 part 2 (P19): the body is CONSUMED (the group replaces it; the face the insert stands on was read from it); the triangle limit is read. Taken
+    // with the context of the command (`startedContext` above): before, the context was compared only after the Visual Groups placement (L1-V87).
+    const insertTicket = takeAsyncTicket("thread insert", [{ base: live, use: "consume" }], ["booleanTriangleLimit"]);
     setThreadInsertTool({ ...tool, busy: true });
     try {
       const hole = makeThreadInsertHole(tool.face, spec);
       const built = await buildGroupedShapeOffThread([live, hole], workspaceSettingsRef.current.booleanTriangleLimit, geometryAbortRef.current?.signal);
-      if (projectInfoRef.current.projectId !== projectId || fingerprint !== projectShapesFingerprint(shapesRef.current)) {
+      const refused = ticketRefusalNow(insertTicket);
+      if (refused) {
         setThreadInsertTool(null);
-        setNotice(t("threadInsert.status.changedWhile"));
+        setNotice(refused, true);
         return;
       }
       if (!built.group) {
@@ -11602,18 +11652,19 @@ export function LayerlingEditor({
       }
       const group = canonicalizeShape({ ...built.group, groupOperation: "group" });
       closeThreadInsert();
-      placeReplacementRef.current([live.id], [group.id]);
-      if (contextChanged(startedContext)) { setNotice(t("status.contextChanged"), true); return; }
-      editAfterWait("C", "thread insert", (current) => ({
+      // L1-V87: the group takes the body's place in its Visual Group ONLY if the write is accepted, in the same tick (before: placed first, so a write
+      // refused afterwards left the Visual Group pointing at a group that was never made, and the body out of it).
+      editWithTicket(insertTicket, (current) => ({
         shapes: [...current.filter((shape) => shape.id !== live.id), group],
         selectedIds: [group.id],
         message: t("threadInsert.status.created", { size: spec.name === CUSTOM_THREAD_INSERT ? `Ø${spec.d3}` : spec.name, diameter: spec.d3, depth: spec.L }),
+        effects: () => placeReplacementRef.current([live.id], [group.id]),
       }));
     } catch (error) {
       setThreadInsertTool((current) => (current ? { ...current, busy: false } : current));
       setNotice(String(error), true);
     }
-  }, [threadInsertTool, threadInsertSizeSpec, closeThreadInsert, editAfterWait]);
+  }, [threadInsertTool, threadInsertSizeSpec, closeThreadInsert, editWithTicket, takeAsyncTicket, ticketRefusalNow]);
 
   // The body was changed while the tool stood open (resized, say): read its new mesh and put the spot back on it; if the
   // old spot cannot be found on the new body the tool waits for a new pick.
@@ -11767,13 +11818,14 @@ export function LayerlingEditor({
       return;
     }
     setHolePatternTool({ ...tool, busy: true });
-    const startedContext = contextActivation();
-    const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
-    const sourceProjectId = projectInfoRef.current.projectId;
+    // L1-5 part 2 (P19): the body is CONSUMED (the group replaces it; the face was read from it); an own shape used for the holes is an INPUT copied into
+    // every hole (all of it is read); the triangle limit is read.
+    const patternTicket = takeAsyncTicket("hole pattern", [{ base: source, use: "consume" }, ...(custom ? [{ base: custom, use: "input" as const, reads: COPIED_DISPLAY_FIELDS }] : [])], ["booleanTriangleLimit"]);
     const result = await buildGroupedShapeOffThread([source, ...plan.holes], workspaceSettingsRef.current.booleanTriangleLimit, geometryAbortRef.current?.signal);
-    if (projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext)) {
+    const refused = ticketRefusalNow(patternTicket);
+    if (refused) {
       setHolePatternTool(null);
-      setNotice(t("status.groupChanged"));
+      setNotice(refused, true);
       return;
     }
     if (!result.group) {
@@ -11783,13 +11835,13 @@ export function LayerlingEditor({
     }
     const editableGroup = canonicalizeShape({ ...result.group, groupOperation: "group" });
     setHolePatternTool(null);
-    editAfterWait("C", "hole pattern", (current) => ({
+    editWithTicket(patternTicket, (current) => ({
       shapes: [...current.filter((shape) => shape.id !== source.id), editableGroup],
       selectedIds: [editableGroup.id],
       message: t(custom && !custom.hole ? "status.holePatternCreatedPieces" : "status.holePatternCreated", { count: plan.holes.length }),
       effects: () => placeReplacementRef.current([source.id], [editableGroup.id]),
     }));
-  }, [holePatternTool, editAfterWait]);
+  }, [holePatternTool, editWithTicket, takeAsyncTicket, ticketRefusalNow]);
 
   // The tool belongs to the body it was started for, and gives way to the tools that pick faces or open panels of their own.
   useEffect(() => {
@@ -11867,9 +11919,15 @@ export function LayerlingEditor({
 
   /** A stroke onto the painted body, as a step of the history; one that finds nothing on the body is not kept. */
   const addPaintStroke = useCallback(async (stroke: PaintStroke | null) => {
-    const startedContext = contextActivation();
     const tool = paintTool;
     if (!tool || !stroke) return;
+    // L1-5 part 2 (P19): the stroke was laid on the body as it is NOW (the click, just before this): the ticket holds that body as an INPUT whose shape and
+    // place the stroke depends on. Its strokes are compatible: a stroke added meanwhile (a second click while the kernel loads) is kept, and this one goes
+    // after it; a rename, colour or visibility change is kept. Before: the body was read again AFTER the wait and the stroke written onto that, whatever it
+    // had become (moved, resized).
+    const painted = shapesRef.current.find((shape) => shape.id === tool.sourceId);
+    if (!painted) return;
+    const paintTicket = takeAsyncTicket("paint stroke", [{ base: painted, use: "input", compatible: ["paint"] }]);
     // A circle or a lasso is cut in by the kernel; without it, it would colour whole faces, and a small one find none.
     if (stroke.mode !== "fill" && !loadedManifoldRuntime()) await getManifoldRuntime().catch(() => null);
     const source = shapesRef.current.find((shape) => shape.id === tool.sourceId);
@@ -11889,13 +11947,13 @@ export function LayerlingEditor({
       setNotice(t("status.paintNothing"));
       return;
     }
-    if (contextChanged(startedContext)) { setNotice(t("status.contextChanged"), true); return; }
-    editAfterWait("D", "paint stroke", (current) => ({
-      shapes: current.map((shape) => (shape.id === source.id ? next : shape)),
+    editWithTicket(paintTicket, (current) => ({
+      // Added onto the body AS IT IS at the write (its strokes then, and the person's compatible edits), never the copy read before.
+      shapes: current.map((shape) => (shape.id === source.id ? { ...shape, paint: [...(shape.paint ?? []), stroke] } : shape)),
       selectedIds: [source.id],
       message: t(stroke.color ? "status.paintAdded" : "status.paintErased"),
     }));
-  }, [paintTool, refuseLockedSelection, editAfterWait]);
+  }, [paintTool, refuseLockedSelection, editWithTicket, takeAsyncTicket]);
 
   const paintAtPick = useCallback((pick: LayFlatPick | null) => {
     const tool = paintTool;
@@ -12054,9 +12112,9 @@ export function LayerlingEditor({
     const source = shapesRef.current.find((shape) => shape.id === tool.sourceId);
     if (!source) return;
     setFaceTool({ ...tool, busy: true });
-    const startedContext = contextActivation();
-    const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
-    const sourceProjectId = projectInfoRef.current.projectId;
+    // L1-5 part 2 (P19): grouped with the body, the body is CONSUMED (the group replaces it); as a part of its own, the body is an INPUT (its face is read,
+    // and the new part takes its colour): a rename of it is kept. The triangle limit is read where the body is grouped.
+    const faceTicket = takeAsyncTicket("face tool", [tool.settings.separate ? { base: source, use: "input", reads: ["color"] } : { base: source, use: "consume" }], tool.settings.separate ? [] : ["booleanTriangleLimit"]);
     let body: WorkplaneShape | null;
     try {
       body = await faceToolBody(source, tool.face, tool.settings, {
@@ -12076,25 +12134,21 @@ export function LayerlingEditor({
     const createdMessage = t(tool.settings.direction === "in" ? "status.faceToolPocketCreated" : "status.faceToolCreated", { depth: Number(faceToolSettingsOn(tool.face, tool.settings).depth.toFixed(2)) });
     if (tool.settings.separate) {
       // As a part of its own (#750): beside the body, not grouped with it, ready to be resized, moved or used to cut.
-      if (projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext)) {
-        setFaceTool(null);
-        setNotice(t("status.groupChanged"));
-        return;
-      }
       setFaceTool(null);
-      editAfterWait("C", "face tool body", (current) => ({
+      editWithTicket(faceTicket, (current) => ({
         shapes: [...current, body],
         selectedIds: [body.id],
         message: createdMessage,
       }));
       return;
     }
-    const result = await buildGroupedShapeOffThread([source, body], workspaceSettingsRef.current.booleanTriangleLimit, geometryAbortRef.current?.signal);
-    if (projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext)) {
+    const refusedBefore = ticketRefusalNow(faceTicket);
+    if (refusedBefore) {
       setFaceTool(null);
-      setNotice(t("status.groupChanged"));
+      setNotice(refusedBefore, true);
       return;
     }
+    const result = await buildGroupedShapeOffThread([source, body], workspaceSettingsRef.current.booleanTriangleLimit, geometryAbortRef.current?.signal);
     if (!result.group) {
       setFaceTool((current) => (current ? { ...current, busy: false } : current));
       setNotice(result.failureNotice);
@@ -12102,13 +12156,13 @@ export function LayerlingEditor({
     }
     const editableGroup = canonicalizeShape({ ...result.group, groupOperation: "group" });
     setFaceTool(null);
-    editAfterWait("C", "face tool", (current) => ({
+    editWithTicket(faceTicket, (current) => ({
       shapes: [...current.filter((shape) => shape.id !== source.id), editableGroup],
       selectedIds: [editableGroup.id],
       message: createdMessage,
       effects: () => placeReplacementRef.current([source.id], [editableGroup.id]),
     }));
-  }, [faceTool, editAfterWait]);
+  }, [faceTool, editWithTicket, takeAsyncTicket, ticketRefusalNow]);
 
   // Like the hole pattern, the tool belongs to the body it was started for and gives way to the other tools.
   useEffect(() => {
@@ -12412,13 +12466,13 @@ export function LayerlingEditor({
     const sources = tool.sourceIds.map((id) => shapesRef.current.find((shape) => shape.id === id));
     if (sources.some((shape) => !shape)) return;
     setStencilBridgeTool({ ...tool, busy: true });
-    const startedContext = contextActivation();
-    const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
-    const sourceProjectId = projectInfoRef.current.projectId;
+    // L1-5 part 2 (P19): the plate and the text are CONSUMED (the group replaces them, named and coloured after them); the triangle limit is read.
+    const stencilTicket = takeAsyncTicket("stencil bridges", (sources as WorkplaneShape[]).map((base) => ({ base, use: "consume" as const })), ["booleanTriangleLimit"]);
     const built = await buildStencilBridgeGroup(sources as WorkplaneShape[], tool.settings).catch(() => ({ ok: false as const, reason: "failed" as const }));
-    if (projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext)) {
+    const refused = ticketRefusalNow(stencilTicket);
+    if (refused) {
       setStencilBridgeTool((current) => (current ? { ...current, busy: false } : current));
-      setNotice(t("status.groupChanged"));
+      setNotice(refused, true);
       return;
     }
     if (!built.ok) {
@@ -12431,13 +12485,13 @@ export function LayerlingEditor({
     const message = built.plan.unheld > 0
       ? t("status.stencilBridgesCreatedUnheld", { count: built.bridges.length, parts: built.plan.parts, unheld: built.plan.unheld })
       : t("status.stencilBridgesCreated", { count: built.bridges.length, parts: built.plan.parts });
-    editAfterWait("C", "stencil bridges", (current) => ({
+    editWithTicket(stencilTicket, (current) => ({
       shapes: [...current.filter((shape) => !removed.has(shape.id)), built.group],
       selectedIds: [built.group.id],
       message: message,
       effects: () => placeReplacementRef.current([...removed], [built.group.id]),
     }));
-  }, [buildStencilBridgeGroup, stencilBridgeTool, editAfterWait]);
+  }, [buildStencilBridgeGroup, stencilBridgeTool, editWithTicket, takeAsyncTicket, ticketRefusalNow]);
 
   // The tool belongs to the bodies it was started for and gives way to the other tools.
   useEffect(() => {
@@ -12666,7 +12720,9 @@ export function LayerlingEditor({
   // P18 decision 2: a REPRESENTATION UPGRADE, named and validated (lib/honeycombUpgrade.ts): the holes stand exactly on the legacy cells, the result is
   // checked against the legacy honeycomb before it is written, and the final write declares the upgrade, so it may reach a LOCKED honeycomb (the rules check
   // it again: same id, identity, appearance, locks, visibility, place and size). A honeycomb the hole-pattern form cannot reproduce exactly is KEPT as it is,
-  // and the editor says so (fidelity outranks conversion). The asynchronous guard is unchanged (whole-project fingerprint, class C; L1-5).
+  // and the editor says so (fidelity outranks conversion). L1-5 part 2 (P19): the ticket holds the document, the context and the triangle limit; each
+  // honeycomb is replaced only if it is EXACTLY as it was checked (the compose's own test, per honeycomb), so an edit elsewhere no longer stops the upgrade,
+  // and a honeycomb edited during the wait is left as the person left it (kept, and said so).
   const honeycombConvertedRef = useRef(new Set<string>());
   /** The legacy honeycombs kept as they are this session, and why (for the report and the tests). */
   const honeycombKeptRef = useRef(new Map<string, HoneycombKeptReason>());
@@ -12675,9 +12731,7 @@ export function LayerlingEditor({
     const pending = shapes.filter((shape) => shape.kind === "honeycomb" && !shape.hole && !honeycombConvertedRef.current.has(shape.id));
     if (pending.length === 0) return;
     pending.forEach((shape) => honeycombConvertedRef.current.add(shape.id));
-    const sourceProjectId = projectInfoRef.current.projectId;
-    const startedContext = contextActivation();
-    const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
+    const honeycombTicket = takeAsyncTicket("honeycomb upgrade", [], ["booleanTriangleLimit"]);
     void (async () => {
       const replacements = new Map<string, { from: WorkplaneShape; to: WorkplaneShape }>();
       const kept = new Map<string, HoneycombKeptReason>();
@@ -12695,14 +12749,22 @@ export function LayerlingEditor({
         }
         replacements.set(shape.id, { from: shape, to: upgraded });
       }
+      // A honeycomb changed (or gone) during the wait is not upgraded: it stays as the person left it, and is reported as kept.
+      const now = new Map(documentStore.state.shapes.map((shape) => [shape.id, shape]));
+      for (const [id, entry] of [...replacements]) {
+        const current = now.get(id);
+        if (!current || !(current === entry.from || workplaneShapesEqual(current, entry.from))) {
+          replacements.delete(id);
+          if (current) kept.set(id, "changed");
+        }
+      }
       if (kept.size > 0) {
         honeycombKeptRef.current = new Map([...honeycombKeptRef.current, ...kept]);
         setNotice(t("status.honeycombKept", { count: kept.size }), true);
       }
       if (replacements.size === 0) return;
-      if (projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext)) return;
-      editAfterWait("C", "honeycomb upgrade", (current) => ({
-        // Only the honeycomb exactly as it was checked is replaced (the guard above has already refused a changed design).
+      editWithTicket(honeycombTicket, (current) => ({
+        // Only the honeycomb exactly as it was checked is replaced (checked again here, inside the boundary, for each honeycomb).
         shapes: current.map((shape) => {
           const entry = replacements.get(shape.id);
           return entry && (shape === entry.from || workplaneShapesEqual(shape, entry.from)) ? entry.to : shape;
@@ -12711,11 +12773,15 @@ export function LayerlingEditor({
         upgrade: { kind: "honeycomb", ids: [...replacements.keys()] },
       }));
     })();
-  }, [contextActivation, contextChanged, editAfterWait, historyViewState, setNotice, shapes]);
+  }, [documentStore, editWithTicket, historyViewState, setNotice, shapes, takeAsyncTicket]);
 
   // A resized group with a thread in it is cut again from its parts (Discussion #1066), so a tapped hole stays round and
   // keeps its size instead of being stretched with the body. It finishes the step that resized it: one Undo takes both
   // back. Each size is cut once; Undo and Redo then leave the group as they bring it.
+  // L1-5 part 2 (P19): a STRICTER guard is KEPT here, by decision: the recut AMENDS THE NEWEST STEP (`amendNewest`), which is only right while the newest
+  // step is still the resize it finishes. Any accepted edit made during the wait becomes the newest step, and a precise ticket would let the recut amend THAT
+  // step (an unrelated rename would carry the recut, and Undo of the rename would take the recut back with it). The whole-project fingerprint refuses exactly
+  // then. Class C, listed in the ratchet as a documented exception (docs/L1-5-ASYNC-INVENTORY.md).
   const threadRecutRef = useRef(new Set<string>());
   useEffect(() => {
     if (historyViewState || projectInteractionActiveRef.current) return;
@@ -12871,19 +12937,15 @@ export function LayerlingEditor({
       return;
     }
     const selectionPivot = activeRotationPivot;
-    const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
-    const sourceProjectId = projectInfoRef.current.projectId;
+    // L1-5 part 2 (P19): the operands are CONSUMED (they become the group's parts, copied whole): any change of one during the wait refuses, an edit anywhere
+    // else is kept and the group is still made (before: a whole-project fingerprint dropped it). The triangle limit is read. Judged at the final write.
+    const groupTicket = takeAsyncTicket("group", operands.map((base) => ({ base, use: "consume" as const })), ["booleanTriangleLimit"]);
     const result = await buildGroupedShapeOffThread(operands, workspaceSettingsRef.current.booleanTriangleLimit, geometryAbortRef.current?.signal);
-    // The conflict protection of an asynchronous structural command (until L1-5): anything changed anywhere while the worker ran, and the result is dropped.
-    if (projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext)) {
-      setNotice(t("status.groupChanged"));
-      return;
-    }
     const { group } = result;
     const taken = new Set(operandIds);
     if (!group) {
       if (result.consumed) {
-        editShapes("group", (current) => ({
+        editWithTicket(groupTicket, (current) => ({
           shapes: current.filter((shape) => !taken.has(shape.id)),
           selectedIds: [],
           message: t("status.groupedHoleConsumed"),
@@ -12896,7 +12958,7 @@ export function LayerlingEditor({
       return;
     }
     const editableGroup = withSelectionPivot(canonicalizeShape({ ...group, groupOperation: "group" }), selectionPivot);
-    editShapes("group", (current) => ({
+    editWithTicket(groupTicket, (current) => ({
       shapes: [...current.filter((shape) => !taken.has(shape.id)), editableGroup],
       selectedIds: [editableGroup.id],
       message: result.openGapEdges ? t("status.cutLeftOpen", { count: result.openGapEdges }) : result.mergeWarning ?? withClosedHolesNote(t("status.groupedMany", { count: operandIds.length }), result.closedHoles),
@@ -12905,7 +12967,7 @@ export function LayerlingEditor({
       // Visual Groups: the group takes the sources' place, only if the command is accepted (the same tick as the commit).
       effects: () => placeMergeResult(mergeSources, editableGroup.id, place.groupId),
     }));
-  }, [selectedNow, editShapes, activeRotationPivot, inSelectionOrder, chooseMergeGroup, placeMergeResult]);
+  }, [selectedNow, editWithTicket, takeAsyncTicket, activeRotationPivot, inSelectionOrder, chooseMergeGroup, placeMergeResult]);
 
   /** the usual bundle (Ctrl+B): the parts move, turn and scale together and stay what they are. */
   const bundleSelected = useCallback(async () => {
@@ -13267,13 +13329,9 @@ export function LayerlingEditor({
       setNotice(t("status.intersectChanged"));
       return;
     }
-    const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
-    const sourceProjectId = projectInfoRef.current.projectId;
+    // L1-5 part 2: the operands are consumed; the triangle limit is read (see Group).
+    const intersectTicket = takeAsyncTicket("intersect", groupable.map((base) => ({ base, use: "consume" as const })), ["booleanTriangleLimit"]);
     const result = await buildIntersectionShapeFromSelection(groupable, workspaceSettingsRef.current.booleanTriangleLimit);
-    if (projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext)) {
-      setNotice(t("status.intersectChanged"));
-      return;
-    }
     if (!result.group && !result.empty) {
       setNotice(result.failureNotice);
       return;
@@ -13294,7 +13352,7 @@ export function LayerlingEditor({
       return;
     }
     exitIntersectPreview();
-    editShapes("intersect", (current) => ({
+    editWithTicket(intersectTicket, (current) => ({
       shapes: [...current.filter((shape) => !taken.has(shape.id)), intersection],
       selectedIds: [intersection.id],
       message: t("status.intersectedMany", { count: operandIds.length }),
@@ -13302,7 +13360,7 @@ export function LayerlingEditor({
       staleMessage: t("status.intersectChanged"),
       effects: () => placeMergeResult(mergeSources, intersection.id, place.groupId),
     }));
-  }, [selectedNow, editShapes, exitIntersectPreview, inSelectionOrder, chooseMergeGroup, placeMergeResult]);
+  }, [selectedNow, editWithTicket, takeAsyncTicket, exitIntersectPreview, inSelectionOrder, chooseMergeGroup, placeMergeResult]);
 
   /**
    * The Intersection button: the first click shows what the selected shapes share, and keeps showing it while they are moved
@@ -13356,21 +13414,17 @@ export function LayerlingEditor({
       setNotice(t("status.hullChanged"));
       return;
     }
-    const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
-    const sourceProjectId = projectInfoRef.current.projectId;
+    // L1-5 part 2: the operands are consumed; the triangle limit is read (see Group).
+    const hullTicket = takeAsyncTicket("hull", groupable.map((base) => ({ base, use: "consume" as const })), ["booleanTriangleLimit"]);
     setNotice(t("status.hulling"));
     const result = await buildHullShapeFromSelection(groupable, workspaceSettingsRef.current.booleanTriangleLimit);
-    if (projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext)) {
-      setNotice(t("status.hullChanged"));
-      return;
-    }
     if (!result.group) {
       setNotice(result.failureNotice);
       return;
     }
     const taken = new Set(operandIds);
     const hull = canonicalizeShape({ ...result.group, groupOperation: "hull" });
-    editShapes("hull", (current) => ({
+    editWithTicket(hullTicket, (current) => ({
       shapes: [...current.filter((shape) => !taken.has(shape.id)), hull],
       selectedIds: [hull.id],
       message: t("status.hulledMany", { count: operandIds.length }),
@@ -13378,7 +13432,7 @@ export function LayerlingEditor({
       staleMessage: t("status.hullChanged"),
       effects: () => placeMergeResult(mergeSources, hull.id, place.groupId),
     }));
-  }, [selectedNow, editShapes, inSelectionOrder, chooseMergeGroup, placeMergeResult]);
+  }, [selectedNow, editWithTicket, takeAsyncTicket, inSelectionOrder, chooseMergeGroup, placeMergeResult]);
 
   /** Loft between two sketches: two sketch or SVG bodies become one body from the outline of one to the other, kept as a group. */
   const loftSketches = useCallback(async (only?: readonly WorkplaneShape[]) => {
@@ -13400,17 +13454,14 @@ export function LayerlingEditor({
     if (contextChanged(startedContext)) return fail(t("status.contextChanged"));
     const targets = selectedNow(targetIds);
     if (targets.length !== targetIds.length) return fail(t("status.loftChanged"));
-    const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
-    const sourceProjectId = projectInfoRef.current.projectId;
+    // L1-5 part 2: the two sketches are consumed (the loft replaces them); no document setting is read.
+    const loftTicket = takeAsyncTicket("loft", targets.map((base) => ({ base, use: "consume" as const })));
     setNotice(t("status.lofting"), true);
     const result = await buildSketchLoftFromSelection(targets);
-    if (projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext)) {
-      return fail(t("status.loftChanged"));
-    }
     if (!result.group) return fail(localizedError(result.failureNotice));
     const consumed = new Set(targetIds);
     const loft = withSelectionPivot(result.group, activeRotationPivot);
-    const outcome = editShapes("loft", (current) => ({
+    const outcome = editWithTicket(loftTicket, (current) => ({
       shapes: [...current.filter((shape) => !consumed.has(shape.id)), loft],
       selectedIds: [loft.id],
       message: t("status.lofted"),
@@ -13419,7 +13470,7 @@ export function LayerlingEditor({
       effects: () => placeMergeResult(mergeSources, loft.id, place.groupId),
     }));
     return outcome === "applied" ? { ok: true as const, id: loft.id } : fail(lastCommitRefusalRef.current || t("status.loftChanged"));
-  }, [selectedNow, editShapes, activeRotationPivot, inSelectionOrder, chooseMergeGroup, placeMergeResult]);
+  }, [selectedNow, editWithTicket, takeAsyncTicket, activeRotationPivot, inSelectionOrder, chooseMergeGroup, placeMergeResult]);
 
   /**
    * A Gridfinity baseplate fitted into what another shape stands on (#1061): the outlines the workplane cuts through it,
@@ -13435,9 +13486,9 @@ export function LayerlingEditor({
       setNotice(t("status.gridfinityOutlineTilted"));
       return;
     }
-    const startedContext = contextActivation();
-    const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
-    const sourceProjectId = projectInfoRef.current.projectId;
+    // L1-5 part 2 (P19): the plate is REBUILT under its own id (its size, cells and place are written, its frame read); the other body is an INPUT (only its
+    // outline on the workplane is read: a rename, colour or visibility change of it is kept, as of the plate).
+    const outlineTicket = takeAsyncTicket("fit gridfinity outline", [{ base: plate, use: "rebuild" }, { base: source, use: "input" }]);
     setNotice(t("status.gridfinityOutlineReading"), true);
     try {
       const found = await footprintLoops([withHoleMode(source, false)]);
@@ -13456,21 +13507,17 @@ export function LayerlingEditor({
               : fit.large ? t("status.gridfinityOutlineTooLargeSwitch", { size: fit.limit, large: fit.large }) : t("status.gridfinityOutlineTooLarge", { size: fit.limit }));
         return;
       }
-      if (projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext)) {
-        setNotice(t("status.gridfinityOutlineChanged"));
-        return;
-      }
       const place = gridfinityPlateToWorld(fit.centre, plate);
       const fitted = canonicalizeShape({ ...plate, ...fit.patch, size: resizedShapeSize(fit.patch.width, fit.patch.depth), x: place.x, z: place.z });
-      editAfterWait("C", "fit gridfinity outline", (current) => ({
-        shapes: current.map((shape) => (shape.id === plate.id ? fitted : shape)),
+      editWithTicket(outlineTicket, (current, write) => ({
+        shapes: current.map((shape) => (shape.id === plate.id ? write.rebuild(plate.id, fitted) : shape)),
         selectedIds: [plate.id],
         message: t("status.gridfinityOutlineFitted", { cells: gridfinityPlan(fitted).cells.length }),
       }));
     } catch (error) {
       setNotice(error instanceof Error ? localizedError(error.message) : t("status.gridfinityOutlineNoOutline"), true);
     }
-  }, [refuseLockedSelection, editAfterWait]);
+  }, [refuseLockedSelection, editWithTicket, takeAsyncTicket]);
 
   /**
    * A cookie cutter from the selection (#982): the wall and the rim as two sketch bodies in a bundle, in place of what it is made
@@ -13486,9 +13533,8 @@ export function LayerlingEditor({
     if (!targets.length) return fail(t("status.cookieCutterNeedsShape"));
     if (targets.some((shape) => bodyLocked(shape))) return fail(t("status.objectLocked"));
     const options = normalizeCookieCutterOptions(given);
-    const startedContext = contextActivation();
-    const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
-    const sourceProjectId = projectInfoRef.current.projectId;
+    // L1-5 part 2 (P19): the bodies are CONSUMED (the cutter replaces them, in their colour); no document setting is read.
+    const cutterTicket = takeAsyncTicket("cookie cutter", targets.map((base) => ({ base, use: "consume" as const })));
     setNotice(t("status.buildingSketch"), true);
     try {
       const single = targets.length === 1 && isIconLayerBody(targets[0]) ? targets[0] : null;
@@ -13543,19 +13589,18 @@ export function LayerlingEditor({
         const placed = finish({ ...filletBody, cadBrep: undefined }, t("cookieCutter.part.fillets"));
         parts.push(canonicalizeShape({ ...placed, elevation: (placed.elevation ?? 0) + (filletBody.elevation ?? 0) }));
       }
-      if (projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext)) {
-        return fail(t("status.cookieCutterChanged"));
-      }
       const group = groupedShape(parts);
       if (!group) return fail(t("status.cookieCutterNoOutline"));
       const cutter = withSelectionPivot(canonicalizeShape({ ...group, name: t("cookieCutter.name"), groupOperation: "bundle" }), activeRotationPivot);
       const consumed = new Set(targets.map((shape) => shape.id));
-      editAfterWait("C", "cookie cutter", (current) => ({
+      const outcome = editWithTicket(cutterTicket, (current) => ({
         shapes: [...current.filter((shape) => !consumed.has(shape.id)), cutter],
         selectedIds: [cutter.id],
         message: t(edgeLeftOut ? "status.cookieCutterMadeFlat" : "status.cookieCutterMade"),
         effects: () => placeReplacementRef.current([...consumed], [cutter.id]),
       }));
+      // A refused write made nothing (before: reported as made whatever the boundary said).
+      if (outcome !== "applied") return { ok: false as const, message: lastCommitRefusalRef.current || t("status.cookieCutterChanged") };
       return { ok: true as const, id: cutter.id, ...(edgeLeftOut ? { edgeLeftOut } : {}) };
     } catch (error) {
       const message = error instanceof Error && error.message === "cookie-cutter-outline-too-complex"
@@ -13564,7 +13609,7 @@ export function LayerlingEditor({
       setNotice(message, true);
       return { ok: false as const, message };
     }
-  }, [selectedShapes, activeRotationPivot, editAfterWait]);
+  }, [selectedShapes, activeRotationPivot, editWithTicket, takeAsyncTicket]);
 
   /** The settings the last cutter was built with, so the next one starts from them; the defaults where none are kept. */
   const storedCookieCutterSettings = useCallback((): CookieCutterSettings => {
@@ -13927,6 +13972,10 @@ export function LayerlingEditor({
       return { ok: true, message, partIds: parts.map((shape) => shape.id) };
     }
     const startedContext = contextActivation();
+    // L1-5 part 2 (P19), assessed: the whole-project guard is KEPT for Done, by decision. Inside a group editing session every object the person can edit is
+    // a part of the open level (isolation: nothing outside it can be changed), and every part is CONSUMED by the rebuild; so a precise ticket would refuse on
+    // exactly the edits this guard refuses, and its write is the session's own transition (`commitOpenGroupTransition`, the session machinery of L1-6).
+    // A documented exception in the ratchet; it is not over-broad in practice.
     const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
     const sourceProjectId = projectInfoRef.current.projectId;
     openGroupBusyRef.current = true;
@@ -13972,6 +14021,7 @@ export function LayerlingEditor({
     if (!nativeDocument) return keepOpen === levels.length - 1 ? finishOpenGroup() : { ok: false, message: t("group.noneOpen") };
     if (keepOpen >= levels.length) return { ok: true, message: "" };
     const startedContext = contextActivation();
+    // L1-5 part 2 (P19): the whole-project guard is KEPT here, for the reason given at Done (`finishOpenGroup`).
     const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
     const sourceProjectId = projectInfoRef.current.projectId;
     const sourceLevels = levels;
@@ -14084,17 +14134,22 @@ export function LayerlingEditor({
     const operands = readOperands();
     if (typeof operands === "string") return refuseOpenGroupStep(operands);
     const { group, added } = operands;
-    const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
-    const sourceProjectId = projectInfoRef.current.projectId;
+    // L1-5 part 2 (P19): the group is REBUILT under its own id (a rename, colour or visibility change of it during the wait is kept on the result); what is
+    // added is CONSUMED (it becomes a part). A step that AMENDS the newest one keeps the whole-project guard as well (see thread recut: an edit made during
+    // the wait would otherwise become the step it amends).
+    const addTicket = takeAsyncTicket("add to group", [{ base: group, use: "rebuild" }, ...added.map((base) => ({ base, use: "consume" as const }))]);
+    const amendFingerprint = amendNewest ? projectShapesFingerprint(shapesRef.current) : null;
     openGroupBusyRef.current = true;
     setOpenGroupBusy(true);
     try {
       const result = await rebuildGroupFromParts(group, [...restoreGroupedChildren(group), ...added]);
-      if (projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext)) {
-        return refuseOpenGroupStep(t("status.groupChanged"));
-      }
+      if (amendFingerprint !== null && projectShapesFingerprint(shapesRef.current) !== amendFingerprint) return refuseOpenGroupStep(t("status.groupChanged"));
+      const refused = ticketRefusalNow(addTicket);
+      if (refused) return refuseOpenGroupStep(refused);
       if (!result.group) return refuseOpenGroupStep(result.failure);
-      const regrouped = result.group;
+      // The rebuilt group onto the group as it is now (compatible edits kept; a conflict refuses), judged in this synchronous run, which composes the write.
+      const regrouped = mergedRebuild(addTicket, group.id, result.group);
+      if (typeof regrouped === "string") return refuseOpenGroupStep(regrouped);
       const message = result.mergeWarning || (added.length === 1
         ? t("status.addedToGroup", { name: displayShapeName(added[0]), group: displayShapeName(regrouped) })
         : t("status.addedManyToGroup", { count: added.length, group: displayShapeName(regrouped) }));
@@ -14126,7 +14181,7 @@ export function LayerlingEditor({
       openGroupBusyRef.current = false;
       setOpenGroupBusy(false);
     }
-  }, [commitGroupPartsStep, groupPartsStepRefused, rebuildGroupFromParts, refuseOpenGroupStep, inSelectionOrder, chooseMergeGroup, updateVisualGroups]);
+  }, [commitGroupPartsStep, groupPartsStepRefused, rebuildGroupFromParts, refuseOpenGroupStep, inSelectionOrder, chooseMergeGroup, updateVisualGroups, takeAsyncTicket, ticketRefusalNow, mergedRebuild]);
 
   /**
    * One part dragged out of an expanded group in the object list (Discussion #1338) lies loose again where it was,
@@ -14156,18 +14211,18 @@ export function LayerlingEditor({
       if (held) return refuseOpenGroupStep(held);
       return { ok: true, message, partIds: left ? [taken.id, left.id] : [taken.id] };
     }
-    const startedContext = contextActivation();
-    const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
-    const sourceProjectId = projectInfoRef.current.projectId;
+    // L1-5 part 2 (P19): the group is REBUILT under its own id without the part (a rename, colour or visibility change of it during the wait is kept); the
+    // part taken out is the group's own copy of it, so the group's parts are what the rebuild reads (any change of them refuses).
+    const takeTicket = takeAsyncTicket("take out of group", [{ base: group, use: "rebuild" }]);
     openGroupBusyRef.current = true;
     setOpenGroupBusy(true);
     try {
       const result = await rebuildGroupFromParts(group, rest);
-      if (projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext)) {
-        return refuseOpenGroupStep(t("status.groupChanged"));
-      }
+      const refused = ticketRefusalNow(takeTicket);
+      if (refused) return refuseOpenGroupStep(refused);
       if (!result.group) return refuseOpenGroupStep(result.failure);
-      const regrouped = result.group;
+      const regrouped = mergedRebuild(takeTicket, group.id, result.group);
+      if (typeof regrouped === "string") return refuseOpenGroupStep(regrouped);
       // The group stays (it is modified in place); the part taken out takes its place in the group's Visual Group.
       placeDerived([[group.id, [taken.id]]]);
       const held = commitGroupPartsStep(place(shapesRef.current.map((shape) => (shape.id === group.id ? regrouped : shape))), taken.id, result.mergeWarning || message, false, [{ kind: "regroup", from: [], to: [group.id, taken.id] }]);
@@ -14177,7 +14232,7 @@ export function LayerlingEditor({
       openGroupBusyRef.current = false;
       setOpenGroupBusy(false);
     }
-  }, [commitGroupPartsStep, groupPartsStepRefused, rebuildGroupFromParts, refuseOpenGroupStep, placeDerived]);
+  }, [commitGroupPartsStep, groupPartsStepRefused, rebuildGroupFromParts, refuseOpenGroupStep, placeDerived, takeAsyncTicket, ticketRefusalNow, mergedRebuild]);
 
   /**
    * A group set to keep its holes and small parts (Discussion #526) is built again from its parts once it has been
@@ -14186,6 +14241,8 @@ export function LayerlingEditor({
    * every group does; the rebuild finishes the step that resized it, so one Undo takes both back. The groups found
    * the same way at once share one run, so MCP can wait for the run the editor starts for the same step.
    */
+  // L1-5 part 2 (P19): a STRICTER guard is KEPT for the keep-parts rebuild, by decision, for the reason given at the thread recut: it AMENDS THE NEWEST
+  // STEP (the resize it finishes). Class C, a documented exception in the ratchet.
   const keptPartsRunsRef = useRef(new Map<string, Promise<void>>());
   const rebuildKeepingParts = useCallback((groups: readonly WorkplaneShape[]): Promise<void> => {
     const key = groups.map((group) => [group.id, shapeWidth(group), group.height, shapeDepth(group), group.groupedBaseWidth, group.groupedBaseHeight, group.groupedBaseDepth].join(":")).join("|");
@@ -14237,28 +14294,24 @@ export function LayerlingEditor({
     if (!hull || hull.groupOperation !== "hull" || !hull.groupedShapes?.length) return { ok: false, message: t("status.hullNeedsShapes") };
     if (bodyLocked(hull)) return { ok: false, message: t("status.objectLocked") };
     if (Boolean(hull.hullKeepHoles) === keepHoles) return { ok: true, hull };
-    const startedContext = contextActivation();
-    const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
-    const sourceProjectId = projectInfoRef.current.projectId;
+    // L1-5 part 2 (P19): the hull is REBUILT under its own id from its parts (a rename, colour or visibility change of it during the wait is kept).
+    const hullTicket = takeAsyncTicket("hull keep holes", [{ base: hull, use: "rebuild" }]);
     setNotice(t("status.hulling"));
     const result = await rebuildGroupFromParts({ ...hull, hullKeepHoles: keepHoles }, restoreGroupedChildren(hull));
-    if (projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext)) {
-      const message = t("status.hullChanged");
-      setNotice(message);
-      return { ok: false, message };
-    }
     if (!result.group) {
       setNotice(result.failure);
       return { ok: false, message: result.failure };
     }
-    const rebuilt = result.group;
-    editAfterWait("C", "hull keep holes", (current) => ({
-      shapes: current.map((shape) => (shape.id === hullId ? rebuilt : shape)),
+    const built = result.group;
+    let written: WorkplaneShape = built;
+    const outcome = editWithTicket(hullTicket, (current, write) => ({
+      shapes: current.map((shape) => (shape.id === hullId ? (written = write.rebuild(hullId, built)) : shape)),
       selectedIds: [hullId],
       message: t(keepHoles ? "status.hullKeepsHoles" : "status.hullFillsHoles"),
     }));
-    return { ok: true, hull: rebuilt };
-  }, [rebuildGroupFromParts, editAfterWait]);
+    if (outcome !== "applied") return { ok: false, message: lastCommitRefusalRef.current || t("status.hullChanged") };
+    return { ok: true, hull: written };
+  }, [rebuildGroupFromParts, editWithTicket, takeAsyncTicket]);
 
   /**
    * The round holes of a group set to a new diameter, all at once or one of them, as one step: the groups they sit in
@@ -14274,9 +14327,8 @@ export function LayerlingEditor({
         setNotice(t("status.objectLocked"));
         return;
       }
-      const startedContext = contextActivation();
-      const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
-      const sourceProjectId = projectInfoRef.current.projectId;
+      // L1-5 part 2 (P19): the group is REBUILT under its own id (from the inside out; a rename, colour or visibility change of it is kept).
+      const holesTicket = takeAsyncTicket("group hole diameters", [{ base: group, use: "rebuild" }]);
       let failure = "";
       const rebuilt = await withHoleDiameters(group, change, async (original, parts) => {
         const result = await rebuildGroupFromParts(original, parts);
@@ -14286,24 +14338,20 @@ export function LayerlingEditor({
         }
         return result.group;
       });
-      if (projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext)) {
-        setNotice(t("status.groupChanged"));
-        return;
-      }
       if (!rebuilt) {
         setNotice(failure || t("status.groupChanged"));
         return;
       }
       if (rebuilt === group) return;
-      editAfterWait("C", "group hole diameters", (current) => ({
-        shapes: current.map((shape) => (shape.id === groupId ? rebuilt : shape)),
+      editWithTicket(holesTicket, (current, write) => ({
+        shapes: current.map((shape) => (shape.id === groupId ? write.rebuild(groupId, rebuilt) : shape)),
         selectedIds: [groupId],
         message: t("status.groupHolesResized"),
       }));
     });
     holeDiameterRunRef.current = run.catch(() => undefined);
     return run;
-  }, [rebuildGroupFromParts, editAfterWait]);
+  }, [rebuildGroupFromParts, editWithTicket, takeAsyncTicket]);
 
   // The design as the last finished step left it, by id: a group in it at another size has just been resized, one
   // that comes in new (a copy, an ungrouped part, another design) is left as it is. So is everything Undo brings back:
@@ -14678,25 +14726,26 @@ export function LayerlingEditor({
     if (plate.locked) return fail(t("status.objectLocked"));
     const count = gridfinitySwallowtailKeyCount({ ...plate, depth: shapeDepth(plate) });
     if (count === 0) return fail(t("status.gridfinityKeysNone"));
-    const startedContext = contextActivation();
-    const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
-    const sourceProjectId = projectInfoRef.current.projectId;
+    // L1-5 part 2 (P19): the plate is an INPUT (its pockets, size and place are read; the keys are laid in front of it); every display field of it is read
+    // too (the keys are drawn as the plate's parts), so only its locks are compatible. The keys laid out for it before give way, read from the document as
+    // it is at the write.
+    const keysTicket = takeAsyncTicket("swallowtail keys", [{ base: plate, use: "input", reads: COPIED_DISPLAY_FIELDS }]);
     try {
       const built = await cadShapeFromSketchProfile(gridfinitySwallowtailKeyProfile(plate), GRIDFINITY_SWALLOWTAIL_KEY_THICKNESS, null);
-      if (projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext)) return fail(t("status.gridfinityKeysChanged"));
       if (historyViewStateRef.current) return fail(t("status.historyViewBlocksEdits"));
       const box = boundsForShapes([plate]);
       const keys = gridfinitySwallowtailKeys(plate, box, built, shapeDepth(built), count, t("gridfinity.swallowtailKey"), () => createLocalId("swallowtail-key")).map(canonicalizeShape);
-      editAfterWait("C", "swallowtail keys", (current) => ({
+      const outcome = editWithTicket(keysTicket, (current) => ({
         shapes: gridfinitySceneWithKeys(current as WorkplaneShape[], plate.id, keys),
         selectedIds: keys.map((key) => key.id),
         message: t("status.gridfinityKeysMade", { count }),
       }));
+      if (outcome !== "applied") return fail(lastCommitRefusalRef.current || t("status.gridfinityKeysChanged"));
       return { ok: true as const, keys };
     } catch (error) {
       return fail(error instanceof Error ? localizedError(error.message) : t("status.sketchCannotExtrude"));
     }
-  }, [editAfterWait]);
+  }, [editWithTicket, takeAsyncTicket]);
 
   /**
    * A baseplate larger than the chosen printer's bed, split on its cell lines into the fewest plates that fit it (#1388),
@@ -14715,26 +14764,25 @@ export function LayerlingEditor({
     const printer = printerPresetById(workspaceSettingsRef.current.printer);
     const split = gridfinityPlateSplit({ ...plate, depth: shapeDepth(plate) }, printer);
     if (!printer || !split) return { ok: false as const, message: MCP_GRIDFINITY_SPLIT_NEEDS };
-    const startedContext = contextActivation();
-    const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
-    const sourceProjectId = projectInfoRef.current.projectId;
+    // L1-5 part 2 (P19): the plate is CONSUMED (the pieces replace it, named and painted after it); the printer it is split for is read.
+    const splitTicket = takeAsyncTicket("split gridfinity plate", [{ base: plate, use: "consume" }], ["printer"]);
     try {
       const built = await cadShapeFromSketchProfile(gridfinitySwallowtailKeyProfile(plate), GRIDFINITY_SWALLOWTAIL_KEY_THICKNESS, null);
-      if (projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(shapesRef.current) !== sourceFingerprint || contextChanged(startedContext)) return fail(t("status.gridfinityKeysChanged"));
       if (historyViewStateRef.current) return fail(t("status.historyViewBlocksEdits"));
       const pieces = gridfinityPlatePieces(plate, split, displayShapeName(plate), () => createLocalId("gridfinity"), (piece) => rebasePaintStrokes(plate.paint ?? [], plate, piece)).map(canonicalizeShape);
       const keys = gridfinityPlatePieceKeys(pieces, split, boundsForShapes([plate]), built, shapeDepth(built), t("gridfinity.swallowtailKey"), () => createLocalId("swallowtail-key")).map(canonicalizeShape);
-      editAfterWait("C", "split gridfinity plate", (current) => ({
+      const outcome = editWithTicket(splitTicket, (current) => ({
         shapes: gridfinitySceneWithPieces(current as WorkplaneShape[], plate.id, pieces, keys),
         selectedIds: pieces.map((piece) => piece.id),
         message: t("status.gridfinitySplit", { count: pieces.length, printer: `${printer.vendor} ${printer.model}`, keys: keys.length }),
         effects: () => placeDerivedRef.current([[plate.id, pieces.map((piece) => piece.id)]]),
       }));
+      if (outcome !== "applied") return fail(lastCommitRefusalRef.current || t("status.gridfinityKeysChanged"));
       return { ok: true as const, pieces, keys };
     } catch (error) {
       return fail(error instanceof Error ? localizedError(error.message) : t("status.sketchCannotExtrude"));
     }
-  }, [editAfterWait]);
+  }, [editWithTicket, takeAsyncTicket]);
 
   /**
    * A vase's accessories (legs to plug in, a stand, a saucer, an insert, a lid), laid out beside it ready to
