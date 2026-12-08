@@ -21189,6 +21189,8 @@ export function LayerlingEditor({
       plateAdd: buildPlates.add, plateRename: buildPlates.rename, workspaceSettings: (patch: Partial<WorkplaneWorkspaceSettings>) => updateProjectWorkspaceSettings({ workspace: { ...workspaceSettingsRef.current, ...patch }, snap: snapGridRef.current }),
       // Family 6b: the reference-image panel's controls, the calibration's picked points, the Array panel's open and Apply, and Insert Design's batch (the host's `designInsert.v1`).
       referenceImage: referenceImageControls, calibrationPoint: addImageCalibrationPoint, arrayOpen: toggleArrayTool, arrayApply: applyArrayTool, insertDesigns: insertDesignFiles,
+      // L1-6a (P20): the document state as the store holds it (its objects, not a saved copy), for the history-restoration and A2 identity tests.
+      documentState: () => documentStore.state,
     };
   }
   useEffect(() => {
