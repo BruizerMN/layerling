@@ -12847,7 +12847,8 @@ export function LayerlingEditor({
       }
       if (kept.size > 0) {
         honeycombKeptRef.current = new Map([...honeycombKeptRef.current, ...kept]);
-        setNotice(t("status.honeycombKept", { count: kept.size }), true);
+        // A25 (P25): the native editor raises only errors; this says why a honeycomb was NOT converted, so it is raised there too, as a footer message (showInNative), never a sheet.
+        setNotice(t("status.honeycombKept", { count: kept.size }), true, null, true);
       }
       if (replacements.size === 0) return;
       editWithTicket(honeycombTicket, (current) => ({
