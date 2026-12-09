@@ -268,3 +268,58 @@ export function reviewEdit(
   if (removal) return { outcome: "refused", ...removal };
   return { outcome: "apply" };
 }
+
+/**
+ * L1-6b (P21, L1-6 plan §1): A SESSION TRANSITION'S DECLARATION. Entering a group, Done, Cancel (a level, or the session) and the end of a held key's run are
+ * not modelling edits: each writes the state the session already composed, and says exactly which objects it takes out of the scene (`from`) and which it puts
+ * in (`to`). It is NOT a way round the locks, and it is narrower than a replacement: everything else must come out of the transition AS THE VERY SAME OBJECT,
+ * in the same order (a transition changes nothing outside the open level's parts; it hands every other object on, A2).
+ *  - enter:     a group is taken into its parts where it stood. Lock Object or Lock Properties of the group itself refuses (Build 0126); a part that holds Lock
+ *               Properties opens with it and keeps it.
+ *  - done:      the level's parts are taken into the rebuilt group. A part's Lock Object does not refuse (a part locked while the group was open still belongs
+ *               in it, Build 0122); the rebuilt group must hold every Lock Properties the parts held.
+ *  - cancel:    the level's parts are taken out and the level's OWN original object comes back (`original`, by identity).
+ *  - keyRunEnd: the run's state is already in the scene: the very same objects, nothing taken, nothing put.
+ */
+export type TransitionKind = "enter" | "done" | "cancel" | "keyRunEnd";
+export type TransitionDeclaration = { kind: TransitionKind; from: readonly string[]; to: readonly string[]; original?: WorkplaneShape };
+
+export function transitionRefused(
+  current: readonly WorkplaneShape[],
+  next: readonly WorkplaneShape[],
+  declared: TransitionDeclaration,
+): { reason: "transitionInvalid" | "transitionLocked" | "transitionHeld"; shape?: WorkplaneShape } | null {
+  const was = new Map(current.map((shape) => [shape.id, shape]));
+  const now = new Map(next.map((shape) => [shape.id, shape]));
+  const from = new Set(declared.from);
+  const to = new Set(declared.to);
+  if (now.size !== next.length) return { reason: "transitionInvalid" };
+  // what is named must be there to take, and be gone; what is put in must be there
+  for (const id of from) if (!was.has(id) || (now.has(id) && !to.has(id))) return { reason: "transitionInvalid" };
+  for (const id of to) if (!now.has(id)) return { reason: "transitionInvalid" };
+  // nothing else changes: the very same objects, in the same order; nothing else arrives
+  const untouchedBefore = current.filter((shape) => !from.has(shape.id) && !to.has(shape.id));
+  const untouchedAfter = next.filter((shape) => !from.has(shape.id) && !to.has(shape.id));
+  if (untouchedBefore.length !== untouchedAfter.length || untouchedBefore.some((shape, index) => untouchedAfter[index] !== shape)) return { reason: "transitionInvalid" };
+  const taken = declared.from.map((id) => was.get(id)!);
+  const put = declared.to.map((id) => now.get(id)!);
+  if (declared.kind === "keyRunEnd") {
+    if (from.size || to.size || next.length !== current.length || next.some((shape, index) => shape !== current[index])) return { reason: "transitionInvalid" };
+    return null;
+  }
+  if (declared.kind === "enter") {
+    if (taken.length !== 1 || !taken[0].groupedShapes?.length) return { reason: "transitionInvalid" };
+    if (taken[0].locked) return { reason: "transitionLocked", shape: taken[0] };
+    if (groupHeld(taken[0])) return { reason: "transitionHeld", shape: taken[0] };
+    return null;
+  }
+  if (declared.kind === "cancel") {
+    if (!declared.original || put.length !== 1 || put[0] !== declared.original) return { reason: "transitionInvalid" };
+    return null;
+  }
+  // done: every Lock Properties the parts held is still held by what they became
+  const had = taken.reduce((sum, shape) => sum + heldCount(shape), 0);
+  const has = put.reduce((sum, shape) => sum + heldCount(shape), 0);
+  if (has < had) return { reason: "transitionHeld", shape: taken.find((shape) => heldCount(shape) > 0) ?? taken[0] };
+  return null;
+}

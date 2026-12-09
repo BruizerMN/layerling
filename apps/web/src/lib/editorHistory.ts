@@ -576,7 +576,8 @@ export type HistoryRestoration = {
   placementWorkplane: PlacementWorkplane;
   placementElevation: number;
   plateLayout: PlateLayout | undefined;
-  membership: { entry: EditorHistoryEntry; direction: "undo" | "redo" };
+  /** null: no Visual Groups change goes with this restoration (the end of a group editing session takes back its own, L1-6b). */
+  membership: { entry: EditorHistoryEntry; direction: "undo" | "redo" } | null;
 };
 
 export function restorationOf(entries: readonly EditorHistoryEntry[], from: number, to: number): HistoryRestoration {

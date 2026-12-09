@@ -11,13 +11,9 @@
     "renderedWrites": [],
     "wholeSceneWriters": [
       "components/LayerlingEditor.tsx: applyShapeUpdate -> writeHeld",
-      "components/LayerlingEditor.tsx: commitOpenGroupTransition -> commitShapes",
       "components/LayerlingEditor.tsx: commitShapes -> setShapes",
       "components/LayerlingEditor.tsx: editHeld -> writeSessionRef.current",
       "components/LayerlingEditor.tsx: editShapes -> commitShapes",
-      "components/LayerlingEditor.tsx: endGroupSession -> setShapes",
-      "components/LayerlingEditor.tsx: endGroupSession -> setShapes (2)",
-      "components/LayerlingEditor.tsx: finishLiveRun -> commitShapes",
       "components/LayerlingEditor.tsx: restoreHistoryEntry -> setShapes",
       "components/LayerlingEditor.tsx: run -> commitShapes",
       "components/LayerlingEditor.tsx: run -> commitShapes (2)",
@@ -28,7 +24,7 @@
       "components/LayerlingEditor.tsx: writeSessionRef.current -> setShapes",
       "lib/document/editSessions.ts: cancel -> set(\"shapes\")"
     ],
-    "_wholeSceneWriters": "Every use of commitShapes, setShapes or set(\"shapes\") in the application source at the accepted 0153 code. Shrinks only. A necessary transitional exception is added by name here, with its reason in wholeSceneWriterExceptions. L1-6a: undo, redo and replaceRebuiltShape removed; restoreHistoryEntry (the history restoration boundary) added by name.",
+    "_wholeSceneWriters": "Every use of commitShapes, setShapes or set(\"shapes\") in the application source at the accepted 0153 code. Shrinks only. A necessary transitional exception is added by name here, with its reason in wholeSceneWriterExceptions. L1-6a: undo, redo and replaceRebuiltShape removed; restoreHistoryEntry (the history restoration boundary) added by name. L1-6b: commitOpenGroupTransition, endGroupSession (2) and finishLiveRun removed (17 -> 13): the session transitions go through editTransition (the command boundary, or the history restoration boundary for a session that restores the document).",
     "wholeSceneWriterExceptions": {
       "components/LayerlingEditor.tsx: applyShapeUpdate -> writeHeld": "the same write as before (was setShapes), now through the session boundary",
       "components/LayerlingEditor.tsx: writeHeldShapeRef.current -> writeHeld": "the same write as before (was setShapes), now through the session boundary",
@@ -39,13 +35,11 @@
       "components/LayerlingEditor.tsx: editHeld -> writeSessionRef.current": "the held key's write through the boundary (L1-4 family 4): composed from the store, judged by the same review as editShapes, written into the key run's session; replaces the two writes nudge and raise made",
       "components/LayerlingEditor.tsx: restoreHistoryEntry -> setShapes": "L1-6a (P20): the history restoration boundary. It REPLACES three writers (undo, redo, replaceRebuiltShape: 19 -> 17); Undo and Redo write every part of a step from the entry alone, in one transaction, through it."
     },
-    "_handedInScenes": "L1-4 family 6b (P17): scenes built outside the boundary and handed into it (census.ts handOffs). Shrinks only; each with its reason. staleHandOffs (a scene composed before an await and handed in after it) must be empty.",
+    "_handedInScenes": "L1-4 family 6b (P17): scenes built outside the boundary and handed into it (census.ts handOffs). Shrinks only; each with its reason. staleHandOffs (a scene composed before an await and handed in after it) must be empty. L1-6b: the commitGroupPartsStep hand-off retired (its callers compose from the document inside the boundary).",
     "handedInScenes": [
-      "LayerlingEditor.tsx: commitGroupPartsStep -> editShapes (scene handed in, adapter)",
       "LayerlingEditor.tsx: mcpCommit -> editShapes (scene handed in, adapter)"
     ],
     "handedInSceneReasons": {
-      "LayerlingEditor.tsx: commitGroupPartsStep -> editShapes (scene handed in, adapter)": "family 5's group-parts step (Add to group, Take out, Done): its callers rebuild the group after a worker and hand the rebuilt scene in with a DECLARED regroup, composed in the same synchronous run as the write. L1-5 part 2: Add to group and Take out judge their dependency ticket and merge the rebuilt group onto it as it is now (mergedRebuild) in that run; Done keeps its whole-project guard (wholeProjectFingerprintReasons). Every caller is checked by staleHandOffs (none composes before an await).",
       "LayerlingEditor.tsx: mcpCommit -> editShapes (scene handed in, adapter)": "the MCP adapter (development server only, L1-4-FAMILY6-CENSUS §1): MCP's 58 writes keep their own composition; every call is checked by staleHandOffs (no scene composed before an await). Its retirement from the product is decision 4 (L1-6)."
     },
     "asyncFinalCommits": [
@@ -122,10 +116,6 @@
       "components/LayerlingEditor.tsx: writeHeldShapeRef.current -> writeHeld": "editing-session plumbing (L1-3): a session's own write, judged by the session boundary",
       "components/LayerlingEditor.tsx: writeSessionRef.current -> setShapes": "editing-session plumbing (L1-3): a session's own write, judged by the session boundary",
       "lib/document/editSessions.ts: cancel -> set(\"shapes\")": "editing-session plumbing (L1-3): a session's own write, judged by the session boundary",
-      "components/LayerlingEditor.tsx: commitOpenGroupTransition -> commitShapes": "group-session or key-run transition: writes the state the session already holds (L1-6)",
-      "components/LayerlingEditor.tsx: endGroupSession -> setShapes": "group-session or key-run transition: writes the state the session already holds (L1-6)",
-      "components/LayerlingEditor.tsx: endGroupSession -> setShapes (2)": "group-session or key-run transition: writes the state the session already holds (L1-6)",
-      "components/LayerlingEditor.tsx: finishLiveRun -> commitShapes": "group-session or key-run transition: writes the state the session already holds (L1-6)",
       "components/LayerlingEditor.tsx: run -> commitShapes": "development-only Boolean automation (NODE_ENV and localhost gate, never in the product): replaces the whole scene with a test case by design",
       "components/LayerlingEditor.tsx: run -> commitShapes (2)": "development-only Boolean automation (NODE_ENV and localhost gate, never in the product): replaces the whole scene with a test case by design",
       "components/LayerlingEditor.tsx: run -> commitShapes (3)": "development-only Boolean automation (NODE_ENV and localhost gate, never in the product): replaces the whole scene with a test case by design",

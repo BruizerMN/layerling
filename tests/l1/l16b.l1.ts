@@ -118,6 +118,17 @@ describe("L1-6b A2: Cancel and an unchanged Done hand back the original objects"
     expect(await app.outline()).not.toContain("*");
     expect(notSame(before, state().shapes)).toEqual([]);
   });
+  it("L1-V91: an edit undone inside the session, then Done: nothing was changed, so the original objects come back (no rebuild)", async () => {
+    await design();
+    const before = state().shapes;
+    await open("A");
+    await rename("A-box", "A-box1");
+    await app.undo();
+    objects("finishGroup");
+    await app.settle(GEOMETRY);
+    expect(await app.outline()).not.toContain("*");
+    expect(notSame(before, state().shapes)).toEqual([]);
+  });
   it("nested: Cancel of the inner level gives back the inner group as the very object it was when that level opened", async () => {
     await design();
     await open("B");

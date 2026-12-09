@@ -1,4 +1,4 @@
-import { appendEditorHistorySnapshot, boundedEditorHistoryState, type EditorHistoryEntry, type EditorHistoryExportLimit } from "@/lib/editorHistory";
+import { appendEditorHistorySnapshot, boundedEditorHistoryState, restorationOf, type EditorHistoryEntry, type EditorHistoryExportLimit, type HistoryRestoration } from "@/lib/editorHistory";
 
 /**
  * Build 0123: group editing is a transaction with its own history.
@@ -60,4 +60,16 @@ export function boundSession(frame: HistoryFrame, baseline: EditorHistoryEntry, 
 export function endSession(session: Pick<GroupEditSession, "stash">, finalEntry: EditorHistoryEntry, limit: EditorHistoryExportLimit, now: number): HistoryFrame & { changed: boolean } {
   const merged = appendEditorHistorySnapshot(session.stash.entries as EditorHistoryEntry[], session.stash.index, finalEntry, limit, now);
   return { entries: merged.entries, index: merged.index, changed: merged.changed };
+}
+
+/**
+ * L1-6b (P21): what the end of a session writes when it RESTORES the document (Cancel, and Done on a session that changed nothing): the document's own current
+ * entry, as `restorationOf` gives it (the entry's own objects, A2; its notes, workplane and elevation), at the stash's position. Selected: `selectId` (the group
+ * the session was for) when the entry holds it, else the entry's own selection. Nothing else: the session's Visual Groups changes are taken back by the editor
+ * step by step (they belong to the session's entries), and the plate layout is left as it is (as before L1-6b).
+ */
+export function sessionRestoration(stash: Readonly<HistoryFrame>, selectId?: string): HistoryRestoration {
+  const plan = restorationOf(stash.entries, stash.index, stash.index);
+  const selectedIds = selectId && plan.shapes.some((shape) => shape.id === selectId) ? [selectId] : plan.selectedIds;
+  return { ...plan, selectedIds, plateLayout: undefined, membership: null };
 }

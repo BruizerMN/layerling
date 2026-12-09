@@ -245,14 +245,14 @@ describe("A2: Group Editing sessions", () => {
     const { before, after } = await session("finishGroup");
     expect(violations(before, after)).toEqual([]);
   });
-  // L1-6b COMPLETION CRITERION (P20: "the original immutable objects restored by Cancel and unchanged Done"). Measured on 0163: the arrays are kept (above),
-  // but Cancel and an unchanged Done hand back NEW top-level objects for every object of the document. Session transitions are L1-6b's scope (L1-6 plan §1);
-  // these are expected to fail until then, and turn into ordinary tests in L1-6b (`it.fails` fails as soon as they pass, so the change cannot go unnoticed).
-  it.fails("L1-6b: Cancel restores every object as the same object", async () => {
+  // L1-6b COMPLETION CRITERION (P20, P21: "the original immutable objects restored by Cancel and unchanged Done"). Measured on 0163 and 0164: the arrays were
+  // kept (above), but Cancel and an unchanged Done handed back NEW top-level objects for every object of the document; pinned there as expected failures.
+  // L1-6b (Build 0165): the end of a session restores the document's own history entry through the restoration boundary, so these are ordinary tests now.
+  it("L1-6b: Cancel restores every object as the same object", async () => {
     const { before, after } = await session("cancelGroup");
     expect(violations(before, after, [], "objects")).toEqual([]);
   });
-  it.fails("L1-6b: an unchanged Done restores every object as the same object", async () => {
+  it("L1-6b: an unchanged Done restores every object as the same object", async () => {
     const { before, after } = await session("finishGroup");
     expect(violations(before, after, [], "objects")).toEqual([]);
   });

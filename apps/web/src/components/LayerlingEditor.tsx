@@ -210,7 +210,7 @@ import { canEditGroupAtLevel, mcpOpenGroupSummary, openGroupLevelsStillOpen, tra
 import { applyMeshRepairs, scanForOpenMeshes, type MeshRepairScan } from "@/lib/meshRepair";
 import { createKernelMeshCheck } from "@/lib/meshRepairKernel";
 import { createMeshOfferScheduler, type MeshOfferScan } from "@/lib/meshRepairOffer";
-import { appendInSession, boundSession, endSession, sessionFrame, type GroupEditSession } from "@/lib/historyFrames";
+import { appendInSession, boundSession, endSession, sessionFrame, sessionRestoration, type GroupEditSession } from "@/lib/historyFrames";
 import type { TapeMeasurementsAnswer, TapeMeasurementsRequest } from "@/lib/tapeLengthEdit";
 import { projectExportFileName, stlNameAsksForNewFile } from "@/lib/exportNames";
 import { exportMeshesToObj } from "@/lib/objExport";
@@ -304,7 +304,7 @@ import { useSketchNotes } from "@/lib/useSketchNotes";
 import { useEditorNotes } from "@/lib/useEditorNotes";
 import { DocumentStore, sameElements, type DocumentKey } from "@/lib/document/store";
 import { EditSessions } from "@/lib/document/editSessions";
-import { reviewEdit, patchRefusal, type Replacement , type RepresentationUpgrade } from "@/lib/document/commandRules";
+import { reviewEdit, patchRefusal, transitionRefused, type Replacement , type RepresentationUpgrade, type TransitionDeclaration, type TransitionKind } from "@/lib/document/commandRules";
 import { SketchStore } from "@/lib/document/sketchStore";
 import { canonicalizeChanged } from "@/lib/document/canonicalOnce";
 import { colorPlan, holeModePlan, multicolorPlan, propertyPatchChangesNothing, selectionHoldRefusal, transparencyPlan, type PropertyPlan, type PropertyRefusal } from "@/lib/document/propertyCommands";
@@ -3130,11 +3130,24 @@ type Amendment = { finishes: HistoryStepMark | null; refused: string } | { norma
 type EditPlan =
   /** `notes` (L1-4 family 6b): the notes this command writes WITH its scene (Insert Design, Finish sketch), composed from the notes as they are now; written in the same transaction, and only if the commit is. */
   /** `effects`: associated changes (Visual Group membership) queued with `afterCommit`; they happen only if the commit does. */
-  | { shapes: readonly WorkplaneShape[]; selectedIds?: string[]; message?: string; effects?: () => void; keyRunKey?: string; amendNewest?: boolean; amends?: Amendment; replaces?: readonly Replacement[]; staleMessage?: string; notes?: (current: readonly WorkplaneNote[]) => WorkplaneNote[]; keepLocks?: boolean; upgrade?: RepresentationUpgrade; plates?: { workspace: WorkplaneWorkspaceSettings; map: readonly (number | null)[] } }
+  /** `transition` (L1-6b): a SESSION TRANSITION, judged by its declaration (`transitionRefused`), with the open `levels` after it and its `prepare` (a session's
+   *  history frame), which runs only once the transition has been judged. Only `editTransition` makes such a plan. */
+  | { shapes: readonly WorkplaneShape[]; selectedIds?: string[]; message?: string; effects?: () => void; keyRunKey?: string; amendNewest?: boolean; amends?: Amendment; replaces?: readonly Replacement[]; staleMessage?: string; notes?: (current: readonly WorkplaneNote[]) => WorkplaneNote[]; keepLocks?: boolean; upgrade?: RepresentationUpgrade; plates?: { workspace: WorkplaneWorkspaceSettings; map: readonly (number | null)[] }; transition?: TransitionDeclaration; levels?: OpenGroupLevel[]; prepare?: () => void }
   /** `refused: ""`: the reason was already shown. */
   | { refused: string; sticky?: boolean }
   | null;
 type EditOutcome = "applied" | "unchanged" | "refused";
+/**
+ * L1-6b (P21): what a SESSION TRANSITION asks for (`editTransition`). A level transition: the scene after it, composed from the document as it is now, with
+ * what it takes (`from`) and puts (`to`), the open levels after it, and, for the session's own ends, `endSession` (Done of the last level: the session becomes
+ * ONE step of the document). Or `restoreSession`: the session ends and the document comes back as it was before it (Cancel, and Done on a session that changed
+ * nothing), from the document's own history entry.
+ */
+type TransitionPlan =
+  | { shapes: readonly WorkplaneShape[]; from: readonly string[]; to: readonly string[]; original?: WorkplaneShape; levels?: OpenGroupLevel[]; selectedIds?: string[]; message?: string; amendNewest?: boolean; notes?: (current: readonly WorkplaneNote[]) => WorkplaneNote[]; prepare?: () => void; endSession?: boolean }
+  | { restoreSession: { selectId?: string } }
+  | { refused: string; sticky?: boolean }
+  | null;
 type TicketWriteOptions = { refusalText?: (refusal: TicketRefusal) => string };
 /**
  * What a PLATE OPERATION asks for (L1-4, P18): the workplane settings after it (the plates and their size), where each plate of the layout before goes
@@ -6125,6 +6138,16 @@ export function LayerlingEditor({
     if ("refused" in plan) return refuse(plan.refused, plan.sticky);
     // L1-6a: an amendment that can no longer be written refuses before anything is touched (judged again inside the commit, after any session completes).
     if (plan.amends && !amendmentHolds(plan.amends)) return refuse("finishes" in plan.amends ? plan.amends.refused : "", true);
+    // L1-6b (P21): a SESSION TRANSITION is judged by its declaration (lib/document/commandRules.ts `transitionRefused`), not as a modelling edit: what it takes
+    // and what it puts are named, the locks of what it names are judged, and everything else must come out of it as the very same object, in the same order.
+    // The end of a held key's run writes its step although the scene is the same (the run's moves are already in it): it is never "unchanged".
+    if (plan.transition) {
+      const refusal = transitionRefused(current, plan.shapes, plan.transition);
+      if (!refusal) return { shapes: current, plan };
+      if (refusal.reason === "transitionLocked") return refuse(t("status.objectLocked"), true);
+      if (refusal.reason === "transitionHeld") return refuse(plan.transition.kind === "enter" && refusal.shape ? t("status.groupShapeLocked", { name: displayShapeName(refusal.shape) }) : t("status.shapeLockRefused"), true);
+      return refuse(t("status.groupChanged"), true);
+    }
     const levels = openGroupsRef.current;
     const members = nativeDocument && levels.length > 0 && !openGroupTransitionRef.current
       ? editableIds(levels.map((level) => level.childIds), new Set(current.map((shape) => shape.id)))
@@ -6161,6 +6184,11 @@ export function LayerlingEditor({
         membershipTickRef.current.committed = null; // they wait for THIS commit, whatever was committed before it
         plan.effects();
       }
+      // L1-6b: a transition's preparation (a session begins: its history frame) and its open levels, only now that it has been judged. A level transition is
+      // written as the session's own (`openGroupTransitionRef`: no context bounding, no level tracking; the declaration was judged instead).
+      plan.prepare?.();
+      const levelTransition = Boolean(plan.transition && plan.transition.kind !== "keyRunEnd");
+      if (plan.levels) setOpenGroupLevels(plan.levels);
       // The notes go with the scene: set first (the commit carries them on), and the whole transaction comes to nothing if the commit is refused.
       if (plan.notes) setNotes(plan.notes(notesRef.current));
       // L1-4 (P18): a plate operation's plates go with the bodies, in this transaction and this step. The step before it records the plates it had.
@@ -6171,20 +6199,22 @@ export function LayerlingEditor({
       // A declared upgrade passed `reviewEdit` (which checked each named object); the commit's own Lock Properties check is told which, for this commit only.
       upgradeJudgedRef.current = plan.upgrade ? new Set(plan.upgrade.ids) : null;
       amendmentRef.current = plan.amends ?? null;
+      if (levelTransition) openGroupTransitionRef.current = true;
       let committed: boolean;
       try {
         committed = commitShapes(plan.shapes as WorkplaneShape[], plan.selectedIds ?? KEEP_SELECTION, plan.message, plan.keyRunKey, plan.amendNewest === true);
       } finally {
         upgradeJudgedRef.current = null;
         amendmentRef.current = null;
+        if (levelTransition) openGroupTransitionRef.current = false;
       }
-      if (!committed && (plan.notes || plan.plates)) documentStore.abort();
+      if (!committed && (plan.notes || plan.plates || plan.transition)) documentStore.abort();
       if (committed && plan.plates && projectId && onProjectWorkspaceChange) {
         onProjectWorkspaceChange({ projectId, workspace: plan.plates.workspace, snap: snapGridRef.current, placementElevation, placementWorkplane: placementWorkplaneRef.current, sketchPlacementWorkplane: placementWorkplaneRef.current });
       }
       return committed ? "applied" : "refused";
     });
-  }, [commitShapes, documentStore, reviewedPlan, setNotes, notesRef, setWorkspaceSettings, stampPlateLayout, projectId, onProjectWorkspaceChange, placementElevation]);
+  }, [commitShapes, documentStore, reviewedPlan, setNotes, notesRef, setOpenGroupLevels, setWorkspaceSettings, stampPlateLayout, projectId, onProjectWorkspaceChange, placementElevation]);
 
   /**
    * L1-4 family 6b (P17): the FINAL WRITE of an asynchronous command (a worker, the kernel, a file, a timer), through the command boundary. MECHANICAL: the
@@ -8451,13 +8481,15 @@ export function LayerlingEditor({
    * selection (through the selection rules, after the levels), the workplane and its elevation, and the save. Nothing else is written. Before: Undo and Redo
    * each wrote every part by hand, in two copies that had to be kept the same.
    */
-  const restoreHistoryEntry = useCallback((to: number): HistoryRestoration => {
-    const plan = restorationOf(historyRef.current, historyIndexRef.current, to);
-    restoreMembership(plan.membership.entry, plan.membership.direction);
+  // L1-6b (P21): also the end of a group editing session that restores the document (Cancel, Done on a session that changed nothing): `to` is then the
+  // restoration of the document's own entry (`sessionRestoration`) and `levels` the levels after it (none). The same writer, the same order.
+  const restoreHistoryEntry = useCallback((to: number | HistoryRestoration, levels?: OpenGroupLevel[]): HistoryRestoration => {
+    const plan = typeof to === "number" ? restorationOf(historyRef.current, historyIndexRef.current, to) : to;
+    if (plan.membership) restoreMembership(plan.membership.entry, plan.membership.direction);
     restorePlateLayout(plan.plateLayout);
     setHistoryIndex(plan.index);
     setShapes(plan.shapes);
-    setOpenGroupLevels((plan.entry && openGroupHistoryRef.current.get(plan.entry.fingerprint)) ?? (groupSessionRef.current ? openGroupsRef.current : []));
+    setOpenGroupLevels(levels ?? (plan.entry && openGroupHistoryRef.current.get(plan.entry.fingerprint)) ?? (groupSessionRef.current ? openGroupsRef.current : []));
     setNotes(plan.notes);
     setSelectedIds(plan.selectedIds);
     setPlacementWorkplane(plan.placementWorkplane);
@@ -13790,28 +13822,15 @@ export function LayerlingEditor({
     setHistory(next.entries);
     setHistoryIndex(next.index);
     if (mode === "restore" && entry) {
-      const nextShapes = (entry.shapes ?? []).map(canonicalizeShape);
-      const nextSelection = selectId && nextShapes.some((shape) => shape.id === selectId) ? [selectId] : (entry.selectedIds ?? []).filter((id) => nextShapes.some((shape) => shape.id === id));
-      const nextNotes = normalizeNotes(entry.notes);
-      const nextWorkplane = normalizePlacementWorkplane(entry.placementWorkplane);
-      const nextElevation = Math.abs(nextWorkplane.normal.x) < 1e-6 && Math.abs(nextWorkplane.normal.y - 1) < 1e-6 && Math.abs(nextWorkplane.normal.z) < 1e-6 ? nextWorkplane.origin.y : 0;
-      setShapes(nextShapes);
-      setSelectedIds(nextSelection);
-      setNotes(nextNotes);
-      setPlacementWorkplane(nextWorkplane);
-      setPlacementElevation(nextElevation);
+      // L1-6b (P21): the document's own entry, written through the history restoration boundary: the entry's OWN objects (A2: Cancel and an unchanged Done
+      // hand back the original immutable objects, not equal copies), its notes, workplane and elevation, the group selected, no level open. Before: a
+      // hand-written copy of the restoration with canonicalized copies of every object.
       keyRunRef.current = null;
-      setShapes(nextShapes);
-      setOpenGroupLevels([]);
-      setNotes(nextNotes);
-      setSelectedIds(nextSelection);
-      setPlacementWorkplane(nextWorkplane);
-      setPlacementElevation(nextElevation);
-      syncProjectShapes(nextShapes);
+      restoreHistoryEntry(sessionRestoration(next, selectId), []);
     }
     return true;
     }); // end of the "end group session" transaction
-  }, [restoreMembership, setOpenGroupLevels, syncProjectShapes]);
+  }, [restoreHistoryEntry, restoreMembership]);
 
   // Each step answers with what happened, so the buttons can show it and MCP can pass it on.
   const refuseOpenGroupStep = useCallback((message: string): OpenGroupOutcome => {
@@ -13831,16 +13850,47 @@ export function LayerlingEditor({
     }
   }, [endGroupSession, setOpenGroupLevels]);
 
-  /** Opening and closing a level are not edits of the level around it: nothing to track. */
-  const commitOpenGroupTransition = useCallback((levels: OpenGroupLevel[], next: WorkplaneShape[], selection: string | string[], message: string, amendNewest = false) => {
-    setOpenGroupLevels(levels);
-    openGroupTransitionRef.current = true;
-    try {
-      return commitShapes(next, selection, message, undefined, amendNewest);
-    } finally {
-      openGroupTransitionRef.current = false;
-    }
-  }, [commitShapes, setOpenGroupLevels]);
+  /**
+   * L1-6b (P21, L1-6 plan §1): THE SESSION TRANSITION BOUNDARY. Entering a group (and each level of a nested path), Done of a level, Cancel of a level, a
+   * breadcrumb, the whole session's Done and Cancel, and the end of a held key's run, through ONE place, in ONE store transaction:
+   *  - composed from the document as it is now (`compose(current, selected)`), never from a scene built elsewhere;
+   *  - judged by the command boundary (`editShapes`): the history view, then the transition's DECLARATION (`transitionRefused`: what it takes and puts, the
+   *    locks of what it names, everything else the very same object in the same order), before ANYTHING is written: a refused transition leaves the document,
+   *    the history and its frames, the open levels, the selection, Visual Groups and notes exactly as they were;
+   *  - written with its history frame: a session begins (`prepare`: the frame is pushed) only once its first level is judged; the last level's Done makes the
+   *    whole session ONE step of the document (`endSession`), in the same transaction;
+   *  - `restoreSession`: the session ends and the document comes back from its own history entry, through the history restoration boundary (A2: the original
+   *    objects), after the same history-view judgement.
+   * Before: the four transitional writers (`commitOpenGroupTransition`, `endGroupSession` x2, `finishLiveRun`) each wrote the whole scene directly.
+   */
+  const editTransition = useCallback((kind: TransitionKind, compose: (current: readonly WorkplaneShape[], selected: readonly string[]) => TransitionPlan): EditOutcome => (
+    documentStore.transact(`transition: ${kind}`, () => {
+      let restore: { selectId?: string } | null = null;
+      let ends = false;
+      const outcome = editShapes(`transition: ${kind}`, (current, selected) => {
+        const plan = compose(current, selected);
+        if (!plan || "refused" in plan) return plan;
+        if ("restoreSession" in plan) {
+          restore = plan.restoreSession;
+          return null;
+        }
+        ends = plan.endSession === true;
+        return {
+          shapes: plan.shapes,
+          selectedIds: plan.selectedIds,
+          message: plan.message,
+          amendNewest: plan.amendNewest,
+          notes: plan.notes,
+          levels: plan.levels,
+          prepare: plan.prepare,
+          transition: { kind, from: plan.from, to: plan.to, original: plan.original },
+        };
+      });
+      if (restore) return endGroupSession("restore", (restore as { selectId?: string }).selectId) ? "applied" : "refused";
+      if (outcome === "applied" && ends) endGroupSession("done");
+      return outcome;
+    })
+  ), [documentStore, editShapes, endGroupSession]);
 
   // `selectPart`: the index of the one part to select, a click on it in the object list (Discussion #1316); else all.
   // `amendNewest`: this step joins the one before in Undo (opening a nested group takes several steps; they are one).
@@ -13856,30 +13906,44 @@ export function LayerlingEditor({
     if (!group?.groupedShapes?.length) return refuseOpenGroupStep(t("status.selectGroupFirst"));
     // Build 0126 (native): a group whose own shape is locked cannot be edited; the person unlocks its geometry first. Every entry point (Objects Sidebar, nested paths, MCP, the canvas) passes through here.
     if (groupHeld(group)) return refuseOpenGroupStep(nativeDocument && !group.locked ? t("status.groupShapeLocked", { name: displayShapeName(group) }) : t("status.objectLocked"));
-    // Build 0126 (native): the parts keep the visibility flags they were stored with (a hidden group's parts are no longer hidden for good; the group itself comes back hidden).
-    const parts = restoreGroupedChildren(group, undefined, nativeDocument ? { keepPartVisibility: true } : undefined);
-    const childIds = parts.map((shape) => shape.id);
     const message = t("status.groupOpened", { name: displayShapeName(group) });
     const beginsSession = Boolean(nativeDocument) && levels.length === 0 && !groupSessionRef.current;
-    if (beginsSession) beginGroupSession();
+    const stashLevels = openGroupHistoryRef.current;
+    let childIds: string[] = [];
+    let outcome: EditOutcome;
     try {
-      commitOpenGroupTransition(
-        [...levels, { original: group, childIds, notes: notesPinnedTo(notesRef.current, group), ...(nativeDocument ? { openedParts: parts } : {}) }],
-        // The native app keeps the user's order: the parts stand where the group stood. (The browser edition keeps its own behaviour: the parts go to the end.)
-        nativeDocument ? replaceAtFirst(shapesRef.current, [group.id], parts) : [...shapesRef.current.filter((shape) => shape.id !== group.id), ...parts],
-        // Build 0130 (native): entering Group Editing begins with NOTHING selected, whatever the entry path. The browser keeps selecting the parts.
-        nativeDocument ? [] : selectPart !== undefined && childIds[selectPart] ? [childIds[selectPart]] : childIds,
-        message,
-        amendNewest,
-      );
+      // L1-6b: through the transition boundary: composed from the document as it is now, judged (history view, the group's own locks, nothing else touched)
+      // BEFORE the session begins; the session's history frame is pushed only then (`prepare`).
+      outcome = editTransition("enter", (current) => {
+        const now = current.find((shape) => shape.id === id);
+        if (!now?.groupedShapes?.length) return { refused: t("status.selectGroupFirst") };
+        // Build 0126 (native): the parts keep the visibility flags they were stored with (a hidden group's parts are no longer hidden for good; the group itself comes back hidden).
+        const parts = restoreGroupedChildren(now, undefined, nativeDocument ? { keepPartVisibility: true } : undefined);
+        childIds = parts.map((shape) => shape.id);
+        return {
+          // The native app keeps the user's order: the parts stand where the group stood. (The browser edition keeps its own behaviour: the parts go to the end.)
+          shapes: nativeDocument ? replaceAtFirst(current as WorkplaneShape[], [now.id], parts) : [...current.filter((shape) => shape.id !== now.id), ...parts],
+          from: [now.id],
+          to: childIds,
+          levels: [...levels, { original: now, childIds, notes: notesPinnedTo(notesRef.current, now), ...(nativeDocument ? { openedParts: parts } : {}) }],
+          // Build 0130 (native): entering Group Editing begins with NOTHING selected, whatever the entry path. The browser keeps selecting the parts.
+          selectedIds: nativeDocument ? [] : selectPart !== undefined && childIds[selectPart] ? [childIds[selectPart]] : childIds,
+          message,
+          amendNewest,
+          prepare: beginsSession ? beginGroupSession : undefined,
+        };
+      });
     } catch (error) {
-      // Build 0123: a session that never got going leaves the document exactly as it was (history and scene), then the error goes on.
-      if (beginsSession) {
-        setOpenGroupLevels([]);
-        endGroupSession("restore");
+      // Build 0123: a session that never got going leaves the document exactly as it was: the store's transaction is aborted by the error (scene, history
+      // and its frames); the session's own references are put back here, then the error goes on.
+      if (beginsSession && groupSessionRef.current) {
+        groupSessionRef.current = null;
+        openGroupHistoryRef.current = stashLevels;
       }
+      if (openGroupsRef.current !== levels) setOpenGroupLevels(levels);
       throw error;
     }
+    if (outcome !== "applied") return { ok: false, message: lastCommitRefusalRef.current || t("status.groupChanged") };
     if (nativeDocument) {
       // Build 0122: what the scene is right after this level opened (see OpenGroupSession).
       const entry = historyRef.current[historyIndexRef.current];
@@ -13894,7 +13958,7 @@ export function LayerlingEditor({
     }
     return { ok: true, message, partIds: childIds };
     }); // end of the "open group" transaction
-  }, [beginGroupSession, commitOpenGroupTransition, endGroupSession, nativeDocument, rebaseGroupSession, refuseOpenGroupStep, setOpenGroupLevels]);
+  }, [beginGroupSession, editTransition, nativeDocument, rebaseGroupSession, refuseOpenGroupStep, setOpenGroupLevels]);
 
   // A click on a part in the object list opens its group and selects that part (Discussion #1316).
   const openGroupPartForEditing = useCallback((groupId: string, partId: string) => {
@@ -13904,9 +13968,14 @@ export function LayerlingEditor({
     openGroupForEditing(groupId, index >= 0 ? index : undefined);
   }, [openGroupForEditing]);
 
-  /** Build 0122: whether nothing in the scene (or the notes) has changed since this level opened. */
+  /**
+   * Build 0122: whether nothing in the scene (or the notes) has changed since this level opened. L1-6b (L1-V91): the notes are compared by VALUE. An Undo
+   * inside the session restores the notes as an equal new array, so by identity a session whose edits were all undone counted as changed: Done rebuilt the
+   * group (a new object, rounding and baking included) instead of restoring the original exactly, as Build 0122 decided for a session that changed nothing.
+   */
   const openSessionUnchanged = useCallback((level: OpenGroupLevel) => (
-    Boolean(level.session) && projectShapesFingerprint(shapesRef.current) === level.session!.shapesFingerprint && notesRef.current === level.session!.notes
+    Boolean(level.session) && projectShapesFingerprint(shapesRef.current) === level.session!.shapesFingerprint
+      && (notesRef.current === level.session!.notes || JSON.stringify(notesRef.current) === JSON.stringify(level.session!.notes))
   ), []);
 
   /** The group as it was when it was opened, back in its place: Cancel, and (native, Build 0122) Done on a session that changed nothing. */
@@ -13914,22 +13983,28 @@ export function LayerlingEditor({
     const levels = openGroupsRef.current;
     const session = levels.at(-1)!;
     const message = say(displayShapeName(session.original));
-    // Native (Build 0123): the outermost level ends the session; the document's history and state come back exactly as they were before the group opened.
-    if (nativeDocument && levels.length === 1 && endGroupSession("restore", session.original.id)) return { ok: true, message, groupId: session.original.id };
+    // Native (Build 0123): the outermost level ends the session; the document's history and state come back exactly as they were before the group opened
+    // (L1-6b: through the transition boundary, from the document's own history entry: the original objects).
+    if (nativeDocument && levels.length === 1) {
+      const ended = editTransition("cancel", () => ({ restoreSession: { selectId: session.original.id } }));
+      if (ended === "applied") return { ok: true, message, groupId: session.original.id };
+      if (ended === "refused") return { ok: false, message: lastCommitRefusalRef.current || t("status.groupChanged") };
+    }
     const parts = new Set(session.childIds);
-    // The group comes back under its own id, which the level around it still lists - and its notes as they were.
-    documentStore.transact("cancel group", () => {
-      if (!historyViewStateRef.current) setNotes(notesPutBack(notesRef.current, session.notes));
-      const committed = commitOpenGroupTransition(
-        levels.slice(0, -1),
-        nativeDocument ? replaceAtFirst(shapesRef.current, parts, [session.original]) : [...shapesRef.current.filter((shape) => !parts.has(shape.id)), session.original],
-        session.original.id,
-        message,
-      );
-      if (!committed) documentStore.abort();
-    });
+    // The group comes back under its own id, which the level around it still lists - and its notes as they were (written with it, or not at all).
+    const outcome = editTransition("cancel", (current) => ({
+      shapes: nativeDocument ? replaceAtFirst(current as WorkplaneShape[], parts, [session.original]) : [...current.filter((shape) => !parts.has(shape.id)), session.original],
+      from: current.filter((shape) => parts.has(shape.id)).map((shape) => shape.id),
+      to: [session.original.id],
+      original: session.original,
+      levels: levels.slice(0, -1),
+      selectedIds: [session.original.id],
+      message,
+      notes: (notes) => notesPutBack(notes as WorkplaneNote[], session.notes),
+    }));
+    if (outcome !== "applied") return { ok: false, message: lastCommitRefusalRef.current || t("status.groupChanged") };
     return { ok: true, message, groupId: session.original.id };
-  }, [commitOpenGroupTransition, endGroupSession, nativeDocument]);
+  }, [editTransition, nativeDocument]);
 
   const cancelOpenGroup = useCallback((): OpenGroupOutcome => {
     return documentStore.transact("cancel group", () => {
@@ -14034,20 +14109,25 @@ export function LayerlingEditor({
       const regrouped = result.group;
       const partIds = new Set(parts.map((shape) => shape.id));
       const message = result.mergeWarning || t("status.groupClosed", { name: displayShapeName(regrouped) });
-      commitOpenGroupTransition(
-        openGroupsRef.current.slice(0, -1),
-        nativeDocument ? replaceAtFirst(shapesRef.current, partIds, [regrouped]) : [...shapesRef.current.filter((shape) => !partIds.has(shape.id)), regrouped],
-        regrouped.id,
+      const outer = openGroupsRef.current.slice(0, -1);
+      // L1-6b: through the transition boundary, composed from the document as it is now. Build 0123: the outermost level closed: the whole session is ONE step
+      // of the document (`endSession`, in the same transaction).
+      const outcome = editTransition("done", (current) => ({
+        shapes: nativeDocument ? replaceAtFirst(current as WorkplaneShape[], partIds, [regrouped]) : [...current.filter((shape) => !partIds.has(shape.id)), regrouped],
+        from: current.filter((shape) => partIds.has(shape.id)).map((shape) => shape.id),
+        to: [regrouped.id],
+        levels: outer,
+        selectedIds: [regrouped.id],
         message,
-      );
-      // Build 0123: the outermost level closed: the whole session is ONE step of the document.
-      if (nativeDocument && openGroupsRef.current.length === 0) endGroupSession("done");
+        endSession: Boolean(nativeDocument) && outer.length === 0,
+      }));
+      if (outcome !== "applied") return { ok: false, message: lastCommitRefusalRef.current || t("status.groupChanged") };
       return { ok: true, message, groupId: regrouped.id };
     } finally {
       openGroupBusyRef.current = false;
       setOpenGroupBusy(false);
     }
-  }, [commitNotes, commitOpenGroupTransition, endGroupSession, endOpenGroupLevelsWithoutStep, nativeDocument, openSessionUnchanged, refuseOpenGroupStep, rebuildGroupFromParts, restoreOriginalSession]);
+  }, [commitNotes, editTransition, endOpenGroupLevelsWithoutStep, nativeDocument, openSessionUnchanged, refuseOpenGroupStep, rebuildGroupFromParts, restoreOriginalSession]);
 
   /**
    * Build 0132 (native): completes the levels deeper than `keepOpen` TRANSACTIONALLY: every level is computed in memory first (lib/groupFinishChain.ts); if any level refuses, NOTHING changes (the whole editing state, the
@@ -14078,19 +14158,32 @@ export function LayerlingEditor({
       }
       if (!outcome.ok) return refuseOpenGroupStep(outcome.message);       // nothing was committed, nothing is changed
       const message = outcome.result && outcome.completedOriginal ? t("status.groupClosed", { name: displayShapeName(outcome.result) }) : "";
-      // The notes follow the very sequence the per-level path used (one re-pinning per completed level), so committing once changes no note behaviour.
-      documentStore.transact("finish groups", () => {
-        if (!historyViewStateRef.current) setNotes(notesAfterChain(notesRef.current, shapesRef.current, outcome.states, levels));
-        if (!commitOpenGroupTransition(outcome.open, outcome.shapes, outcome.result ? outcome.result.id : [], message)) documentStore.abort();
-        // the outermost level closed: the whole session is ONE step of the document (0123)
-        else if (openGroupsRef.current.length === 0) endGroupSession("done");
+      // L1-6b: through the transition boundary. The chain was computed in memory from the scene the guard above holds unchanged; every object it keeps is
+      // taken from the document as it is now (the very same objects), and only what the chain made is new. What it takes: every completed level's parts.
+      const completedParts = new Set(levels.slice(keepOpen).flatMap((level) => level.childIds));
+      const written = outcome;
+      const transition = editTransition("done", (current) => {
+        const byId = new Map(current.map((shape) => [shape.id, shape]));
+        return {
+          shapes: written.shapes.map((shape) => byId.get(shape.id) ?? shape),
+          from: current.filter((shape) => completedParts.has(shape.id)).map((shape) => shape.id),
+          to: written.result ? [written.result.id] : [],
+          levels: written.open,
+          selectedIds: written.result ? [written.result.id] : [],
+          message,
+          // The notes follow the very sequence the per-level path used (one re-pinning per completed level), so committing once changes no note behaviour.
+          notes: (notes) => notesAfterChain(notes as WorkplaneNote[], current as WorkplaneShape[], written.states, levels),
+          // the outermost level closed: the whole session is ONE step of the document (0123)
+          endSession: written.open.length === 0,
+        };
       });
+      if (transition !== "applied") return { ok: false, message: lastCommitRefusalRef.current || t("status.groupChanged") };
       return { ok: true, message, ...(outcome.result ? { groupId: outcome.result.id } : {}) };
     } finally {
       openGroupBusyRef.current = false;
       setOpenGroupBusy(false);
     }
-  }, [commitOpenGroupTransition, contextActivation, contextChanged, endGroupSession, finishOpenGroup, nativeDocument, rebuildGroupFromParts, refuseOpenGroupStep]);
+  }, [contextActivation, contextChanged, editTransition, finishOpenGroup, nativeDocument, rebuildGroupFromParts, refuseOpenGroupStep]);
   /** The Context Bar's Done: the entire editing session, whatever the depth. */
   const finishAllOpenGroups = useCallback(() => completeLevels(0), [completeLevels]);
   /** A click on an ancestor in the breadcrumbs: that group becomes the current context; the levels deeper than it complete. */
@@ -14106,9 +14199,12 @@ export function LayerlingEditor({
     if (!nativeDocument) return cancelOpenGroup();
     const first = levels[0];
     const message = t("status.groupOpenCancelled", { name: displayShapeName(first.original) });
-    if (endGroupSession("restore", first.original.id)) return { ok: true, message, groupId: first.original.id };
+    // L1-6b: through the transition boundary, from the document's own history entry (the original objects).
+    const ended = editTransition("cancel", () => ({ restoreSession: { selectId: first.original.id } }));
+    if (ended === "applied") return { ok: true, message, groupId: first.original.id };
+    if (ended === "refused") return { ok: false, message: lastCommitRefusalRef.current || t("status.groupChanged") };
     return cancelOpenGroup();
-  }, [cancelOpenGroup, endGroupSession, nativeDocument, refuseOpenGroupStep]);
+  }, [cancelOpenGroup, editTransition, nativeDocument, refuseOpenGroupStep]);
   /** Whole-session Cancel as the person asks for it: the native confirmation only when the session actually changed something. */
   const requestCancelWholeSession = useCallback((): void => {
     if (!openGroupsRef.current.length) return;
@@ -14132,12 +14228,16 @@ export function LayerlingEditor({
    * Commits a part put into or taken out of a group, or says why not: a group holding a part of locked shape keeps
    * its size (#1277), and the commit would refuse it without a word to the caller. `amendNewest` joins the step before.
    */
-  const commitGroupPartsStep = useCallback((next: WorkplaneShape[], selection: string, message: string, amend: boolean | Amendment = false, replaces: readonly Replacement[] = []): string | null => {
-    const held = shapeLockBroken(shapesRef.current, next.map(canonicalizeShape));
-    if (held) return t("status.shapeLockHeld", { name: displayShapeName(held) });
-    // `next` was composed from the document in this same synchronous run, after the caller's conflict guard; the boundary judges it with the declared replacement.
-    // `amend`: true joins the step before in the same synchronous run (a nested open); an Amendment (L1-6a) finishes a step marked before a wait.
-    const outcome = editShapes("group parts", () => ({ shapes: next, selectedIds: [selection], message, ...(typeof amend === "boolean" ? { amendNewest: amend } : { amends: amend }), replaces, staleMessage: t("status.groupChanged") }));
+  const commitGroupPartsStep = useCallback((compose: (current: readonly WorkplaneShape[]) => WorkplaneShape[], selection: string, message: string, amend: boolean | Amendment = false, replaces: readonly Replacement[] = []): string | null => {
+    // L1-6b (P21): the scene is COMPOSED from the document as it is now, inside the boundary (before: a scene the caller composed was handed in, the
+    // `commitGroupPartsStep` hand-off); the boundary judges it with the declared replacement. `amend`: true joins the step before in the same synchronous run
+    // (a nested open); an Amendment (L1-6a) finishes a step marked before a wait.
+    const outcome = editShapes("group parts", (current) => {
+      const next = compose(current);
+      const held = shapeLockBroken(current as WorkplaneShape[], next.map(canonicalizeShape));
+      if (held) return { refused: t("status.shapeLockHeld", { name: displayShapeName(held) }) };
+      return { shapes: next, selectedIds: [selection], message, ...(typeof amend === "boolean" ? { amendNewest: amend } : { amends: amend }), replaces, staleMessage: t("status.groupChanged") };
+    });
     if (outcome === "refused") return lastCommitRefusalRef.current || t("status.groupChanged");
     return shapesRef.current.some((shape) => shape.id === selection) ? null : t("status.groupChanged");
   }, [editShapes]);
@@ -14196,7 +14296,7 @@ export function LayerlingEditor({
       // The group stays where it stood in the list.
       const entryBefore = historyRef.current[historyIndexRef.current];
       const held = commitGroupPartsStep(
-        shapesRef.current.filter((shape) => !wanted.has(shape.id)).map((shape) => (shape.id === group.id ? regrouped : shape)),
+        (current) => current.filter((shape) => !wanted.has(shape.id)).map((shape) => (shape.id === group.id ? regrouped : shape)),
         regrouped.id,
         message,
         amendNewest ? { finishes, refused: t("status.groupChanged") } : false,
@@ -14247,7 +14347,7 @@ export function LayerlingEditor({
       const left = rest[0];
       // Visual Groups: the part taken out (and the one left, which replaces the group) take the group's place in its Visual Group.
       placeDerived([[group.id, [taken.id, ...(left ? [left.id] : [])]]]);
-      const held = commitGroupPartsStep(place(shapesRef.current.flatMap((shape) => (shape.id === group.id ? (left ? [left] : []) : [shape]))), taken.id, `${message} ${t("status.groupOnePartLeft")}`, false, [{ kind: "regroup", from: [group.id], to: [taken.id, ...(left ? [left.id] : [])] }]);
+      const held = commitGroupPartsStep((current) => place(current.flatMap((shape) => (shape.id === group.id ? (left ? [left] : []) : [shape]))), taken.id, `${message} ${t("status.groupOnePartLeft")}`, false, [{ kind: "regroup", from: [group.id], to: [taken.id, ...(left ? [left.id] : [])] }]);
       if (held) return refuseOpenGroupStep(held);
       return { ok: true, message, partIds: left ? [taken.id, left.id] : [taken.id] };
     }
@@ -14265,7 +14365,7 @@ export function LayerlingEditor({
       if (typeof regrouped === "string") return refuseOpenGroupStep(regrouped);
       // The group stays (it is modified in place); the part taken out takes its place in the group's Visual Group.
       placeDerived([[group.id, [taken.id]]]);
-      const held = commitGroupPartsStep(place(shapesRef.current.map((shape) => (shape.id === group.id ? regrouped : shape))), taken.id, result.mergeWarning || message, false, [{ kind: "regroup", from: [], to: [group.id, taken.id] }]);
+      const held = commitGroupPartsStep((current) => place(current.map((shape) => (shape.id === group.id ? regrouped : shape))), taken.id, result.mergeWarning || message, false, [{ kind: "regroup", from: [], to: [group.id, taken.id] }]);
       if (held) return refuseOpenGroupStep(held);
       return { ok: true, message, partIds: [taken.id], groupId: regrouped.id };
     } finally {
@@ -21344,9 +21444,17 @@ export function LayerlingEditor({
   // A held arrow key moves the selection live (no history step per repeat). The run is a
   // session: when it ends it amends the step the key's first press made, so one Undo takes
   // the whole run back - or makes a step of its own, if something else made one in between.
+  // L1-6b (P21): the run's moves are already in the document (each judged by `editHeld`); its end writes the STEP for that state through the transition
+  // boundary, composed from the document as it is now: the very same objects, nothing taken, nothing put (`keyRunEnd`).
   const finishLiveRun = useCallback((amends: EditorHistoryEntry | null) => {
-    commitShapes(shapesRef.current, selectedIdsRef.current, undefined, undefined, amends !== null && historyRef.current[historyIndexRef.current] === amends);
-  }, [commitShapes]);
+    editTransition("keyRunEnd", (current, selected) => ({
+      shapes: current,
+      from: [],
+      to: [],
+      selectedIds: [...selected],
+      amendNewest: amends !== null && historyRef.current[historyIndexRef.current] === amends,
+    }));
+  }, [editTransition]);
   const finishKeyRunRef = useRef(finishLiveRun);
   finishKeyRunRef.current = finishLiveRun;
   const beginKeyRunRef = useRef<() => void>(() => undefined);

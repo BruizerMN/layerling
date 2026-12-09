@@ -260,7 +260,7 @@ export function wholeSceneWriters(root = path.join(ROOT, "apps/web/src")): strin
  *                       docs/L1-5-ASYNC-INVENTORY.md). The boundary judges that write; the RESULT was computed before the wait, so these are the remaining
  *                       asynchronous correctness limitations, by name. The list matches the source exactly (a site that changes class is a change).
  */
-const BOUNDARY = new Set(["editShapes", "editHeld", "editAfterWait", "editWithTicket"]);
+const BOUNDARY = new Set(["editShapes", "editHeld", "editAfterWait", "editWithTicket", "editTransition"]);
 
 /**
  * L1-5 part 2 (P19): `wholeProjectFingerprints` lists every comparison of the WHOLE project's fingerprint (`projectShapesFingerprint(shapesRef.current)` or
