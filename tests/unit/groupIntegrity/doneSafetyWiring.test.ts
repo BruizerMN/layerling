@@ -13,7 +13,8 @@ const objects = readFileSync(path.resolve(__dirname, "../../../apps/web/src/lib/
 describe("Done safety wiring", () => {
   it("an unchanged session is restored, not rebuilt, in the native app only", () => {
     expect(editor).toMatch(/if \(nativeDocument && openSessionUnchanged\(session\)\) return restoreOriginalSession\(/);
-    expect(editor).toMatch(/levels\.length === 1 && endGroupSession\("restore", session\.original\.id\)/);
+    // L1-6b: the outermost level's restore goes through the transition boundary (the document's own entry, the original objects)
+    expect(editor).toMatch(/nativeDocument && levels\.length === 1\) \{\s*\n\s*const ended = editTransition\("cancel", \(\) => \(\{ restoreSession: \{ selectId: session\.original\.id \} \}\)\);/);
   });
   it("Done reconstructs strictly in the native app and as before in the browser", () => {
     expect(editor).toContain("rebuildGroupFromParts(original, parts, Boolean(nativeDocument), session.openedParts)");

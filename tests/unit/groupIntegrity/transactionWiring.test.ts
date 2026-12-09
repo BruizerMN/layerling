@@ -11,12 +11,15 @@ const editor = readFileSync(path.resolve(__dirname, "../../../apps/web/src/compo
 describe("group editing transaction wiring", () => {
   it("the outermost open (native) begins a session, the session history starts at the opened state", () => {
     expect(editor).toContain("const beginsSession = Boolean(nativeDocument) && levels.length === 0 && !groupSessionRef.current;");
-    expect(editor).toContain("if (beginsSession) beginGroupSession();");
+    expect(editor).toContain("prepare: beginsSession ? beginGroupSession : undefined");   // L1-6b: begun inside the transition boundary, once judged
     expect(editor).toContain("if (beginsSession) rebaseGroupSession(entry);");
   });
   it("every exit ends the session: Done, Cancel / unchanged, one part left, and a safety net for any other way the last level disappears", () => {
-    expect(editor).toContain('endGroupSession("restore", session.original.id)');
-    expect(editor).toContain('if (nativeDocument && openGroupsRef.current.length === 0) endGroupSession("done");');
+    // L1-6b: Cancel and an unchanged Done restore through the transition boundary; the last level's Done ends the session in the boundary's transaction
+    expect(editor).toContain("editTransition(\"cancel\", () => ({ restoreSession: { selectId: session.original.id } }))");
+    expect(editor).toContain("endSession: Boolean(nativeDocument) && outer.length === 0");
+    expect(editor).toContain('if (restore) return endGroupSession("restore", (restore as { selectId?: string }).selectId) ? "applied" : "refused";');
+    expect(editor).toContain('if (outcome === "applied" && ends) endGroupSession("done");');
     expect(editor).toMatch(/if \(!levels\.length\) \{\s*\n\s*openGroupsRef\.current = levels;\s*\n\s*endGroupSession\("done"\);/);
     expect(editor).toContain('if (!openGroups.length && groupSessionRef.current) endGroupSession("done");');
   });

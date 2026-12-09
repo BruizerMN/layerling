@@ -69,9 +69,10 @@ describe("Production provides the transactional completion (Stage 1 failing-firs
     expect(editor).toContain("const finishAllOpenGroups");
     expect(editor).toContain("const cancelWholeSession");
     expect(editor).toContain("const finishToLevel");
-    expect((complete.match(/commitOpenGroupTransition\(/g) ?? []).length).toBe(1);                // ONE commit, however many levels
-    expect((complete.match(/endGroupSession\("done"\)/g) ?? []).length).toBe(1);               // one document-level history step
-    expect(complete.indexOf("if (!outcome.ok) return refuseOpenGroupStep(outcome.message);")).toBeLessThan(complete.indexOf("commitOpenGroupTransition("));   // a refusal returns BEFORE anything is written
+    // L1-6b: through the transition boundary: ONE transition, however many levels, which ends the session as one document step in the same transaction
+    expect((complete.match(/editTransition\("done"/g) ?? []).length).toBe(1);                   // ONE commit, however many levels
+    expect((complete.match(/endSession: written\.open\.length === 0/g) ?? []).length).toBe(1); // one document-level history step
+    expect(complete.indexOf("if (!outcome.ok) return refuseOpenGroupStep(outcome.message);")).toBeLessThan(complete.indexOf('editTransition("done"'));   // a refusal returns BEFORE anything is written
     expect(complete).not.toMatch(/setSelectedIds|setSurroundings|sessionEditedRef\.current = /);     // a refusal touches neither selection nor Surroundings nor the session state
   });
 });

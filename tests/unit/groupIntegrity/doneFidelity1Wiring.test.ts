@@ -16,8 +16,10 @@ describe("Group Editing refuses shape-locked groups at the engine, at every entr
     // Edit Group): all are plain calls of the function below, which does the checking, so a sixth must be reviewed against the lock rule
     expect(callers).toBe(5);
     expect(open.indexOf("groupHeld(group)")).toBeGreaterThan(-1);
-    expect(open.indexOf("groupHeld(group)")).toBeLessThan(open.indexOf("beginGroupSession()"));
-    expect(open.indexOf("groupHeld(group)")).toBeLessThan(open.indexOf("commitOpenGroupTransition("));
+    // L1-6b: the open goes through the transition boundary, and the session begins only inside it, once the open has been judged (`prepare`)
+    expect(open.indexOf("groupHeld(group)")).toBeLessThan(open.indexOf('editTransition("enter"'));
+    expect(open).toContain("prepare: beginsSession ? beginGroupSession : undefined");
+    expect(open).not.toContain("beginGroupSession()");
     expect(open).toContain('t("status.groupShapeLocked"');
     expect(open).toContain('t("status.objectLocked")');   // a padlocked group keeps its own message; the browser keeps its message too (native-gated wording)
   });
@@ -37,7 +39,8 @@ describe("Group Editing refuses shape-locked groups at the engine, at every entr
 describe("visibility flags and exact restoration (Build 0126)", () => {
   const open = slice("const openGroupForEditing = useCallback", "// A click on a part in the object list opens its group");
   it("the open step keeps each part's own hidden flag in the native app only", () => {
-    expect(open).toContain("restoreGroupedChildren(group, undefined, nativeDocument ? { keepPartVisibility: true } : undefined)");
+    // L1-6b: the parts are composed inside the transition boundary from the group as the document has it now (`now`)
+    expect(open).toContain("restoreGroupedChildren(now, undefined, nativeDocument ? { keepPartVisibility: true } : undefined)");
   });
   it("an unchanged session is still restored exactly, before any reconstruction", () => {
     const finish = slice("const finishOpenGroup = useCallback", "const groupPartsStepRefused");
