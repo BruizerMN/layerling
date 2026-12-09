@@ -310,10 +310,15 @@ describe("L1-6b: the end of a held key's run", () => {
     const before = state().shapes;
     const index = state().historyIndex;
     await run();
-    expect(byName("X").x).toBeGreaterThan(before.find((shape) => shape.name === "X")!.x);
+    const ran = byName("X");
+    expect(ran.x).toBeGreaterThan(before.find((shape) => shape.name === "X")!.x);
     expect(state().historyIndex).toBe(index + 1);
+    // the step records where the WHOLE run ended (not only the first press)
+    expect(state().history[state().historyIndex].shapes.find((shape) => shape.name === "X")!.x).toBe(ran.x);
     await app.undo();
     expect(notSame(before, state().shapes)).toEqual([]);
+    await app.redo();
+    expect(byName("X").x).toBe(ran.x);
   });
   it("inside a session: the run is one session step, Done makes one document step, Undo restores the document before the session", async () => {
     await design();
@@ -325,6 +330,8 @@ describe("L1-6b: the end of a held key's run", () => {
     const sessionIndex = state().historyIndex;
     await run();
     expect(state().historyIndex).toBe(sessionIndex + 1);
+    const ranTo = byName("A-box").x;
+    expect(state().history[state().historyIndex].shapes.find((shape) => shape.name === "A-box")!.x).toBe(ranTo);
     objects("finishGroup");
     await app.settle(GEOMETRY);
     expect(state().historyIndex).toBe(index + 1);
