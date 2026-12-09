@@ -9,8 +9,15 @@
  *  - "Move to a NEW plate" of a selected member is available and ADDS A PLATE (a document-wide workspace setting). Cancel took the bodies back but left
  *    the added plate in the document (found by this test, L1-V92); Undo inside the session did bring it back (every history entry records its layout).
  * Fix: the session remembers the plates it began with; the end of a session that restores the document gives them back through the one restoration.
+ *
+ * A24 (P23): "Move to a NEW plate" is now REFUSED during Group Editing (a new plate is a document-wide structural operation, like the other plate commands):
+ * enforced when it runs, a refusal changes nothing, and moving to an EXISTING plate stays. The L1-V92 restoration stays too and stays tested: with the command
+ * refused, nothing in the product changes the plates inside a session any more, so those cases write the plates through the TEST hook (`setPlatesForTest`,
+ * compiled out of every build), which is what a future path that did would do.
  */
 import manifoldModule from "manifold-3d";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { App, box } from "./harness";
 import { buildGroupedShapeFromSelection } from "@/lib/editorBooleans";
@@ -71,7 +78,7 @@ describe("whole-design plate commands are refused during Group Editing (regressi
 });
 
 describe("moving a member to a plate during Group Editing", () => {
-  it("to an existing plate, then Cancel of the session: the document is exactly as it was", async () => {
+  it("to an EXISTING plate: allowed; Cancel of the session gives back the document exactly", async () => {
     await design();
     const before = brief();
     await openA();
@@ -84,102 +91,140 @@ describe("moving a member to a plate during Group Editing", () => {
     expect(brief()).toBe(before);
   }, 60_000);
 
-  it("to a NEW plate, then Cancel of the session: the added plate is taken back with the bodies (L1-V92)", async () => {
-    await design();
-    const before = brief();
-    await openA();
-    selectMember("A-box");
-    h().toPlate(-1);
-    await app.settle(900);
-    expect(plates().length).toBe(3);
-    objects("cancelGroupConfirmed");
-    await app.settle(GEOMETRY);
-    expect(plates().length).toBe(2);
-    expect(brief()).toBe(before);
-  }, 60_000);
-
-  it("to a new plate on a design with ONE plate, then Cancel: back to one plate", async () => {
-    await design(1);
-    const before = brief();
-    await openA();
-    selectMember("A-box");
-    h().toPlate(-1);
-    await app.settle(900);
-    expect(plates().length).toBe(2);
-    objects("cancelGroupConfirmed");
-    await app.settle(GEOMETRY);
-    expect(state().workspace.plates).toBeUndefined(); // one plate: no list
-    expect(brief()).toBe(before);
-  }, 60_000);
-
-  it("to a new plate, then Undo inside the session: the plate goes with the body (already so on 0165)", async () => {
-    await design();
-    await openA();
-    const inSession = brief();
-    selectMember("A-box");
-    h().toPlate(-1);
-    await app.settle(900);
-    await app.undo();
-    await app.settle(900);
-    expect(brief()).toBe(inSession);
-  }, 60_000);
-
-  it("to a new plate, then Done: the body and the plate it asked for stay (the user's own step); Undo takes both back", async () => {
+  it("to an EXISTING plate, then Done: the body stays there; one Undo takes it back", async () => {
     await design();
     await openA();
     selectMember("A-box");
-    h().toPlate(-1);
+    h().toPlate(1);
     await app.settle(900);
     objects("finishGroup");
     await app.settle(GEOMETRY);
-    expect(plates().length).toBe(3);
+    const moved = brief();
     await app.undo();
     await app.settle(900);
+    expect(brief()).not.toBe(moved);
+  }, 60_000);
+
+  it("to a NEW plate: REFUSED (A24, P23); nothing changes (document, plates, history, selection)", async () => {
+    await design();
+    await openA();
+    selectMember("A-box");
+    const before = { brief: brief(), history: state().history, index: state().historyIndex, shapes: state().shapes, workspace: state().workspace, selected: state().selectedIds };
+    const answer = h().toPlate(-1);
+    await app.settle(900);
+    expect(answer).toBeNull();
+    expect(brief()).toBe(before.brief);
+    expect(state().history).toBe(before.history);
+    expect(state().historyIndex).toBe(before.index);
+    expect(state().shapes).toBe(before.shapes);
+    expect(state().workspace).toBe(before.workspace);
+    expect(state().selectedIds).toBe(before.selected);
+  }, 60_000);
+
+  it("to a NEW plate on a design with ONE plate: refused the same way", async () => {
+    await design(1);
+    await openA();
+    selectMember("A-box");
+    const before = { workspace: state().workspace, shapes: state().shapes, history: state().history };
+    expect(h().toPlate(-1)).toBeNull();
+    await app.settle(900);
+    expect(state().workspace).toBe(before.workspace);
+    expect(state().shapes).toBe(before.shapes);
+    expect(state().history).toBe(before.history);
+  }, 60_000);
+
+  it("outside Group Editing, \"to a NEW plate\" still works (the refusal is for the editing context only)", async () => {
+    await design();
+    app.select(state().shapes.find((x: any) => x.name === "X").id);
+    await app.settle(400);
+    expect(h().toPlate(-1)).not.toBeNull();
+    await app.settle(900);
+    expect(plates().length).toBe(3);
+  }, 60_000);
+
+  it("the right-click menu offers no NEW plate during Group Editing (availability), the execution check is the one that counts", () => {
+    const source = readFileSync(path.resolve(__dirname, "../../apps/web/src/components/LayerlingEditor.tsx"), "utf8");
+    const entry = source.slice(source.indexOf('key: "plate-new"') - 200, source.indexOf('key: "plate-new"') + 200);
+    expect(entry).toMatch(/contextMembers\(\)/);
+  });
+});
+
+describe("L1-V92 restoration stays (the plates are written through the test hook: no product path changes them inside a session any more)", () => {
+  it("whole session: Cancel gives back the plates it began with", async () => {
+    await design();
+    const before = brief();
+    await openA();
+    h().setPlatesForTest(["", "", ""]);
+    await app.settle(500);
+    expect(plates().length).toBe(3);
+    objects("cancelGroupConfirmed");
+    await app.settle(GEOMETRY);
     expect(plates().length).toBe(2);
+    expect(brief()).toBe(before);
+  }, 60_000);
+
+  it("one plate at the start: Cancel gives back one plate (no list)", async () => {
+    await design(1);
+    const before = brief();
+    await openA();
+    h().setPlatesForTest(["", ""]);
+    await app.settle(500);
+    objects("cancelGroupConfirmed");
+    await app.settle(GEOMETRY);
+    expect(state().workspace.plates).toBeUndefined();
+    expect(brief()).toBe(before);
   }, 60_000);
 
   it("a design without a recorded plate layout (as read from a file): Cancel still gives back the plates it began with", async () => {
     await design(1); // no plate operation yet: the document's step carries no layout
     const before = brief();
     await openA();
-    selectMember("A-cyl");
-    h().toPlate(-1);
-    await app.settle(900);
+    h().setPlatesForTest(["", "Extra"]);
+    await app.settle(500);
     objects("cancelGroupConfirmed");
     await app.settle(GEOMETRY);
     expect(brief()).toBe(before);
   }, 60_000);
-});
 
-describe("a nested level (Cancel of the inner level only)", () => {
-  async function nestedDesign() {
+  it("inner level: Cancel of the inner level gives back that level's plates, the outer session stays open", async () => {
     const inner = await buildGroupedShapeFromSelection([part("B2-box", 0), part("B2-cyl", 30)], 100_000);
     const innerGroup = { ...inner.group!, id: "B2", name: "B2", multicolor: true };
     const outer = await buildGroupedShapeFromSelection([innerGroup as WorkplaneShape, part("B-box", 60)], 100_000, { keepNestedGroups: true });
-    const outerGroup = { ...outer.group!, id: "B", name: "B", multicolor: true };
-    app = await App.open([outerGroup as WorkplaneShape, box("X", { x: 200 })]);
+    app = await App.open([{ ...outer.group!, id: "B", name: "B", multicolor: true } as WorkplaneShape, box("X", { x: 200 })]);
     app.send("ribbon.native", { enabled: true });
     await app.settle(600);
     h().plateAdd(); await app.settle(600);
-  }
-  it("a body of the inner level moved to a NEW plate, then Cancel of the inner level only: the plate goes back, the outer session stays open", async () => {
-    await nestedDesign();
     objects("openGroup", { rootId: state().shapes.find((x: any) => x.name === "B").id, indices: [] });
     await app.settle(GEOMETRY);
     const outerLevel = brief();
     objects("openGroup", { rootId: state().shapes.find((x: any) => x.name === "B2").id, indices: [] });
     await app.settle(GEOMETRY);
-    const atInnerOpen = brief();
-    selectMember("B2-box");
-    h().toPlate(-1);
-    await app.settle(900);
+    h().setPlatesForTest(["", "", ""]);
+    await app.settle(500);
     expect(plates().length).toBe(3);
     objects("cancelGroupConfirmed");
     await app.settle(GEOMETRY);
     expect(plates().length).toBe(2);
     expect(brief()).toBe(outerLevel);
     expect(await app.outline()).toContain("B*(");
-    expect(atInnerOpen).toBeTruthy();
+  }, 90_000);
+
+  it("and the new plate is refused in the inner level too", async () => {
+    const inner = await buildGroupedShapeFromSelection([part("B2-box", 0), part("B2-cyl", 30)], 100_000);
+    const innerGroup = { ...inner.group!, id: "B2", name: "B2", multicolor: true };
+    const outer = await buildGroupedShapeFromSelection([innerGroup as WorkplaneShape, part("B-box", 60)], 100_000, { keepNestedGroups: true });
+    app = await App.open([{ ...outer.group!, id: "B", name: "B", multicolor: true } as WorkplaneShape, box("X", { x: 200 })]);
+    app.send("ribbon.native", { enabled: true });
+    await app.settle(600);
+    objects("openGroup", { rootId: state().shapes.find((x: any) => x.name === "B").id, indices: [] });
+    await app.settle(GEOMETRY);
+    objects("openGroup", { rootId: state().shapes.find((x: any) => x.name === "B2").id, indices: [] });
+    await app.settle(GEOMETRY);
+    selectMember("B2-box");
+    const before = { workspace: state().workspace, shapes: state().shapes };
+    expect(h().toPlate(-1)).toBeNull();
+    await app.settle(700);
+    expect(state().workspace).toBe(before.workspace);
+    expect(state().shapes).toBe(before.shapes);
   }, 90_000);
 });
-
