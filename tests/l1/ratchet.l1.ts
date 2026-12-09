@@ -90,6 +90,9 @@ describe("L1 ratchet", () => {
     expect(product(handed.handedInScenes)).toEqual([]);
     expect(product(handed.wholeProjectFingerprints).every((item) => !/executeMcpCommand|mcpCommit/.test(item))).toBe(true);
     expect(product(handed.wholeProjectFingerprints).length).toBe(handed.wholeProjectFingerprints.filter((item) => !/executeMcpCommand/.test(item)).length);
+    // L1-6-PLAN section 0: in the product 7 remain (Done's 4, kept by decision (BUILD-0163 section 5), and the 3 that are not guards); the bridge's 23 are development only.
+    expect(handed.wholeProjectFingerprints.filter((item) => /executeMcpCommand/.test(item)).length, "the bridge's guards (development only)").toBe(23);
+    expect(product(handed.wholeProjectFingerprints).length, "whole-project fingerprints left in the product").toBe(7);
   });
   it("the bridge test sees a bridge entry and a product entry apart (control)", () => {
     expect(inBridge("LayerlingEditor.tsx: executeMcpCommand (whole project) (7)")).toBe(true);
