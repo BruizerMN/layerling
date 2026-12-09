@@ -1,4 +1,4 @@
-import { appendEditorHistorySnapshot, boundedEditorHistoryState, restorationOf, type EditorHistoryEntry, type EditorHistoryExportLimit, type HistoryRestoration } from "@/lib/editorHistory";
+import { appendEditorHistorySnapshot, boundedEditorHistoryState, restorationOf, type EditorHistoryEntry, type EditorHistoryExportLimit, type HistoryRestoration, type PlateLayout } from "@/lib/editorHistory";
 
 /**
  * Build 0123: group editing is a transaction with its own history.
@@ -20,6 +20,8 @@ export type GroupEditSession<Levels = unknown> = {
   readonly stash: Readonly<HistoryFrame>;
   /** The document's level map (scene fingerprint to open levels), swapped out for the session's own. */
   readonly stashLevels: Map<string, Levels>;
+  /** A23 (P22, L1-V92): the plates the document had when the session began. A step made before any plate operation records none, and a plate command inside the session (a body moved to a NEW plate adds one) is not a step of the document's own history, so Cancel gives the plates back from here. */
+  readonly startPlates?: PlateLayout;
 };
 
 /** A frame of one entry: the baseline of a new session, and the state Undo inside the session cannot go below. */
@@ -66,10 +68,10 @@ export function endSession(session: Pick<GroupEditSession, "stash">, finalEntry:
  * L1-6b (P21): what the end of a session writes when it RESTORES the document (Cancel, and Done on a session that changed nothing): the document's own current
  * entry, as `restorationOf` gives it (the entry's own objects, A2; its notes, workplane and elevation), at the stash's position. Selected: `selectId` (the group
  * the session was for) when the entry holds it, else the entry's own selection. Nothing else: the session's Visual Groups changes are taken back by the editor
- * step by step (they belong to the session's entries), and the plate layout is left as it is (as before L1-6b).
+ * step by step (they belong to the session's entries), and the plates are given back as the session began with them (A23: before, they were left as the session made them, L1-V92).
  */
-export function sessionRestoration(stash: Readonly<HistoryFrame>, selectId?: string): HistoryRestoration {
+export function sessionRestoration(stash: Readonly<HistoryFrame>, selectId?: string, startPlates?: PlateLayout): HistoryRestoration {
   const plan = restorationOf(stash.entries, stash.index, stash.index);
   const selectedIds = selectId && plan.shapes.some((shape) => shape.id === selectId) ? [selectId] : plan.selectedIds;
-  return { ...plan, selectedIds, plateLayout: undefined, membership: null };
+  return { ...plan, selectedIds, plateLayout: startPlates ?? plan.plateLayout, membership: null };
 }

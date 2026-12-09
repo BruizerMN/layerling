@@ -13752,6 +13752,7 @@ export function LayerlingEditor({
         return { entries: below.history, index: below.historyIndex };
       },
       stashLevels: openGroupHistoryRef.current,
+      startPlates: plateLayoutOf(workspaceSettingsRef.current),
     };
     setSurroundings(beginSurroundingsSession());     // Build 0131: a NEW session starts at 0% with references checked
     // Build 0138: entered while Workspace View Isolation is on, the session starts from ITS Surroundings (opacity and references), so the view does not change; a normal entry is exactly as above.
@@ -13826,7 +13827,7 @@ export function LayerlingEditor({
       // hand back the original immutable objects, not equal copies), its notes, workplane and elevation, the group selected, no level open. Before: a
       // hand-written copy of the restoration with canonicalized copies of every object.
       keyRunRef.current = null;
-      restoreHistoryEntry(sessionRestoration(next, selectId), []);
+      restoreHistoryEntry(sessionRestoration(next, selectId, session.startPlates), []);
     }
     return true;
     }); // end of the "end group session" transaction
