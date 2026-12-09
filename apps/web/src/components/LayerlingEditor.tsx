@@ -306,6 +306,7 @@ import { DocumentStore, sameElements, type DocumentKey } from "@/lib/document/st
 import { EditSessions } from "@/lib/document/editSessions";
 import { reviewEdit, patchRefusal, transitionRefused, type Replacement , type RepresentationUpgrade, type TransitionDeclaration, type TransitionKind } from "@/lib/document/commandRules";
 import { SketchStore } from "@/lib/document/sketchStore";
+import { ToolSessionStore, type ToolSessionUpdate } from "@/lib/document/toolSessionStore";
 import { canonicalizeChanged } from "@/lib/document/canonicalOnce";
 import { colorPlan, holeModePlan, multicolorPlan, propertyPatchChangesNothing, selectionHoldRefusal, transparencyPlan, type PropertyPlan, type PropertyRefusal } from "@/lib/document/propertyCommands";
 import { DOCUMENT_CHANGE_RULES, freezeDocuments, recordSelectionInHistory, useDocumentSetter, useDocumentSnapshot, useDocumentView } from "@/lib/document/useDocumentStore";
@@ -4048,7 +4049,18 @@ export function LayerlingEditor({
   useEffect(() => {
     setSketchCornerDialog(null);
   }, [sketchSelection, sketchTool, sketchActive]);
-  const [edgeModifier, setEdgeModifier] = useState<EdgeModifierSession | null>(null);
+  // L1-6c (P22): the fillet/chamfer tool's session state lives in ONE place that is current at once (like the sketch: SketchStore). The interface renders from
+  // `edgeModifier`, told by the store, and never writes it back; every action reads `edgeModifierRef.current` = the store NOW. Before, an effect copied each
+  // rendered value into the ref (a mirror effect: a late render could put an older session back).
+  const [edgeModifierStore] = useState(() => new ToolSessionStore<EdgeModifierSession | null>(null));
+  const [edgeModifier, setRenderedEdgeModifier] = useState(edgeModifierStore.get);
+  useEffect(() => {
+    const show = () => setRenderedEdgeModifier(edgeModifierStore.get());
+    const stop = edgeModifierStore.subscribe(show);
+    show();
+    return stop;
+  }, [edgeModifierStore]);
+  const setEdgeModifier = useCallback((update: ToolSessionUpdate<EdgeModifierSession | null>) => edgeModifierStore.set(update), [edgeModifierStore]);
   // `mode: "offset"` is the Offset tool (#919), which shares the hollow tool's state: `thickness` is then the distance.
   const [shellTool, setShellTool] = useState<{ mode?: "offset"; shrink?: boolean; sideways?: boolean; keepCopy?: boolean; thickness: number; openings: ShellOpenings; edges: ShellEdges; stack?: number; shelf?: number; shelfHeight?: number; busy: boolean; error: string | null } | null>(null);
   /** Cut out (#927): `partId` stays, a copy of it grown by `clearance` is cut out of `hostId`. */
@@ -4074,7 +4086,7 @@ export function LayerlingEditor({
   useEffect(() => onCustomFontsChanged(() => setCustomFontRound((round) => round + 1)), []);
   // A text with a fill mode draws plain until the 2D kernel is there, then again properly (#215).
   useEffect(() => onManifoldReady(() => setCustomFontRound((round) => round + 1)), []);
-  const edgeModifierRef = useRef<EdgeModifierSession | null>(null);
+  const edgeModifierRef = useMemo(() => Object.freeze({ get current(): EdgeModifierSession | null { return edgeModifierStore.get(); } }), [edgeModifierStore]);
   // "Edit" on a stored fillet or chamfer (#227): the body is taken back first, then the tool opens with these.
   const edgeEditRequestRef = useRef<{ shapeId: string; historyLength: number; preset: { kind: CadModifierKind; amount: number; chamferAngle: number; endAmount?: number | null; concave?: boolean; edgeIds: number[] } } | null>(null);
   const edgeModifierPresetRef = useRef<{ kind: CadModifierKind; amount: number; chamferAngle: number; endAmount?: number | null; concave?: boolean; edgeIds: number[] } | null>(null);
@@ -4431,10 +4443,6 @@ export function LayerlingEditor({
   useEffect(() => {
     onProjectNameChangeRef.current = onProjectNameChange;
   }, [onProjectNameChange]);
-
-  useEffect(() => {
-    edgeModifierRef.current = edgeModifier;
-  }, [edgeModifier]);
 
   useEffect(() => {
     const requestId = sketchRevolvePreviewRequestRef.current + 1;
@@ -15912,6 +15920,8 @@ export function LayerlingEditor({
   }, [opensFromFile]);
 
   const executeMcpCommand = useCallback(async (command: LayerlingMcpCommand): Promise<unknown> => {
+    // L1-6c (P22): the native product has no AI bridge. The constant is fixed to "off" for the static export (next.config.ts), so the build drops the rest of this body.
+    if (process.env.LAYERLING_MCP_BRIDGE === "off") throw new Error("The AI bridge is not part of this application.");
     const params = command.params ?? {};
     const currentShapes = () => shapesRef.current;
     const findShape = (id: unknown) => (typeof id === "string" ? currentShapes().find((shape) => shape.id === id) ?? null : null);
@@ -19555,11 +19565,11 @@ export function LayerlingEditor({
   }, [repairOpenMeshes, placeFitTest, alignSizeLimit, buildSectionSvg, sectionSketchAt, beginSketch, sketchActive, rebuildSketchBodyFill, revolvedShapeWithSettings, applyCustomFontToSelection, addReferencePoints, commitNotes, workspaceSettings.width, workspaceSettings.depth, applyCadModifierForMcp, cancelOpenGroup, moveShapeInList, addShapesToGroup, takePartOutOfGroup, rebuildKeepingParts, finishOpenGroup, initialSnap, openGroupForEditing, invalidateCadModifierSession, mcpSceneSnapshot, placementElevation, prepareCadModifierForMcp, makeExactShape, deleteFacesShape, setActivePlacementWorkplane, updateProjectWorkspaceSettings, sectionContours, closeHistoryView, openHistoryView, runCustomShapeMcp, updateProjectAttachments, layOutVaseAccessories, makeSwallowtailKeys, splitGridfinityPlate, invertSelection, hideOthers, fitBodyToNeck, editShapes]);
 
   useEffect(() => {
-    executeMcpCommandRef.current = executeMcpCommand;
+    executeMcpCommandRef.current = process.env.LAYERLING_MCP_BRIDGE === "off" ? null : executeMcpCommand;
   }, [executeMcpCommand]);
 
   useEffect(() => {
-    if (typeof window === "undefined") {
+    if (typeof window === "undefined" || process.env.LAYERLING_MCP_BRIDGE === "off") {
       return;
     }
     const localDevelopment = process.env.NODE_ENV !== "production" && ["localhost", "127.0.0.1", "::1"].includes(window.location.hostname);

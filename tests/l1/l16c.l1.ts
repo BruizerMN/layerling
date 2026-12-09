@@ -21,12 +21,13 @@ describe("the bridge", () => {
   it("product: with the constant off, a command is refused in plain words and nothing is written", async () => {
     app = await App.open([box("A", { x: -40 }), box("B")]);
     await app.settle(600);
-    const before = JSON.stringify((await app.save()).document);
+    const shapes = () => (window as any).__layerlingViewportHandlers.current.documentState().shapes;
+    const before = shapes();
     vi.stubEnv("LAYERLING_MCP_BRIDGE", "off");
     const answer = await app.mcp("delete_objects", { ids: ["A"] });
     expect(answer.ok).toBe(false);
     expect(String(answer.error)).toMatch(/not part of this application/i);
     await app.settle(400);
-    expect(JSON.stringify((await app.save()).document)).toBe(before);
+    expect(shapes()).toBe(before);
   });
 });

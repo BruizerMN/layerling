@@ -50,6 +50,9 @@ const nextConfig: NextConfig = {
     // P16 decision 5: the L1 viewport test hook (LayerlingEditor, __layerlingViewportHandlers) is compiled out of every built bundle. The constant is
     // fixed here, whatever the build environment says, so the hook cannot be activated in production; only the L1 tests (vitest, not Next) set it.
     LAYERLING_L1_TEST: "",
+    // L1-6c (P22): the AI/MCP bridge is compiled out of the native product (the static export). Fixed here, whatever the build environment says, so a
+    // product build cannot carry it; the development server and the tests leave it on. LayerlingEditor refuses and never starts the bridge when it is "off".
+    LAYERLING_MCP_BRIDGE: isStaticExport ? "off" : "on",
   },
   images: {
     unoptimized: true
