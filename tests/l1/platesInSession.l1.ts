@@ -150,3 +150,36 @@ describe("moving a member to a plate during Group Editing", () => {
     expect(brief()).toBe(before);
   }, 60_000);
 });
+
+describe("a nested level (Cancel of the inner level only)", () => {
+  async function nestedDesign() {
+    const inner = await buildGroupedShapeFromSelection([part("B2-box", 0), part("B2-cyl", 30)], 100_000);
+    const innerGroup = { ...inner.group!, id: "B2", name: "B2", multicolor: true };
+    const outer = await buildGroupedShapeFromSelection([innerGroup as WorkplaneShape, part("B-box", 60)], 100_000, { keepNestedGroups: true });
+    const outerGroup = { ...outer.group!, id: "B", name: "B", multicolor: true };
+    app = await App.open([outerGroup as WorkplaneShape, box("X", { x: 200 })]);
+    app.send("ribbon.native", { enabled: true });
+    await app.settle(600);
+    h().plateAdd(); await app.settle(600);
+  }
+  it("a body of the inner level moved to a NEW plate, then Cancel of the inner level only: the plate goes back, the outer session stays open", async () => {
+    await nestedDesign();
+    objects("openGroup", { rootId: state().shapes.find((x: any) => x.name === "B").id, indices: [] });
+    await app.settle(GEOMETRY);
+    const outerLevel = brief();
+    objects("openGroup", { rootId: state().shapes.find((x: any) => x.name === "B2").id, indices: [] });
+    await app.settle(GEOMETRY);
+    const atInnerOpen = brief();
+    selectMember("B2-box");
+    h().toPlate(-1);
+    await app.settle(900);
+    expect(plates().length).toBe(3);
+    objects("cancelGroupConfirmed");
+    await app.settle(GEOMETRY);
+    expect(plates().length).toBe(2);
+    expect(brief()).toBe(outerLevel);
+    expect(await app.outline()).toContain("B*(");
+    expect(atInnerOpen).toBeTruthy();
+  }, 90_000);
+});
+

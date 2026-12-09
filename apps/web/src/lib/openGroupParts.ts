@@ -1,3 +1,4 @@
+import type { PlateLayout } from "@/lib/editorHistory";
 import { displayShapeName } from "@/lib/shapeCatalog";
 import type { WorkplaneNote, WorkplaneShape } from "@/types/layerling";
 
@@ -16,7 +17,7 @@ export type OpenGroupLevel = { original: WorkplaneShape; childIds: string[]; not
  * Build 0122 (native app): what the scene was right after this level opened, so finishing or cancelling can tell that nothing changed (the original comes back
  * exactly, with no rebuild). (Build 0123: the history side of a session is the session history frame, lib/historyFrames.ts.)
  */
-export type OpenGroupSession = { shapesFingerprint: string; notes: WorkplaneNote[] };
+export type OpenGroupSession = { shapesFingerprint: string; notes: WorkplaneNote[]; /** A23 (P22, L1-V92): the plates when this level opened, given back when the level is cancelled. */ plates?: PlateLayout };
 
 /**
  * The list with `replacedIds` taken out and `replacement` put where the first of them stood (at the end if none is in the list). Opening a group puts its parts in the

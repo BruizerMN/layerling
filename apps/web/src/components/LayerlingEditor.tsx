@@ -3145,7 +3145,7 @@ type EditOutcome = "applied" | "unchanged" | "refused";
  * nothing), from the document's own history entry.
  */
 type TransitionPlan =
-  | { shapes: readonly WorkplaneShape[]; from: readonly string[]; to: readonly string[]; original?: WorkplaneShape; levels?: OpenGroupLevel[]; selectedIds?: string[]; message?: string; amendNewest?: boolean; notes?: (current: readonly WorkplaneNote[]) => WorkplaneNote[]; prepare?: () => void; endSession?: boolean }
+  | { shapes: readonly WorkplaneShape[]; from: readonly string[]; to: readonly string[]; original?: WorkplaneShape; levels?: OpenGroupLevel[]; selectedIds?: string[]; message?: string; plates?: { workspace: WorkplaneWorkspaceSettings; map: readonly (number | null)[] }; amendNewest?: boolean; notes?: (current: readonly WorkplaneNote[]) => WorkplaneNote[]; prepare?: () => void; endSession?: boolean }
   | { restoreSession: { selectId?: string } }
   | { refused: string; sticky?: boolean }
   | null;
@@ -3159,6 +3159,16 @@ export type PlatePlan =
   | { refused: string; sticky?: boolean }
   | null;
 /** The plate layout of a workplane setting, as a history step records it. */
+/**
+ * A23 (P22, L1-V92): the workplane settings with a recorded plate layout put back: its plates (names, order) and, with more than one plate, the width that
+ * decides where each plate lies. With one plate the size is a setting: kept. The one definition Undo and Redo, the end of a session and the end of a level use.
+ */
+function workspaceWithPlateLayout(workspace: WorkplaneWorkspaceSettings, layout: PlateLayout): WorkplaneWorkspaceSettings {
+  const { plates: _plates, ...rest } = workspace;
+  const names = normalizePlateNames([...layout.plates]);
+  const widthBack = layout.plates.length > 1 && workspace.width !== layout.width;
+  return { ...rest, ...(names ? { plates: names } : {}), ...(widthBack ? { width: layout.width } : {}) };
+}
 function plateLayoutOf(workspace: WorkplaneWorkspaceSettings): PlateLayout {
   return { plates: Array.from({ length: buildPlateCount(workspace) }, (_, index) => plateName(workspace, index)), width: workspace.width };
 }
@@ -5735,9 +5745,7 @@ export function LayerlingEditor({
     const sameNames = now.plates.length === layout.plates.length && now.plates.every((name, index) => name === layout.plates[index]);
     const widthBack = layout.plates.length > 1 && workspace.width !== layout.width;
     if (sameNames && !widthBack) return;
-    const { plates: _plates, ...rest } = workspace;
-    const names = normalizePlateNames([...layout.plates]);
-    setWorkspaceSettings({ ...rest, ...(names ? { plates: names } : {}), ...(widthBack ? { width: layout.width } : {}) });
+    setWorkspaceSettings(workspaceWithPlateLayout(workspace, layout));
   }, [setWorkspaceSettings]);
 
   // The step the design last took, and when: a message that comes with it offers to take it back (see the status message).
@@ -13890,6 +13898,7 @@ export function LayerlingEditor({
           message: plan.message,
           amendNewest: plan.amendNewest,
           notes: plan.notes,
+          plates: plan.plates,
           levels: plan.levels,
           prepare: plan.prepare,
           transition: { kind, from: plan.from, to: plan.to, original: plan.original },
@@ -13957,7 +13966,7 @@ export function LayerlingEditor({
       // Build 0122: what the scene is right after this level opened (see OpenGroupSession).
       const entry = historyRef.current[historyIndexRef.current];
       if (entry) {
-        const record: OpenGroupSession = { shapesFingerprint: projectShapesFingerprint(shapesRef.current), notes: notesRef.current };
+        const record: OpenGroupSession = { shapesFingerprint: projectShapesFingerprint(shapesRef.current), notes: notesRef.current, plates: plateLayoutOf(workspaceSettingsRef.current) };
         const withSession = openGroupsRef.current.map((level, position, all) => (position === all.length - 1 ? { ...level, session: record } : level));
         openGroupHistoryRef.current.set(entry.fingerprint, withSession);
         setOpenGroupLevels(withSession);
@@ -13987,6 +13996,16 @@ export function LayerlingEditor({
       && (notesRef.current === level.session!.notes || JSON.stringify(notesRef.current) === JSON.stringify(level.session!.notes))
   ), []);
 
+  /** What a plan declares to bring the plates back to `layout`: the workplane settings and where each plate goes (a plate the layout lacks is removed). Nothing when they are as they were. */
+  const platesBackTo = useCallback((layout: PlateLayout | undefined): { workspace: WorkplaneWorkspaceSettings; map: readonly (number | null)[] } | undefined => {
+    if (!layout) return undefined;
+    const workspace = workspaceSettingsRef.current;
+    const now = plateLayoutOf(workspace);
+    const same = now.plates.length === layout.plates.length && now.plates.every((name, index) => name === layout.plates[index]) && (layout.plates.length < 2 || now.width === layout.width);
+    if (same) return undefined;
+    return { workspace: workspaceWithPlateLayout(workspace, layout), map: now.plates.map((_, index) => (index < layout.plates.length ? index : null)) };
+  }, [workspaceSettingsRef]);
+
   /** The group as it was when it was opened, back in its place: Cancel, and (native, Build 0122) Done on a session that changed nothing. */
   const restoreOriginalSession = useCallback((say: (name: string) => string): OpenGroupOutcome => {
     const levels = openGroupsRef.current;
@@ -14010,10 +14029,12 @@ export function LayerlingEditor({
       selectedIds: [session.original.id],
       message,
       notes: (notes) => notesPutBack(notes as WorkplaneNote[], session.notes),
+      // A23 (P22, L1-V92): the plates this level began with (a body moved to a NEW plate inside it added one): one step, with the group, judged with it.
+      plates: platesBackTo(session.session?.plates),
     }));
     if (outcome !== "applied") return { ok: false, message: lastCommitRefusalRef.current || t("status.groupChanged") };
     return { ok: true, message, groupId: session.original.id };
-  }, [editTransition, nativeDocument]);
+  }, [editTransition, nativeDocument, platesBackTo]);
 
   const cancelOpenGroup = useCallback((): OpenGroupOutcome => {
     return documentStore.transact("cancel group", () => {
