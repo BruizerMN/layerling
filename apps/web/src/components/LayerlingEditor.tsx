@@ -19179,7 +19179,7 @@ export function LayerlingEditor({
           if (!ids.length) throw new Error("ids must name the objects to move");
           const target = params.plate === "new" ? -1 : plateArg(params.plate, "plate");
           const index = buildPlates.moveSelectionToPlate(target, ids);
-          if (index === null) throw new Error(t("plates.full", { max: MAX_BUILD_PLATES }));
+          if (index === null) throw new Error(target < 0 && contextMembers() ? t("status.documentWideBlocked") : t("plates.full", { max: MAX_BUILD_PLATES }));
           extra = { movedTo: index + 1 };
         } else if (op === "arrange") {
           const result = buildPlates.arrange(objectIds());
@@ -21357,6 +21357,8 @@ export function LayerlingEditor({
       addShape, plateMove: buildPlates.move, plateRemove: buildPlates.remove, toPlate: buildPlates.moveSelectionToPlate,
       // L1-4 (P18): the rest of the plates bar (Add, Rename) and the workplane settings (another plate size), for the plate transactions.
       honeycombKept: () => Object.fromEntries(honeycombKeptRef.current),
+      // A24 (P23): writes the plate list directly (the test of the L1-V92 restoration: no product path changes the plates inside a session any more).
+      setPlatesForTest: (names: string[]) => { const { plates: _plates, ...rest } = workspaceSettingsRef.current; const list = normalizePlateNames(names); setWorkspaceSettings({ ...rest, ...(list ? { plates: list } : {}) }); },
       plateAdd: buildPlates.add, plateRename: buildPlates.rename, workspaceSettings: (patch: Partial<WorkplaneWorkspaceSettings>) => updateProjectWorkspaceSettings({ workspace: { ...workspaceSettingsRef.current, ...patch }, snap: snapGridRef.current }),
       // Family 6b: the reference-image panel's controls, the calibration's picked points, the Array panel's open and Apply, and Insert Design's batch (the host's `designInsert.v1`).
       referenceImage: referenceImageControls, calibrationPoint: addImageCalibrationPoint, arrayOpen: toggleArrayTool, arrayApply: applyArrayTool, insertDesigns: insertDesignFiles,
@@ -22118,7 +22120,8 @@ export function LayerlingEditor({
         .map((plate, index) => ({ plate, index }))
         .filter(({ index }) => !(here.size === 1 && here.has(index)))
         .map(({ plate, index }) => ({ key: `plate-${index}`, label: plate.label, onSelect: () => buildPlates.moveSelectionToPlate(index) }));
-      if (buildPlates.count < MAX_BUILD_PLATES) targets.push({ key: "plate-new", label: t("plates.moveToNew"), separated: targets.length > 0, onSelect: () => buildPlates.moveSelectionToPlate(-1) });
+      // A24 (P23): no NEW plate while a group is being edited (a document-wide structural operation); the command refuses it when it runs as well.
+      if (buildPlates.count < MAX_BUILD_PLATES && !contextMembers()) targets.push({ key: "plate-new", label: t("plates.moveToNew"), separated: targets.length > 0, onSelect: () => buildPlates.moveSelectionToPlate(-1) });
       return targets;
     }
     if (menu.listing) {

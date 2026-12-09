@@ -195,6 +195,8 @@ export function useBuildPlates({
     if (!ids.size) return null;
     let index = target;
     const addsPlate = target < 0;
+    // A24 (P23): a NEW plate is a document-wide structural operation: refused while a group is being edited, like the other plate commands, BEFORE anything is written. Moving to an existing plate stays.
+    if (addsPlate && refuseWholeDesign?.()) return null;
     // L1-4 family 6a (V73) and P18: a move like any other (Lock Object refuses it: the declaration moves no plate), composed from the document as it is. A new
     // plate is part of the same step: a refused move leaves the plates as they were, and Undo of the move takes the new plate away with it.
     const outcome = editPlates("move to plate", (current, workspace) => {
@@ -217,7 +219,7 @@ export function useBuildPlates({
     setActive(index);
     frame(index);
     return index;
-  }, [editPlates, frame, selectedIdsRef]);
+  }, [editPlates, frame, refuseWholeDesign, selectedIdsRef]);
 
   /** "Arrange on plates": the selection, or every body, row by row onto the plates, adding plates as needed. */
   const arrange = useCallback((only?: readonly string[]) => {
