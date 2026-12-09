@@ -194,6 +194,13 @@
       "LayerlingEditor.tsx: effect (renderWaitersRef)",
       "LayerlingEditor.tsx: effect (renderedShapesRef)"
     ],
-    "_rendererMirrors": "L1-6c (P22): what the RENDERER has drawn, not the document. Classified, not removed: waiting for a draw needs them. A document write never reads them (rendererMirrorUsers: no reader can also write the document; every reader is named here)."
+    "_rendererMirrors": "L1-6c (P22): what the RENDERER has drawn, not the document. Classified, not removed: waiting for a draw needs them. A document write never reads them (rendererMirrorUsers: no reader can also write the document; every reader is named here).",
+    "developmentOnly": {
+      "units": [
+        "executeMcpCommand",
+        "mcpCommit"
+      ],
+      "reason": "L1-6c (P22): the AI/MCP bridge. Compiled out of the native product (next.config.ts fixes LAYERLING_MCP_BRIDGE to \"off\" for the static export; the editor refuses and never starts it; scripts/check-product-bundle.sh reads the delivered artifact). The development server keeps it. Its 23 whole-project guards and the mcpCommit adapter are the development census; the product census lists none."
+    }
   }
 }

@@ -75,6 +75,31 @@ describe("L1 ratchet", () => {
     expect(LEDGER.static.wholeSceneWriters.filter((item) => !stat.wholeSceneWriterReasons?.[item]), "a writer without its reason").toEqual([]);
     expect(Object.keys(stat.wholeSceneWriterReasons ?? {}).filter((item) => !LEDGER.static.wholeSceneWriters.includes(item)), "a reason for a writer that is gone").toEqual([]);
   });
+  // L1-6c (P22): the product census. The AI bridge (`executeMcpCommand`, its `mcpCommit` adapter) is compiled out of the native product, so the product
+  // lists none of its entries; the development census keeps them, named here. Whatever is left in the product has no bridge in it.
+  const bridgeUnits: string[] = stat.developmentOnly?.units ?? [];
+  const inBridge = (item: string) => bridgeUnits.some((unit) => item.includes(`: ${unit} `) || item.includes(`: ${unit} (`) || item.includes(`: ${unit} ->`));
+  it("developmentOnly: the bridge's entries are named, and they are all there is in the development-only part", () => {
+    expect(bridgeUnits).toEqual(["executeMcpCommand", "mcpCommit"]);
+    expect(stat.developmentOnly?.reason, "the reason the bridge is development only").toMatch(/compiled out/i);
+    expect(stat.handedInScenes.filter(inBridge).length, "the mcpCommit adapter is the bridge's only handed-in scene").toBe(1);
+  });
+  it("the PRODUCT census lists no bridge entry: handed-in scenes and the remaining whole-project guards are all outside executeMcpCommand and mcpCommit", () => {
+    const product = (items: string[]) => items.filter((item) => !inBridge(item));
+    expect(product(stat.handedInScenes), "a handed-in scene left in the product").toEqual([]);
+    expect(product(handed.handedInScenes)).toEqual([]);
+    expect(product(handed.wholeProjectFingerprints).every((item) => !/executeMcpCommand|mcpCommit/.test(item))).toBe(true);
+    expect(product(handed.wholeProjectFingerprints).length).toBe(handed.wholeProjectFingerprints.filter((item) => !/executeMcpCommand/.test(item)).length);
+  });
+  it("the bridge test sees a bridge entry and a product entry apart (control)", () => {
+    expect(inBridge("LayerlingEditor.tsx: executeMcpCommand (whole project) (7)")).toBe(true);
+    expect(inBridge("LayerlingEditor.tsx: mcpCommit -> editShapes (scene handed in, adapter)")).toBe(true);
+    expect(inBridge("LayerlingEditor.tsx: finishOpenGroup (whole project)")).toBe(false);
+  });
+  it("no asynchronous final write is class C (the whole-project fingerprint stands in for a ticket): each is T or D", () => {
+    expect((stat.asyncFinalCommits as string[]).filter((item) => !/\[(T|D)\]( \(\d+\))?$/.test(item))).toEqual([]);
+    expect(handed.asyncFinalCommits.filter((item: string) => /\[C\]/.test(item))).toEqual([]);
+  });
   it("staleHandOffs: no scene composed before a wait is handed in after it", () => {
     expect(handed.staleHandOffs).toEqual([]);
   });
