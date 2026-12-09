@@ -83,4 +83,20 @@ describe("the legacy Honeycomb upgrade (P18 decision 2)", () => {
     await app.settle(2500);
     expectViolation("L1-V84", { H: (await seen("H")).kind, K: (await seen("K")).kind }, { H: "group", K: "honeycomb" }, { H: "group", K: "group" });
   });
+
+  // A25 (P25): the native editor raises only ERRORS (the page shows nothing else); the notice that a legacy honeycomb was KEPT is information the person needs (why it was not
+  // converted), so it is raised natively as a footer message (`showInNative`), never a sheet. The documents are exactly as before.
+  it("a KEPT legacy honeycomb is announced in the native app (footer message), and the design is as it was", async () => {
+    await opened([honeycomb("K", 60, 60, 3), box("B", { x: 90 })]);
+    const shown = document.body.textContent ?? "";
+    expect(shown).toMatch(/Kept as they are: 1 legacy Honeycomb/);
+    expect(shown).toMatch(/not converted/);
+    expect((await seen("K")).kind).toBe("honeycomb");
+  });
+
+  it("an upgraded honeycomb raises no 'kept' notice (the conversion is a step message the quiet native editor does not show)", async () => {
+    await opened([honeycomb("H", 10, 62, 1), box("B", { x: 60 })]);
+    expect(document.body.textContent ?? "").not.toMatch(/Kept as they are/);
+    expect((await seen("H")).kind).toBe("group");
+  });
 });
