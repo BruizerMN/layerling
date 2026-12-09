@@ -7,7 +7,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { census, handOffs, wholeSceneWriters } from "./census";
+import { census, handOffs, rendererMirrorUsers, wholeSceneWriters } from "./census";
 import { LEDGER } from "./ledger";
 
 const found = { ...census(), wholeSceneWriters: wholeSceneWriters() };
@@ -15,14 +15,43 @@ const handed = handOffs();
 const stat = LEDGER.static as Record<string, any>;
 
 describe("L1 ratchet", () => {
+  // L1-6c (P22): a mirror effect is either gone or classified RENDERER state with its reason (`rendererMirrors`); the document's own mirrors are all gone.
+  const rendererMirrors = Object.keys(stat.rendererMirrors ?? {});
   for (const key of ["mirrorEffects", "renderedWrites", "wholeSceneWriters"] as const) {
     it(`${key}: nothing new`, () => {
-      expect(found[key].filter((item) => !LEDGER.static[key].includes(item)), `new violations (fix them; do not add them to the list)`).toEqual([]);
+      const allowed = key === "mirrorEffects" ? [...LEDGER.static[key], ...rendererMirrors] : LEDGER.static[key];
+      expect(found[key].filter((item) => !allowed.includes(item)), `new violations (fix them; do not add them to the list)`).toEqual([]);
     });
     it(`${key}: nothing listed that is gone`, () => {
-      expect(LEDGER.static[key].filter((item) => !found[key].includes(item)), `resolved: remove from violations.json`).toEqual([]);
+      const listed = key === "mirrorEffects" ? [...LEDGER.static[key], ...rendererMirrors] : LEDGER.static[key];
+      expect(listed.filter((item) => !found[key].includes(item)), `resolved: remove from violations.json`).toEqual([]);
     });
   }
+  it("no mirror effect of DOCUMENT or tool-session state is left: what remains is renderer state, each with its reason", () => {
+    expect(LEDGER.static.mirrorEffects, "unclassified mirror effects").toEqual([]);
+    expect(rendererMirrors.filter((item) => !stat.rendererMirrors[item]), "a renderer mirror without its reason").toEqual([]);
+    expect(rendererMirrors.every((item) => /(renderedShapesRef|renderWaitersRef) <= shapes$/.test(item))).toBe(true);
+  });
+  it("renderer mirrors: no function that can write the document reads them, and every reader is named", () => {
+    const used = rendererMirrorUsers();
+    expect(used.writers, "a document write that can read what the renderer has drawn").toEqual([]);
+    expect(used.users.filter((item) => !(stat.rendererMirrorUsers ?? []).includes(item)), "a new reader of a renderer mirror: name it, with the reason it never writes the document").toEqual([]);
+  });
+  it("the renderer-mirror census sees a document write that reads a mirror (control)", () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "l1-renderer-"));
+    writeFileSync(path.join(directory, "New.tsx"), `export function Editor({ commitShapes }) {
+      const waitForDraw = () => { return shapesRef.current === renderedShapesRef.current; };
+      const bad = () => { if (renderedShapesRef.current) commitShapes([]); };
+      const worse = useCallback(() => { renderWaitersRef.current = []; editShapes("x", (c) => ({ shapes: c })); }, []);
+    }`);
+    try {
+      const found = rendererMirrorUsers(["New.tsx"], directory);
+      expect(found.writers).toEqual(["New.tsx: bad", "New.tsx: worse"]);
+      expect(found.users.length).toBe(3);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
   it("the inventory of whole-scene writers sees a new caller, however it composes the scene", () => {
     const directory = mkdtempSync(path.join(tmpdir(), "l1-census-"));
     writeFileSync(path.join(directory, "New.tsx"), `export function Editor({ commitShapes, setShapes, store }) {

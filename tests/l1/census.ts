@@ -471,3 +471,56 @@ export function handOffs(files: readonly string[] = CENSUS_FILES, rootDir = ROOT
   };
   return { handedInScenes: numbered(handed), staleHandOffs: stale.sort(), asyncFinalCommits: numbered(asyncCommits), wholeProjectFingerprints: numbered(fingerprints) };
 }
+
+/*
+ * L1-6c (P22): the RENDERER mirrors. `renderedShapesRef` and `renderWaitersRef` hold what the renderer has DRAWN, so that a screenshot or the native
+ * bridge's acknowledgement can wait for a draw. That is renderer state, not document state: the census names every function that reads them and
+ * says whether the same function can write the document. Nothing that writes the document may read them.
+ */
+export const RENDERER_MIRRORS = ["renderedShapesRef", "renderWaitersRef"];
+const DOCUMENT_WRITE_CALLEE = /^(commitShapes|setShapes|commitNotes|writeHeld|writeSessionRef\.current|editShapes|editHeld|editTransition|editWithTicket|editAfterWait|editPlates|mcpCommit|restoreHistoryEntry|setNotes|setWorkspaceSettings|documentStore\.(set|transact))$/;
+export function rendererMirrorUsers(files: readonly string[] = CENSUS_FILES, root: string = ROOT): { users: string[]; writers: string[] } {
+  const users: string[] = [];
+  const writers: string[] = [];
+  for (const relative of files) {
+    const file = path.join(root, relative);
+    const program = ts.createProgram([file], { noResolve: true, noLib: true, allowJs: true, jsx: ts.JsxEmit.Preserve, target: ts.ScriptTarget.ESNext });
+    const source = program.getSourceFile(file)!;
+    program.getTypeChecker(); // binds the parents
+    const short = path.basename(relative);
+    const walk = (node: ts.Node, visit: (n: ts.Node) => void) => { visit(node); ts.forEachChild(node, (child) => walk(child, visit)); };
+    // The nearest named function (a const bound to a function, or a function declaration, or a property function), as in the other inventories.
+    const unitName = (n: ts.Node): string => {
+      for (let p: ts.Node | undefined = n; p; p = p.parent) {
+        if (ts.isVariableDeclaration(p) && ts.isIdentifier(p.name) && p.initializer && /^(useCallback|async|function|\(|[A-Za-z_$][\w$]*\s*=>)/.test(p.initializer.getText(source))) return p.name.text;
+        if (ts.isFunctionDeclaration(p) && p.name) return p.name.text;
+        if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && ts.isFunctionLike(p.initializer)) return p.name.text;
+        if (ts.isCallExpression(p) && /^(React\.)?use(Layout)?Effect$/.test(p.expression.getText(source))) return "effect";
+      }
+      return "(module)";
+    };
+    const unitNode = (n: ts.Node): ts.Node => {
+      for (let p: ts.Node | undefined = n; p; p = p.parent) {
+        if (ts.isVariableDeclaration(p) && ts.isIdentifier(p.name) && p.initializer && /^(useCallback|async|function|\(|[A-Za-z_$][\w$]*\s*=>)/.test(p.initializer.getText(source))) return p;
+        if (ts.isFunctionDeclaration(p)) return p;
+        if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && ts.isFunctionLike(p.initializer)) return p;
+        if (ts.isCallExpression(p) && /^(React\.)?use(Layout)?Effect$/.test(p.expression.getText(source))) return p;
+      }
+      return source;
+    };
+    const seen = new Set<ts.Node>();
+    walk(source, (n) => {
+      if (!ts.isIdentifier(n) || !RENDERER_MIRRORS.includes(n.text)) return;
+      if (ts.isVariableDeclaration(n.parent) && n.parent.name === n) return;
+      const unit = unitNode(n);
+      const name = `${short}: ${unitName(n)} (${n.text})`;
+      if (!users.includes(name)) users.push(name);
+      if (seen.has(unit)) return;
+      seen.add(unit);
+      let writes = false;
+      walk(unit, (c) => { if (ts.isCallExpression(c) && DOCUMENT_WRITE_CALLEE.test(c.expression.getText(source))) writes = true; });
+      if (writes) writers.push(`${short}: ${unitName(n)}`);
+    });
+  }
+  return { users: users.sort(), writers: writers.sort() };
+}

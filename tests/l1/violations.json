@@ -3,11 +3,7 @@
   "behaviour": [],
   "randomInterleaved": {},
   "static": {
-    "mirrorEffects": [
-      "LayerlingEditor.tsx: edgeModifierRef <= edgeModifier",
-      "LayerlingEditor.tsx: renderWaitersRef <= shapes",
-      "LayerlingEditor.tsx: renderedShapesRef <= shapes"
-    ],
+    "mirrorEffects": [],
     "renderedWrites": [],
     "wholeSceneWriters": [
       "components/LayerlingEditor.tsx: applyShapeUpdate -> writeHeld",
@@ -187,6 +183,17 @@
       "LayerlingEditor.tsx: completeLevels (whole project) (2)": "the Context Bar's Done: the comparison of the kept guard (see the entry above).",
       "LayerlingEditor.tsx: openGroupForEditing (whole project)": "NOT a guard: a group editing session records the document as it was opened, so that Done can tell a session that changed nothing (Build 0122: restore the original exactly).",
       "LayerlingEditor.tsx: openSessionUnchanged (whole project)": "NOT a guard: the comparison that tells an unchanged session (see the entry above)."
-    }
+    },
+    "rendererMirrors": {
+      "LayerlingEditor.tsx: renderedShapesRef <= shapes": "RENDERER state (L1-6c, P22): the scene the renderer has DRAWN, assigned after each draw. Read only to decide whether a draw has caught up (screenshots, the native bridge's acknowledgement); never to compose a document write (census: rendererMirrorUsers).",
+      "LayerlingEditor.tsx: renderWaitersRef <= shapes": "RENDERER state (L1-6c, P22): who is waiting for a draw, released when the drawn scene is the one they asked for. Not read by any document write."
+    },
+    "rendererMirrorUsers": [
+      "LayerlingEditor.tsx: afterRender (renderWaitersRef)",
+      "LayerlingEditor.tsx: afterRender (renderedShapesRef)",
+      "LayerlingEditor.tsx: effect (renderWaitersRef)",
+      "LayerlingEditor.tsx: effect (renderedShapesRef)"
+    ],
+    "_rendererMirrors": "L1-6c (P22): what the RENDERER has drawn, not the document. Classified, not removed: waiting for a draw needs them. A document write never reads them (rendererMirrorUsers: no reader can also write the document; every reader is named here)."
   }
 }
