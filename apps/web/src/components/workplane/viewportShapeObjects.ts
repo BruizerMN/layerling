@@ -7,7 +7,10 @@ import { groupDisplayMergeable, groupShowsPartColors } from "@/lib/groupColors";
 import { partColorCache } from "@/lib/partColor/contentCache";
 import { partColorKey, type PartColorEnvironment } from "@/lib/partColor/contentKey";
 import { colorByOwnership } from "@/lib/partColor/ownership";
-import { partColorSolids, type PartObjects } from "@/lib/partColor/sources";
+import { geometryFromOutput, copyOfAttribute, sourceData, type ColourInput, type SourceData } from "@/lib/partColor/job";
+import { pageColourWorker, slicedRunner, workerRunner, type RunnerFactory } from "@/lib/partColor/runners";
+import { ColourScheduler, type ColourTarget } from "@/lib/partColor/scheduler";
+import { colourSourceParts, partColorSolids, sourceSurfaces, type PartObjects } from "@/lib/partColor/sources";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
@@ -153,7 +156,10 @@ function mergeNextGroup() {
   const known = displayGroupMeshes.get(id);
   const mesh = known?.key === key ? known.mesh : buildGroupDisplayMesh(shape);
   // The part colours are the slow half: worked out here as well, not while the group is drawn.
-  if (mesh && groupShowsPartColors(shape)) getPartColoredMeshGeometry({ ...shape, importedMesh: mesh });
+  if (mesh && groupShowsPartColors(shape)) {
+    if (!asyncPartColors) getPartColoredMeshGeometry({ ...shape, importedMesh: mesh });
+    else if (readyPartColors({ ...shape, importedMesh: mesh }) === undefined) requestDisplayColours(shape, mesh);
+  }
   displayGroupMeshes.delete(id);
   displayGroupMeshes.set(id, { key, mesh, round: ++groupDisplayRound });
   while (displayGroupMeshes.size > DISPLAY_GROUP_MESH_LIMIT) {
@@ -223,7 +229,7 @@ function displayMeshForGroup(shape: WorkplaneShape): GroupDisplayMesh | null {
   if (!known.mesh) return null;
   // Multicolor switched on after the merge: the separate parts show the colours until they are worked out.
   if (groupShowsPartColors(shape) && !partColorsReady(known.mesh, shape.groupedShapes)) {
-    scheduleGroupMerge(shape, key);
+    if (!displayColoursOnTheWay(known.mesh, shape.groupedShapes!)) scheduleGroupMerge(shape, key);
     return null;
   }
   return known.mesh;
@@ -261,7 +267,7 @@ export function groupDisplayStatus(shape: WorkplaneShape): GroupDisplayStatus {
   }
   if (!known.mesh) return "unavailable";
   if (groupShowsPartColors(shape) && !partColorsReady(known.mesh, parts)) {
-    scheduleGroupMerge(shape, key);
+    if (!displayColoursOnTheWay(known.mesh, parts)) scheduleGroupMerge(shape, key);
     return "pending";
   }
   return "ready";
@@ -761,6 +767,7 @@ export function shapeGeometrySignature(shape: WorkplaneShape): string {
       // A cut group in its parts' colours carries them in the geometry.
       partColors: !shape.hole && groupShowsPartColors(shape) ? shapeResourceId(shape.groupedShapes) : 0,
       partColorKernel: !shape.hole && groupShowsPartColors(shape) && partsNeedKernel(shape.groupedShapes ?? []) ? manifoldRevision() : undefined,
+      partColorRound: asyncPartColors && shape.groupedShapes ? colourRounds.get(shape.groupedShapes) : undefined,
       taper,
       deform,
       preserve: preservesEdgeTreatmentSize(shape)
@@ -1400,6 +1407,17 @@ export function applyDimming(state: ThreeState) {
   state.needsRender = true;
 }
 
+/** An object the view shows: its colours may arrive later (when the switch is on). */
+function createForView(...args: Parameters<typeof createShapeObject>) {
+  const outer = drawingForView;
+  drawingForView = true;
+  try {
+    return createShapeObject(...args);
+  } finally {
+    drawingForView = outer;
+  }
+}
+
 export function rebuildShapes(
   state: ThreeState | null,
   shapes: WorkplaneShape[],
@@ -1415,13 +1433,17 @@ export function rebuildShapes(
   if (state.presentationShapes?.length) shapes = [...shapes, ...state.presentationShapes];
   const selected = new Set(selectedIds);
   const visibleShapes = shapes.filter((shape) => !shape.hidden);
+  if (asyncPartColors) {
+    colourView = { camera: (state as { camera?: THREE.Camera }).camera ?? null, selected };
+    releaseGoneDisplayColours(visibleShapes);
+  }
 
   if (useOfficialModifierRendering) {
     disposeChildren(state.shapeLayer);
     state.shapeRecords.clear();
     state.officialShapeLayerActive = true;
     visibleShapes.forEach((shape) => {
-      const object = createShapeObject(shape, selected.has(shape.id), () => {
+      const object = createForView(shape, selected.has(shape.id), () => {
         state.needsRender = true;
       }, false);
       state.shapeLayer.add(object);
@@ -1463,7 +1485,7 @@ export function rebuildShapes(
     }
 
     if (!record) {
-      const object = createShapeObject(shape, selectedShape, () => {
+      const object = createForView(shape, selectedShape, () => {
         state.needsRender = true;
       });
       state.shapeLayer.add(object);
@@ -2643,7 +2665,10 @@ export function createShapeObject(
     case "mesh":
       if (shape.importedMesh) {
         const preserveEdgeSize = preservesEdgeTreatmentSize(shape);
-        const partColored = !preserveEdgeSize && !shape.hole && groupShowsPartColors(shape) ? getPartColoredMeshGeometry(shape) : null;
+        const wantsColors = !preserveEdgeSize && !shape.hole && groupShowsPartColors(shape);
+        const mayWait = asyncPartColors && drawingForView && !buildingColourSources;
+        const found = !wantsColors ? null : mayWait ? readyPartColors(shape) : getPartColoredMeshGeometry(shape);
+        const partColored = found ?? null;
         addMesh(
           group,
           partColored ?? (preserveEdgeSize ? getPreservedImportedMeshGeometry(shape) : getImportedMeshGeometry(shape.importedMesh)),
@@ -2657,6 +2682,7 @@ export function createShapeObject(
             depth / Math.max(0.001, shape.importedMesh.baseDepth),
           ),
         );
+        if (found === undefined) requestPartColors(shape, group.children.find((child) => child.userData.shapeSurface)!);
       } else {
         addMesh(group, sharedShapeGeometry(geometryCacheKey, () => new THREE.BoxGeometry(size, Math.max(3, height * 0.35), size * 0.72)), material, shape);
       }
@@ -3271,6 +3297,177 @@ export function getPreservedImportedMeshGeometry(shape: WorkplaneShape) {
 // Per mesh and per set of parts; a moved or resized group reuses the colours.
 export const partColoredGeometryCache = new WeakMap<object, WeakMap<object, THREE.BufferGeometry | null>>();
 export const PART_COLOR_TRIANGLE_LIMIT = 300_000;
+
+/*
+ * Colouring away from the draw (MC-2), behind a development switch that is OFF. With it on, an object whose colours are
+ * not known yet is drawn in its group colour (a development stand-in, not a designed appearance) and the colours are
+ * worked out by lib/partColor/scheduler.ts; when they arrive the view is asked to draw again, and the object asks for
+ * what its present content needs. Only the view's own objects wait like this: everything else (the colour sources
+ * among them, exports, tests) is computed on the spot, as before.
+ */
+const ASYNC_PART_COLORS_KEY = "layerling.dev.asyncPartColors";
+let asyncPartColors = (() => {
+  try {
+    return globalThis.localStorage?.getItem(ASYNC_PART_COLORS_KEY) === "1";
+  } catch {
+    return false;
+  }
+})();
+let colourRunners: { runner: RunnerFactory; fallback: RunnerFactory; timeoutMs?: number } = { runner: workerRunner(pageColourWorker), fallback: slicedRunner() };
+let colourScheduler: ColourScheduler | null = null;
+/** Set while the view builds the objects it shows. */
+let drawingForView = false;
+let colourView: { camera: THREE.Camera | null; selected: Set<string> } = { camera: null, selected: new Set() };
+let colourDocument: () => string = () => "";
+const colourRounds = new WeakMap<object, number>();
+let colourRound = 0;
+/** Plain groups whose display merge is made and whose colours are on the way, by group id. */
+const displayColourHolders = new Map<string, object>();
+const awaitingDisplayColours = new WeakMap<object, WeakSet<object>>();
+
+function scheduler() {
+  if (!colourScheduler) {
+    colourScheduler = new ColourScheduler({ cache: partColorCache, ...colourRunners });
+    partColorCache.onRelease = (holder) => colourScheduler?.release(holder);
+  }
+  return colourScheduler;
+}
+
+/** The development switch, and in tests the runners to use. Turning it off gives up whatever is waiting. */
+export function configureAsyncPartColors(options: { enabled: boolean; runner?: RunnerFactory; fallback?: RunnerFactory; timeoutMs?: number }) {
+  colourScheduler?.dispose();
+  colourScheduler = null;
+  partColorCache.onRelease = null;
+  displayColourHolders.clear();
+  asyncPartColors = options.enabled;
+  colourRunners = { runner: options.runner ?? workerRunner(pageColourWorker), fallback: options.fallback ?? slicedRunner(), timeoutMs: options.timeoutMs };
+}
+
+/** Names the document on show, so that a result asked for under another one is not delivered. */
+export function setPartColorDocument(name: () => string) {
+  colourDocument = name;
+}
+
+export function asyncPartColorStats() {
+  return colourScheduler?.stats() ?? null;
+}
+
+/** The input of one colouring as copies, made source by source. */
+export function* colourInputSteps(mesh: NonNullable<WorkplaneShape["importedMesh"]>, parts: WorkplaneShape[]): Generator<void, ColourInput | null> {
+  const sources: SourceData[] = [];
+  for (const entry of colourSourceParts(parts)) {
+    for (const surface of sourceSurfaces(entry, partObjects)) sources.push(sourceData(surface));
+    yield;
+  }
+  if (!sources.length) return null;
+  const base = getImportedMeshGeometry(mesh);
+  return { positions: copyOfAttribute(base, "position")!, normals: copyOfAttribute(base, "normal"), offsetY: lowestY(mesh.positions), sources };
+}
+
+function colourPriority(object: THREE.Object3D | null, shapeId: string) {
+  if (colourView.selected.has(shapeId)) return 0;
+  const camera = colourView.camera;
+  const geometry = (object as THREE.Mesh | null)?.geometry;
+  if (!camera || !object || !geometry) return 1;
+  if (!geometry.boundingSphere) geometry.computeBoundingSphere();
+  object.updateWorldMatrix(true, false);
+  camera.updateMatrixWorld();
+  const frustum = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+  return frustum.intersectsSphere(geometry.boundingSphere!.clone().applyMatrix4(object.matrixWorld)) ? 1 : 2;
+}
+
+function keepColours(mesh: object, parts: object, geometry: THREE.BufferGeometry | null) {
+  let byParts = partColoredGeometryCache.get(mesh);
+  if (!byParts) {
+    byParts = new WeakMap();
+    partColoredGeometryCache.set(mesh, byParts);
+  }
+  byParts.set(parts, geometry);
+}
+
+/** Colours already to hand for these very objects or this content; undefined when they still have to be worked out. */
+function readyPartColors(shape: WorkplaneShape): THREE.BufferGeometry | null | undefined {
+  const mesh = shape.importedMesh;
+  const parts = shape.groupedShapes;
+  if (!mesh || !parts?.length || mesh.triangleCount > PART_COLOR_TRIANGLE_LIMIT) return null;
+  const known = partColoredGeometryCache.get(mesh);
+  if (known?.has(parts)) return known.get(parts) ?? null;
+  if (!loadedManifoldRuntime() && partsNeedKernel(parts)) {
+    try { requestManifoldRuntime(); } catch { /* no way to load it here */ }
+    return null; // the signature changes when the kernel comes, and the object is built again
+  }
+  const content = partColorCache.get(partColorKey(mesh, parts, partColorCache.contents, partColorEnvironment).text);
+  if (content !== undefined) keepColours(mesh, parts, content);
+  return content;
+}
+
+function colourTarget(shape: WorkplaneShape, holder: object, object: THREE.Object3D | null, ready: () => void, unavailable: () => void): ColourTarget {
+  const mesh = shape.importedMesh!;
+  const parts = shape.groupedShapes!;
+  return {
+    holder,
+    priority: () => colourPriority(object, shape.id),
+    key: () => partColorKey(mesh, parts, partColorCache.contents, partColorEnvironment),
+    document: () => colourDocument(),
+    prepare: () => colourInputSteps(mesh, parts),
+    wrap: (output) => geometryFromOutput(getImportedMeshGeometry(mesh), output),
+    deliver: (geometry) => {
+      keepColours(mesh, parts, geometry);
+      ready();
+    },
+    unavailable,
+  };
+}
+
+/** A cut group's body drawn without colours asks for them; the body is built again when they come. */
+function requestPartColors(shape: WorkplaneShape, body: THREE.Object3D) {
+  body.userData.partColorsPending = true;
+  scheduler().request(colourTarget(shape, body, body, () => {
+    colourRounds.set(shape.groupedShapes!, (colourRound += 1));
+    groupDisplayListeners.forEach((listener) => listener());
+  }, () => {
+    body.userData.partColorsUnavailable = true;
+  }));
+}
+
+/** A plain group in Multicolor keeps showing its separate parts, which carry the colours, until the merged body's are there. */
+function requestDisplayColours(shape: WorkplaneShape, mesh: GroupDisplayMesh) {
+  const merged = { ...shape, importedMesh: mesh };
+  let awaiting = awaitingDisplayColours.get(mesh);
+  if (!awaiting) awaitingDisplayColours.set(mesh, (awaiting = new WeakSet()));
+  awaiting.add(shape.groupedShapes!);
+  const earlier = displayColourHolders.get(shape.id);
+  if (earlier) scheduler().release(earlier);
+  const holder = {};
+  displayColourHolders.set(shape.id, holder);
+  scheduler().request(colourTarget(merged, holder, null, () => {
+    displayColourHolders.delete(shape.id);
+    const entry = displayGroupMeshes.get(shape.id);
+    if (entry?.mesh === mesh) entry.round = ++groupDisplayRound;
+    groupDisplayListeners.forEach((listener) => listener());
+  }, () => undefined));
+}
+
+const displayColoursOnTheWay = (mesh: GroupDisplayMesh, parts: WorkplaneShape[]) => asyncPartColors && Boolean(awaitingDisplayColours.get(mesh)?.has(parts));
+
+/** Gives up the colours asked for by plain groups that are no longer shown. */
+function releaseGoneDisplayColours(shapes: WorkplaneShape[]) {
+  if (!displayColourHolders.size) return;
+  const shown = new Set<string>();
+  const walk = (list: WorkplaneShape[]) => list.forEach((shape) => {
+    if (shape.hidden) return;
+    shown.add(shape.id);
+    if (shape.groupedShapes) walk(shape.groupedShapes);
+  });
+  walk(shapes);
+  for (const [id, holder] of displayColourHolders) {
+    if (shown.has(id)) continue;
+    displayColourHolders.delete(id);
+    const entry = displayGroupMeshes.get(id);
+    if (entry?.mesh) awaitingDisplayColours.delete(entry.mesh);
+    scheduler().release(holder);
+  }
+}
 
 /** What outside the shapes changes how a colour source looks (contentKey.ts). */
 const partColorEnvironment: PartColorEnvironment = {
