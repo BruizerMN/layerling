@@ -290,7 +290,7 @@ type WorkplaneViewportProps = {
   /** Wraps the selected body around a cylinder of this diameter (#106). */
   onWrapAroundCylinder?: (diameter: number, inward: boolean) => void;
   /** Makes the texture: the first layer and the further ones (see WorkplaneShape.surfaceTextureLayers). */
-  onSurfaceTexture?: (settings: SurfaceTextureSettings, layers?: SurfaceTextureSettings[]) => Promise<void> | void;
+  onSurfaceTexture?: (settings: SurfaceTextureSettings, layers?: SurfaceTextureSettings[]) => unknown;
   /** Takes the selected body's texture off; only while the body keeps what was under it. */
   onRemoveSurfaceTexture?: () => void;
   /** Whether the surface texture card is open; the toolbar opens and closes it too. */

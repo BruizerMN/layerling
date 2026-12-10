@@ -8,6 +8,7 @@ import { NUMERIC_ENTRY_ONLY_IDS, sliderEntry, sliderStepped } from "@/lib/inspec
 import { generalRows, type ActionRowConfig } from "@/lib/inspector/generalRows";
 import { cardRows, type CardActionConfig, type CardRowConfig, type FileRowConfig, type MultilineRowConfig, type SheetSpec, type TableData, type TableRowConfig } from "@/lib/inspector/cardRows";
 import { fontPreview } from "@/lib/fontPreview";
+import type { SurfaceTools, TextureDraft } from "@/lib/inspector/textureRows";
 import type { IconTagControls, ReferenceImageControls } from "@/components/workplane/ShapeInspector";
 import { inspectorPatchFor, type InspectorUpdateContext } from "@/lib/inspector/updatePatch";
 import { displayShapeName, renamedShapeName } from "@/lib/shapeCatalog";
@@ -28,10 +29,10 @@ import type { WorkplaneShape, WorkplaneWorkspaceSettings } from "@/types/layerli
  * arrived, so two quick edits can never be computed from the same base.
  */
 
-export type RowSection = "general" | "group" | "image" | "tag" | "qr" | "sbc" | "properties" | "text" | "compartments" | "segments" | "holes" | "position" | "rotation" | "pivot" | "taper" | "twist" | "slope" | "narrow" | "wrap" | "report";
+export type RowSection = "texture" | "palette" | "general" | "group" | "image" | "tag" | "qr" | "sbc" | "properties" | "text" | "compartments" | "segments" | "holes" | "position" | "rotation" | "pivot" | "taper" | "twist" | "slope" | "narrow" | "wrap" | "report";
 export type RowType = "number" | "toggle" | "select" | "text" | "color" | "action" | "note" | "multiline" | "table" | "file";
 /** The order the sections come in; rows keep their own order within a section. */
-const SECTION_ORDER: readonly RowSection[] = ["general", "group", "image", "tag", "qr", "sbc", "properties", "text", "compartments", "segments", "holes", "position", "rotation", "pivot", "taper", "twist", "slope", "narrow", "wrap", "report"];
+const SECTION_ORDER: readonly RowSection[] = ["general", "group", "image", "tag", "qr", "sbc", "properties", "text", "compartments", "segments", "holes", "position", "rotation", "pivot", "taper", "twist", "slope", "narrow", "wrap", "report", "texture", "palette"];
 
 /** The editor's side of an update: it applies the patch to the CURRENT state (not a render snapshot) and keeps the selection as it is. */
 export interface UpdateOutcome {
@@ -62,6 +63,9 @@ export interface InspectorEnv {
   /** Package B: the editor's card wiring for the selected object, as the page's cards get it. */
   referenceImage?(id: string): ReferenceImageControls | null;
   iconTag?(id: string): IconTagControls | null;
+  /** Package B: the editor's face picking and region drawing for the selected body, and whether the texture palette is open. */
+  surfaceTools?(id: string): SurfaceTools | null;
+  surfaceOpen?(open: boolean): void;
   /** Package B: the editor's own card commands (wrap, name tags, QR code...) for one object. They go through the L1 boundary and say what became of them. */
   card?(id: string, name: string, args?: unknown): UpdateOutcome | Promise<UpdateOutcome | "superseded">;
   /** Package B: light up a bent tube segment in the Workspace (null: none). */
@@ -305,6 +309,8 @@ interface EngineRow {
 
 const editKey = (objectId: string, rowId: string) => `${objectId}\u0000${rowId}`;
 const fontSampleOf = (config: unknown): string | undefined => (config as { fontSample?: string }).fontSample;
+/** A choice shown with pictures from the app's own files (surface patterns): their folder under assets/editor. */
+const picturesOf = (config: unknown): string | undefined => (config as { pictures?: string }).pictures;
 /** A line of the person's words in each typeface, as the page's picker draws it, as SVG the host can show (its fonts are the editor's own). */
 function fontSamples(options: ReadonlyArray<{ value: string }>, text: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -337,8 +343,30 @@ export class InspectorEngine {
 
   /** Another object is shown: view state and unapplied card settings start over, as in the page's Inspector. Nothing of one object is ever applied to another. */
   resetView() {
+    // Anything the Workspace was still doing for an object that is no longer shown ends with it.
+    for (const [id, drafts] of this.drafts) {
+      const texture = drafts["texture"] as TextureDraft | undefined;
+      if (!texture?.open) continue;
+      const tools = this.env.surfaceTools?.(id);
+      tools?.onFacePick?.(null, texture.layers[texture.shown]?.edgeAngle ?? 0);
+      tools?.onRegionDraw?.(false);
+      this.env.surfaceOpen?.(false);
+    }
     this.loftSections.clear();
     this.drafts.clear();
+  }
+
+  /** The host closed the texture palette: picking ends, what was set up stays while the object stays shown. */
+  closePalette(objectId: string) {
+    const drafts = this.drafts.get(objectId);
+    const texture = drafts?.["texture"] as TextureDraft | undefined;
+    if (!drafts || !texture?.open) return;
+    const tools = this.env.surfaceTools?.(objectId);
+    tools?.onFacePick?.(null, texture.layers[texture.shown]?.edgeAngle ?? 0);
+    tools?.onRegionDraw?.(false);
+    this.drafts.set(objectId, { ...drafts, texture: { ...texture, open: false } });
+    this.env.surfaceOpen?.(false);
+    this.onPending?.();
   }
 
   /** Which segment of a bent tube the Segments rows are about (the Workspace highlights it); null for anything else. */
@@ -505,6 +533,15 @@ export class InspectorEngine {
     const cards = cardRows({
       shape, workspace, locked, frozen, onUpdate, kindRows, printerPlay: this.env.getPrinterPlay?.() ?? null, command, readouts,
       referenceImage: this.env.referenceImage?.(shape.id) ?? null, iconTag: this.env.iconTag?.(shape.id) ?? null,
+      surface: {
+        tools: this.env.surfaceTools?.(shape.id) ?? null,
+        draft: () => draftsOf()["texture"] as TextureDraft | undefined,
+        keep: (next: TextureDraft) => {
+          const was = (draftsOf()["texture"] as TextureDraft | undefined)?.open ?? false;
+          this.drafts.set(shape.id, { ...draftsOf(), texture: next });
+          if (next.open !== was) this.env.surfaceOpen?.(next.open);
+        },
+      },
       draft: <T,>(key: string, initial: T) => (key in draftsOf() ? (draftsOf()[key] as T) : initial),
       setDraft: (key, value) => { this.drafts.set(shape.id, { ...draftsOf(), [key]: value }); },
     });
@@ -557,7 +594,7 @@ export class InspectorEngine {
     }
     if (row.type === "select") {
       const select = config as SelectPropertyConfig;
-      return { ...base, ...(fontSampleOf(config) !== undefined ? { fontPicker: true, ...(this.drafts.get(shape.id)?.[`fonts.${row.id}`] === true ? { samples: fontSamples((config as SelectPropertyConfig).options, fontSampleOf(config)!) } : {}) } : {}), value: select.value, options: select.options.map((option) => ({ value: option.value, label: option.label, ...(option.group ? { group: option.group } : {}) })),
+      return { ...base, ...(picturesOf(config) !== undefined ? { fontPicker: true, samples: Object.fromEntries((config as SelectPropertyConfig).options.map((o) => [o.value, `asset:assets/editor/${picturesOf(config)}/${o.value}.png`])) } : {}), ...(fontSampleOf(config) !== undefined ? { fontPicker: true, ...(this.drafts.get(shape.id)?.[`fonts.${row.id}`] === true ? { samples: fontSamples((config as SelectPropertyConfig).options, fontSampleOf(config)!) } : {}) } : {}), value: select.value, options: select.options.map((option) => ({ value: option.value, label: option.label, ...(option.group ? { group: option.group } : {}) })),
         ...(typeof row.defaultValue === "string" ? { defaultValue: row.defaultValue, resettable: row.defaultValue !== select.value && row.enabled } : {}) };
     }
     if (row.type === "text") {
@@ -647,6 +684,11 @@ export class InspectorEngine {
       else if (result && typeof result === "object" && "status" in result) sink.outcome = result as UpdateOutcome;
     };
     if (row.type === "note") return this.ack(request, objectId, "unsupported", { message: "a note takes no edit" });
+    if (request.op === "action" && row.type === "select" && picturesOf(row.config) !== undefined) return this.ack(request, objectId, "unchanged", { row: this.state(shape, request.rowId) });
+    if (request.op === "action" && request.rowId === "texture.palette" && request.values?.close === true) {
+      this.closePalette(objectId);
+      return this.ack(request, objectId, "unchanged", { row: this.state(shape, request.rowId) });
+    }
     if (request.op === "action" && row.type === "select" && fontSampleOf(row.config) !== undefined) {
       // The host's font picker opened or closed: publish the samples while it is open. Nothing of the document changes.
       this.drafts.set(objectId, { ...(this.drafts.get(objectId) ?? {}), [`fonts.${row.id}`]: request.values?.preview === true });
@@ -656,6 +698,7 @@ export class InspectorEngine {
     if (request.op === "action") {
       if (row.type !== "action" && row.type !== "table" && row.type !== "file") return this.ack(request, objectId, "unsupported", { message: "not an action row" });
       took((row.config as CardActionConfig).onInvoke(request.values));
+      this.onPending?.();
       return sink.outcome || sink.wait ? finish() : this.ack(request, objectId, "applied", { row: this.state(shape, request.rowId) });
     }
     if (row.type === "action" || row.type === "table" || row.type === "file") return this.ack(request, objectId, "unsupported", { message: "this row takes the action op" });

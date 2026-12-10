@@ -16,6 +16,7 @@ import { groupRoundHoles, type GroupHoleChange } from "@/lib/groupHoles";
 import { getLanguage, numberLocale, t, type MessageKey } from "@/lib/i18n";
 import { ICON_TAG_LAYERS, iconTagFitCount, MAX_ICON_TAGS, MAX_ICON_TAG_WIDTH, MIN_ICON_TAG_WIDTH, normalizeIconTagCount } from "@/lib/iconTag";
 import { interpretNumericEntry, numericRow } from "@/lib/inspector/numeric";
+import { textureRows, type SurfaceTools, type TextureDraft } from "@/lib/inspector/textureRows";
 import { iconKeyringAlongLimit } from "@/lib/sketchKeyring";
 import { textAllowsEdge, MAX_EDGED_TEXT_LENGTH, MIN_TEXT_EDGE, MAX_TEXT_EDGE } from "@/lib/textEdge";
 import { DEFAULT_KEYRING_DIAMETER, MIN_KEYRING_DIAMETER, TEXT_KEYRING_SIDES } from "@/lib/textGeometry";
@@ -35,7 +36,7 @@ import { vasePrintReport } from "@/lib/vaseShape";
 import { shapeDepth, shapeWidth } from "@/lib/workplaneShapes";
 import type { WorkplaneShape, WorkplaneWorkspaceSettings } from "@/types/layerling";
 
-export type CardSection = "general" | "group" | "image" | "tag" | "qr" | "sbc" | "properties" | "position" | "text" | "holes" | "compartments" | "segments" | "wrap" | "report";
+export type CardSection = "texture" | "palette" | "general" | "group" | "image" | "tag" | "qr" | "sbc" | "properties" | "position" | "text" | "holes" | "compartments" | "segments" | "wrap" | "report";
 
 export interface SheetField { id: string; type: "multiline" | "select" | "number"; label: string; value: string | number; options?: Array<{ value: string; label: string }>; min?: number; max?: number; hint?: string }
 export interface SheetSpec { title: string; message?: string; confirm: string; fields: SheetField[] }
@@ -83,6 +84,8 @@ export interface CardContext {
   /** The editor's own card wiring for the selected object, as the page's cards get it. */
   referenceImage?: ReferenceImageControls | null;
   iconTag?: IconTagControls | null;
+  /** Surface Texture: the editor's picking tools, and the palette's unapplied settings. */
+  surface?: { tools: SurfaceTools | null; draft(): TextureDraft | undefined; keep(next: TextureDraft): void } | null;
 }
 
 const refused = (message: string): UpdateOutcome => ({ status: "refused", message });
@@ -408,6 +411,11 @@ export function cardRows(c: CardContext): CardRow[] {
     add("wrap", { type: "toggle", id: "wrap.inward", label: t("inspector.wrapInward"), value: inward, onChange: (value: boolean) => c.setDraft("wrap.inward", value) }, { title });
     note("wrap", "wrap.hint", t(inward ? "inspector.wrapInwardHint" : "inspector.wrapHint"), { title });
     action("wrap", "wrap.apply", t("inspector.wrapApply"), () => command("wrap", { diameter, inward }), { title });
+  }
+
+  // ---- Surface texture: a summary here, its settings in the palette ----
+  if (command && c.surface) {
+    rows.push(...textureRows({ shape, frozen, tools: c.surface.tools, draft: c.surface.draft, keep: c.surface.keep, command, onMask: (mode) => c.onUpdate(mode === "none" ? { surfaceTextureMask: undefined } : { surfaceTextureMask: mode, transparent: true }) }));
   }
   return rows;
 }

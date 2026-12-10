@@ -4470,7 +4470,7 @@ function gridfinityLabelTextProperty(fields: GridfinityShapeFields, shelf: Gridf
 }
 
 /** The fonts a text stuck on a surface can take: the built-in ones, then the fonts of one's own this browser keeps. */
-function surfaceTextFontOptions(current: string): SelectPropertyOption[] {
+export function surfaceTextFontOptions(current: string): SelectPropertyOption[] {
   const builtIn = t("font.builtInGroup");
   const own = t("font.customGroup");
   const options: SelectPropertyOption[] = [
@@ -4575,7 +4575,7 @@ export function ShapeInspector({
   /** Wraps this body around a cylinder of the given diameter (#106). */
   onWrapAroundCylinder?: (diameter: number, inward: boolean) => void;
   /** Lays a surface texture onto this body; resolves when it is on (or could not be made). */
-  onSurfaceTexture?: (settings: SurfaceTextureSettings) => Promise<void> | void;
+  onSurfaceTexture?: (settings: SurfaceTextureSettings, layers?: SurfaceTextureSettings[]) => unknown;
   onRemoveSurfaceTexture?: () => void;
   /** Whether the surface texture card is open, when the editor holds it (the toolbar opens it too). */
   surfaceTextureOpen?: boolean;
@@ -6787,10 +6787,10 @@ function CylinderWrapCard({
 }
 
 /** The shapes a bump can take, the half ball first. */
-const BUMP_SHAPES = ["dome", "pointed", "round", "flat"] as const;
+export const BUMP_SHAPES = ["dome", "pointed", "round", "flat"] as const;
 
 /** What the spacing and the width are called where they mean something else than a groove's. */
-const SURFACE_SPACING_LABEL: Partial<Record<SurfaceTexturePattern, MessageKey>> = {
+export const SURFACE_SPACING_LABEL: Partial<Record<SurfaceTexturePattern, MessageKey>> = {
   cells: "inspector.surfaceSpacingCells",
   bricks: "inspector.surfaceSpacingBricks",
   timber: "inspector.surfaceSpacingTimber",
@@ -6805,7 +6805,7 @@ const SURFACE_SPACING_LABEL: Partial<Record<SurfaceTexturePattern, MessageKey>> 
   grain: "inspector.surfaceSpacingGrain",
   image: "inspector.surfaceSpacingImage",
 };
-const SURFACE_COVERAGE_LABEL: Partial<Record<SurfaceTexturePattern, MessageKey>> = {
+export const SURFACE_COVERAGE_LABEL: Partial<Record<SurfaceTexturePattern, MessageKey>> = {
   cells: "inspector.surfaceCoverageCells",
   knit: "inspector.surfaceCoverageKnit",
   rope: "inspector.surfaceCoverageRope",
@@ -6814,14 +6814,14 @@ const SURFACE_COVERAGE_LABEL: Partial<Record<SurfaceTexturePattern, MessageKey>>
 };
 
 /** How many patterns one body can carry, the first included (see WorkplaneShape.surfaceTextureLayers). */
-const SURFACE_TEXTURE_MAX_LAYERS = 6;
+export const SURFACE_TEXTURE_MAX_LAYERS = 6;
 
 /**
  * The settings when another pattern is chosen. A pattern with values of its own to start from (cells, knitting, rope,
  * weave, grain, an image) gets them, and leaving one gives the next the plain defaults back, so a knitted stitch's 5 mm
  * do not become knurling's spacing. Bumps start as half balls: the V the grooves have by default would make them cones.
  */
-function surfaceSettingsForPattern(current: SurfaceTextureSettings, pattern: SurfaceTexturePattern): Partial<SurfaceTextureSettings> {
+export function surfaceSettingsForPattern(current: SurfaceTextureSettings, pattern: SurfaceTexturePattern): Partial<SurfaceTextureSettings> {
   const leaving = current.pattern === "bumps" ? null : SURFACE_TEXTURE_STARTERS[current.pattern];
   // A bark brings its own size and depth: leaving it gives them back too.
   const leavingKeys = [...Object.keys(leaving ?? {}), ...(current.pattern === "bark" ? ["spacing", "depth"] : [])];
@@ -6837,7 +6837,7 @@ function surfaceSettingsForPattern(current: SurfaceTextureSettings, pattern: Sur
  * drawing (SVG) in two tones also keeps its outlines, found on a fine drawing of it, so an image pressed on once is cut
  * along them as a text is, not along the points of the small image (#1268).
  */
-async function surfaceImageFromFile(file: File) {
+export async function surfaceImageFromFile(file: File) {
   const url = URL.createObjectURL(file);
   try {
     const picture = new Image();
@@ -6898,7 +6898,7 @@ export function SurfaceTextureCard({
   workspace: WorkplaneWorkspaceSettings;
   disabled: boolean;
   /** Makes the texture: the first layer and the further ones (see WorkplaneShape.surfaceTextureLayers). */
-  onApply: (settings: SurfaceTextureSettings, layers?: SurfaceTextureSettings[]) => Promise<void> | void;
+  onApply: (settings: SurfaceTextureSettings, layers?: SurfaceTextureSettings[]) => unknown;
   /** Takes the texture off; given while the body keeps what was under it. */
   onRemove?: () => void;
   /** Open or closed as the editor holds it, so the button under "Modify" shows and changes the same; else the card's own. */

@@ -180,7 +180,9 @@
     "slope",
     "narrow",
     "wrap",
-    "report"
+    "report",
+    "texture",
+    "palette"
   ],
   "contextKinds": [
     "none",

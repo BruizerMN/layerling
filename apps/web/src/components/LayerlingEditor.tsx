@@ -71,6 +71,7 @@ import { sketchProfileWithArc, type SketchArcEnd } from "@/lib/sketchArc";
 import { withSegmentsConstruction } from "@/lib/sketchConstruction";
 import { alignAxesForWorkplane, shiftAlongAxis, type AlignAxes } from "@/lib/alignFrame";
 import { inspectorPatchFor } from "@/lib/inspector/updatePatch";
+import type { SurfaceTools } from "@/lib/inspector/textureRows";
 import { VaseDrawingWindow } from "@/components/workplane/VaseDrawingWindow";
 import { WorkplaneViewport, type LayFlatPick, type ViewportToolMemory } from "./WorkplaneViewport";
 import { layFlatRotation } from "@/lib/layFlat";
@@ -3934,7 +3935,7 @@ export function LayerlingEditor({
   const previewShapeUpdateRef = useRef<(base: WorkplaneShape, patch: ShapeUpdatePatch) => { shape: WorkplaneShape } | { refused: string } | { onRelease: true }>(() => ({ refused: "" }));
   const beginDeferredWriteRef = useRef<(base: WorkplaneShape) => DeferredWrite>(() => ({ commit: () => ({ status: "refused" }) }));
   const inspectorCardRef = useRef<(id: string, name: string, args?: unknown) => InspectorUpdateOutcome | Promise<InspectorUpdateOutcome | "superseded">>(() => ({ status: "refused" }));
-  const inspectorCardControlsRef = useRef<{ id: string | null; referenceImage: ReferenceImageControls | null; iconTag: IconTagControls | null }>({ id: null, referenceImage: null, iconTag: null });
+  const inspectorCardControlsRef = useRef<{ id: string | null; referenceImage: ReferenceImageControls | null; iconTag: IconTagControls | null; surface: SurfaceTools | null }>({ id: null, referenceImage: null, iconTag: null, surface: null });
   const writeHeldShapeRef = useRef<(shape: WorkplaneShape) => boolean>(() => false);
   const noteDragCancelledRef = useRef<() => void>(() => undefined);
   const cancelInteractionRef = useRef<() => void>(() => undefined);
@@ -14904,7 +14905,7 @@ export function LayerlingEditor({
     const patternPart = surfacePatternPartOf(textured);
     if (patternPart && used.patternColor) rememberPatternColor(patternPart.color);
     // The gold of cracks made before gives way; new gold comes in as a part of its own.
-    editWithTicket(textureTicket, (doc, write) => ({
+    return editWithTicket(textureTicket, (doc, write) => ({
       shapes: sceneWithSurfaceBody(doc, current.id, write.rebuild(current.id, textured), gold),
       selectedIds: [textured.id],
       message: message,
@@ -14926,7 +14927,7 @@ export function LayerlingEditor({
       return;
     }
     const pattern = surfacePatternLabel(target.surfaceTexture?.pattern ?? "knurl");
-    editShapes("remove surface texture", (current) => ({ shapes: sceneWithSurfaceBody(current as WorkplaneShape[], target.id, under, null), selectedIds: [under.id], message: t("status.surfaceRemoved", { pattern }) }));
+    return editShapes("remove surface texture", (current) => ({ shapes: sceneWithSurfaceBody(current as WorkplaneShape[], target.id, under, null), selectedIds: [under.id], message: t("status.surfaceRemoved", { pattern }) }));
   }, [editShapes, selectedNow]);
 
   /**
@@ -15390,6 +15391,8 @@ export function LayerlingEditor({
       case "vaseAccessories": { const result = layOutVaseAccessories(id); return result.parts.length ? { status: "applied" as const } : no(result.refused); }
       case "shapeDefaults": setNativeShapeDefaults((previous) => ({ kind: a.kind, entry: a.entry ?? null, nonce: (previous?.nonce ?? 0) + 1 })); return { status: "applied" as const };
       case "openVaseDrawing": setNativeVaseDrawingId(id); return { status: "unchanged" as const };
+      case "texture": return textureSelectedSurface(a.first, a.rest).then(say);
+      case "textureRemove": return say(removeSelectedSurfaceTexture() as EditOutcome | undefined);
       case "iconCopies": return say(makeIconTags(a.count));
       case "iconReplace": {
         const data = typeof a.data === "string" ? a.data : "";
@@ -15493,9 +15496,21 @@ export function LayerlingEditor({
     };
   }, [editShapes, historyViewState, imageCalibration, selectedReferenceImage]);
 
+  // Package B: the native Inspector reads the same card wiring the page's cards get, and is told when a calibration or a pick in the Workspace moves on.
+  const offersTexture = selectedShapes.length === 1 && offersSurfaceTexture(selectedShape) && !historyViewState;
+  inspectorCardControlsRef.current = {
+    id: selectedShapes.length === 1 ? selectedShape?.id ?? null : null,
+    referenceImage: referenceImageControls,
+    iconTag: historyViewState ? null : iconTagControls,
+    surface: offersTexture ? {
+      facePicking: Boolean(surfaceFacePick && !surfaceFacePick.review), facesShown: Boolean(surfaceFacePick?.review), pickedFaces: surfaceFacePick && !surfaceFacePick.review ? surfaceFacePick.faces : null,
+      regionDrawing: Boolean(surfaceRegionDraw), drawnRegion: surfaceDrawnRegion, onFacePick: pickSurfaceFaces, onRegionDraw: drawSurfaceRegion,
+    } : null,
+  };
+  useEffect(() => { nativeInspectorRef.current?.notify(); }, [imageCalibration, iconTagControls, surfaceFacePick, surfaceRegionDraw, surfaceDrawnRegion]);
+
+
   // Package B: the native Inspector reads the same card wiring the page's cards get, and is told when a calibration moves on.
-  inspectorCardControlsRef.current = { id: selectedShapes.length === 1 ? selectedShape?.id ?? null : null, referenceImage: referenceImageControls, iconTag: historyViewState ? null : iconTagControls };
-  useEffect(() => { nativeInspectorRef.current?.notify(); }, [imageCalibration, iconTagControls]);
 
   // The surface texture card, opened and closed by the button under "Modify" as by its own header. Unlike the other
   // cards it is not kept: it starts closed and closes when another body or none is chosen (surfaceTextureCardStaysOpen).
@@ -21249,6 +21264,8 @@ export function LayerlingEditor({
       updateShape: (id, patch) => applyShapeUpdateRef.current(id, patch),
       beginDeferred: (base) => beginDeferredWriteRef.current(base),
       card: (id, name, args) => inspectorCardRef.current(id, name, args),
+      surfaceTools: (id) => (inspectorCardControlsRef.current.id === id ? inspectorCardControlsRef.current.surface : null),
+      surfaceOpen: (open) => setSurfaceTextureOpen(open),
       referenceImage: (id) => (inspectorCardControlsRef.current.id === id ? inspectorCardControlsRef.current.referenceImage : null),
       iconTag: (id) => (inspectorCardControlsRef.current.id === id ? inspectorCardControlsRef.current.iconTag : null),
       highlightSegment: (id: string, index: number | null) => setNativeSegment(index === null ? null : { shapeId: id, index }),
