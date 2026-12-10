@@ -4428,7 +4428,7 @@ function sketchFillProperties(profile: SketchProfile, onUpdate: ShapeInspectorUp
  * design brought along, and "Your own fonts …" to add one. A font the design names but nobody
  * has here shows as missing; its text is drawn in Multilanguage meanwhile.
  */
-function textFontProperty(shape: WorkplaneShape, onUpdate: ShapeInspectorUpdate): ShapePropertyConfig {
+export function textFontProperty(shape: WorkplaneShape, onUpdate: ShapeInspectorUpdate): ShapePropertyConfig {
   const current = shape.font ?? "Multilanguage";
   // The words of the text itself, so the list shows how they will look.
   const sample = typeof shape.text === "string" ? shape.text : "";
@@ -6212,10 +6212,10 @@ export type IconTagControls = {
   plate: { width: number; depth: number };
   /** How much of the plate one tag takes, seen from above, as it stands. */
   footprint: { width: number; depth: number };
-  onLayer: (patch: IconLayerPatch) => void;
-  onCopies: (count: number) => void;
+  onLayer: (patch: IconLayerPatch) => unknown;
+  onCopies: (count: number) => unknown;
   /** Puts another SVG's icon on the tag, keeping its layers and width. */
-  onReplaceSvg: (file: File) => Promise<void>;
+  onReplaceSvg: (file: File) => Promise<unknown>;
 };
 
 /** The QR code card's wiring (#553): the settings the code was made with, and making it again with a new text. */
@@ -6442,11 +6442,11 @@ export type ReferenceImageCalibration = { step: "first" | "second" } | { step: "
 export type ReferenceImageControls = {
   /** How see-through the picture is, in per cent: 0 solid, 90 barely there. */
   seeThrough: number;
-  onSeeThrough: (percent: number) => void;
+  onSeeThrough: (percent: number) => unknown;
   calibration: ReferenceImageCalibration | null;
-  onCalibrate: () => void;
-  onCalibrateDistance: (distance: number) => void;
-  onCancelCalibration: () => void;
+  onCalibrate: () => unknown;
+  onCalibrateDistance: (distance: number) => unknown;
+  onCancelCalibration: () => unknown;
 };
 
 /**

@@ -6,7 +6,9 @@ import { placementRows } from "@/lib/inspector/placementRows";
 import { deformationRows } from "@/lib/inspector/deformationRows";
 import { NUMERIC_ENTRY_ONLY_IDS, sliderEntry, sliderStepped } from "@/lib/inspector/slider";
 import { generalRows, type ActionRowConfig } from "@/lib/inspector/generalRows";
-import { cardRows, type CardActionConfig, type CardRowConfig, type MultilineRowConfig, type SheetSpec } from "@/lib/inspector/cardRows";
+import { cardRows, type CardActionConfig, type CardRowConfig, type FileRowConfig, type MultilineRowConfig, type SheetSpec, type TableData, type TableRowConfig } from "@/lib/inspector/cardRows";
+import { fontPreview } from "@/lib/fontPreview";
+import type { IconTagControls, ReferenceImageControls } from "@/components/workplane/ShapeInspector";
 import { inspectorPatchFor, type InspectorUpdateContext } from "@/lib/inspector/updatePatch";
 import { displayShapeName, renamedShapeName } from "@/lib/shapeCatalog";
 import { holdsShapeLock } from "@/lib/shapeLock";
@@ -26,10 +28,10 @@ import type { WorkplaneShape, WorkplaneWorkspaceSettings } from "@/types/layerli
  * arrived, so two quick edits can never be computed from the same base.
  */
 
-export type RowSection = "general" | "group" | "qr" | "sbc" | "properties" | "text" | "compartments" | "segments" | "holes" | "position" | "rotation" | "pivot" | "taper" | "twist" | "slope" | "narrow" | "wrap" | "report";
-export type RowType = "number" | "toggle" | "select" | "text" | "color" | "action" | "note" | "multiline";
+export type RowSection = "general" | "group" | "image" | "tag" | "qr" | "sbc" | "properties" | "text" | "compartments" | "segments" | "holes" | "position" | "rotation" | "pivot" | "taper" | "twist" | "slope" | "narrow" | "wrap" | "report";
+export type RowType = "number" | "toggle" | "select" | "text" | "color" | "action" | "note" | "multiline" | "table" | "file";
 /** The order the sections come in; rows keep their own order within a section. */
-const SECTION_ORDER: readonly RowSection[] = ["general", "group", "qr", "sbc", "properties", "text", "compartments", "segments", "holes", "position", "rotation", "pivot", "taper", "twist", "slope", "narrow", "wrap", "report"];
+const SECTION_ORDER: readonly RowSection[] = ["general", "group", "image", "tag", "qr", "sbc", "properties", "text", "compartments", "segments", "holes", "position", "rotation", "pivot", "taper", "twist", "slope", "narrow", "wrap", "report"];
 
 /** The editor's side of an update: it applies the patch to the CURRENT state (not a render snapshot) and keeps the selection as it is. */
 export interface UpdateOutcome {
@@ -57,6 +59,9 @@ export interface InspectorEnv {
   updateShape(id: string, patch: Partial<WorkplaneShape>): UpdateOutcome;
   /** Package B: called BEFORE the wait for a rebuild of `base` (L1 dependency ticket). Without it the late patch goes through `updateShape` (tests). */
   beginDeferred?(base: WorkplaneShape): DeferredWrite;
+  /** Package B: the editor's card wiring for the selected object, as the page's cards get it. */
+  referenceImage?(id: string): ReferenceImageControls | null;
+  iconTag?(id: string): IconTagControls | null;
   /** Package B: the editor's own card commands (wrap, name tags, QR code...) for one object. They go through the L1 boundary and say what became of them. */
   card?(id: string, name: string, args?: unknown): UpdateOutcome | Promise<UpdateOutcome | "superseded">;
   /** Package B: light up a bent tube segment in the Workspace (null: none). */
@@ -138,6 +143,11 @@ export interface RowDescriptor {
   tone?: "warning";
   confirm?: string;
   sheet?: SheetSpec;
+  /** Package B: a small table (a tag's layers); the file types a file row takes; a font row, and, while its picker is open, a sample of the person's words per font (SVG). */
+  table?: TableData;
+  accept?: string[];
+  fontPicker?: boolean;
+  samples?: Record<string, string>;
   /** Package B: an edit of this row is being built; the host shows it as pending. */
   busy?: boolean;
   /** Package A: the number row has a slider, in the field units: its range, step and where the knob is (inside the range even when a larger number was typed). */
@@ -294,6 +304,16 @@ interface EngineRow {
 }
 
 const editKey = (objectId: string, rowId: string) => `${objectId}\u0000${rowId}`;
+const fontSampleOf = (config: unknown): string | undefined => (config as { fontSample?: string }).fontSample;
+/** A line of the person's words in each typeface, as the page's picker draws it, as SVG the host can show (its fonts are the editor's own). */
+function fontSamples(options: ReadonlyArray<{ value: string }>, text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const option of options) {
+    const preview = fontPreview(option.value, text, 24);
+    if (preview) out[option.value] = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${preview.minX} ${-preview.ascent} ${Math.max(1, preview.width)} ${Math.max(1, preview.ascent + preview.descent)}" width="${Math.max(1, preview.width)}" height="${Math.max(1, preview.ascent + preview.descent)}"><path d="${preview.d}"/></svg>`;
+  }
+  return out;
+}
 export class InspectorEngine {
   private readonly env: InspectorEnv;
   private queue: Promise<unknown> = Promise.resolve();
@@ -431,7 +451,7 @@ export class InspectorEngine {
     let narrowDefaults: ReadonlyMap<string, number | string | boolean> | undefined;
     const push = (config: ShapePropertyConfig | ActionRowConfig | CardRowConfig, section: RowSection, disabled: boolean) => {
       const kind = (config as { type?: string }).type;
-      const type: RowType = kind === "action" || kind === "note" || kind === "multiline" || kind === "toggle" || kind === "select" || kind === "text" || kind === "color" ? kind : "number";
+      const type: RowType = kind === "action" || kind === "note" || kind === "multiline" || kind === "table" || kind === "file" || kind === "toggle" || kind === "select" || kind === "text" || kind === "color" ? kind : "number";
       const own = (config as { disabled?: boolean }).disabled === true;
       const row: EngineRow = { id: config.id, type, section, config, enabled: !(disabled || own) };
       if (type === "number") {
@@ -484,6 +504,7 @@ export class InspectorEngine {
     const draftsOf = () => this.drafts.get(shape.id) ?? {};
     const cards = cardRows({
       shape, workspace, locked, frozen, onUpdate, kindRows, printerPlay: this.env.getPrinterPlay?.() ?? null, command, readouts,
+      referenceImage: this.env.referenceImage?.(shape.id) ?? null, iconTag: this.env.iconTag?.(shape.id) ?? null,
       draft: <T,>(key: string, initial: T) => (key in draftsOf() ? (draftsOf()[key] as T) : initial),
       setDraft: (key, value) => { this.drafts.set(shape.id, { ...draftsOf(), [key]: value }); },
     });
@@ -536,7 +557,7 @@ export class InspectorEngine {
     }
     if (row.type === "select") {
       const select = config as SelectPropertyConfig;
-      return { ...base, value: select.value, options: select.options.map((option) => ({ value: option.value, label: option.label, ...(option.group ? { group: option.group } : {}) })),
+      return { ...base, ...(fontSampleOf(config) !== undefined ? { fontPicker: true, ...(this.drafts.get(shape.id)?.[`fonts.${row.id}`] === true ? { samples: fontSamples((config as SelectPropertyConfig).options, fontSampleOf(config)!) } : {}) } : {}), value: select.value, options: select.options.map((option) => ({ value: option.value, label: option.label, ...(option.group ? { group: option.group } : {}) })),
         ...(typeof row.defaultValue === "string" ? { defaultValue: row.defaultValue, resettable: row.defaultValue !== select.value && row.enabled } : {}) };
     }
     if (row.type === "text") {
@@ -546,6 +567,8 @@ export class InspectorEngine {
     if (row.type === "action") return { ...base, value: false, ...((config as CardActionConfig).sheet ? { sheet: (config as CardActionConfig).sheet } : {}) };
     if (row.type === "note") return { ...base, label: "", value: config.label, ...((config as { tone?: "warning" }).tone ? { tone: (config as { tone?: "warning" }).tone } : {}) };
     if (row.type === "multiline") return { ...base, value: (config as MultilineRowConfig).value, confirm: (config as MultilineRowConfig).confirm };
+    if (row.type === "table") return { ...base, value: false, table: (config as TableRowConfig).table };
+    if (row.type === "file") return { ...base, value: false, accept: (config as FileRowConfig).accept };
     const color = config as { value: string };
     return { ...base, value: color.value };
   }
@@ -624,12 +647,18 @@ export class InspectorEngine {
       else if (result && typeof result === "object" && "status" in result) sink.outcome = result as UpdateOutcome;
     };
     if (row.type === "note") return this.ack(request, objectId, "unsupported", { message: "a note takes no edit" });
+    if (request.op === "action" && row.type === "select" && fontSampleOf(row.config) !== undefined) {
+      // The host's font picker opened or closed: publish the samples while it is open. Nothing of the document changes.
+      this.drafts.set(objectId, { ...(this.drafts.get(objectId) ?? {}), [`fonts.${row.id}`]: request.values?.preview === true });
+      this.onPending?.();
+      return this.ack(request, objectId, "unchanged", { row: this.state(shape, request.rowId) });
+    }
     if (request.op === "action") {
-      if (row.type !== "action") return this.ack(request, objectId, "unsupported", { message: "not an action row" });
+      if (row.type !== "action" && row.type !== "table" && row.type !== "file") return this.ack(request, objectId, "unsupported", { message: "not an action row" });
       took((row.config as CardActionConfig).onInvoke(request.values));
       return sink.outcome || sink.wait ? finish() : this.ack(request, objectId, "applied", { row: this.state(shape, request.rowId) });
     }
-    if (row.type === "action") return this.ack(request, objectId, "unsupported", { message: "an action row takes the action op" });
+    if (row.type === "action" || row.type === "table" || row.type === "file") return this.ack(request, objectId, "unsupported", { message: "this row takes the action op" });
     switch (request.op) {
       case "setValue":
       case "step":

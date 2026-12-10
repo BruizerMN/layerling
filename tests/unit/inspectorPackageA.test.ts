@@ -48,9 +48,9 @@ describe("what the native Inspector presents", () => {
     for (const sc of corpusTier2()) expect(nativeObjectSupported(sc.shape), sc.id).toBe(true);
     expect(objectNotices(makeShape("gridfinity"))[0]).toContain("Surface texture");
   });
-  it("not an object whose card is its content", () => {
-    expect(nativeObjectSupported(makeShape("mesh", { layeredIcon: {} } as any))).toBe(false);
-    expect(nativeObjectSupported(makeShape("mesh", { imagePlate: { src: "x" } } as any))).toBe(false);
+  it("also the objects that kept the page's Inspector until their card was native (Package B)", () => {
+    expect(nativeObjectSupported(makeShape("mesh", { layeredIcon: true } as any))).toBe(true);
+    expect(nativeObjectSupported(makeShape("box", { imagePlate: { src: "x" } } as any))).toBe(true);
   });
 });
 

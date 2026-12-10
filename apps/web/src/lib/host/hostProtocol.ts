@@ -792,7 +792,7 @@ export function parseInspectorInvoke(payload: Record<string, unknown>): Inspecto
   }
   if (payload.values !== undefined) {
     const values = payload.values;
-    if (!values || typeof values !== "object" || Array.isArray(values) || Object.values(values as Record<string, unknown>).some((v) => !(typeof v === "boolean" || isFiniteNumber(v) || (typeof v === "string" && v.length <= 10_000)))) return { invalid: "inspector.invoke values must be a flat object of texts, numbers and booleans" };
+    if (!values || typeof values !== "object" || Array.isArray(values) || Object.entries(values as Record<string, unknown>).some(([key, v]) => !(typeof v === "boolean" || isFiniteNumber(v) || (typeof v === "string" && v.length <= (key === "data" ? 12_000_000 : 10_000))))) return { invalid: "inspector.invoke values must be a flat object of texts, numbers and booleans" };
     out.values = values as Record<string, string | number | boolean>;
   }
   if (payload.follows !== undefined) {

@@ -3934,6 +3934,7 @@ export function LayerlingEditor({
   const previewShapeUpdateRef = useRef<(base: WorkplaneShape, patch: ShapeUpdatePatch) => { shape: WorkplaneShape } | { refused: string } | { onRelease: true }>(() => ({ refused: "" }));
   const beginDeferredWriteRef = useRef<(base: WorkplaneShape) => DeferredWrite>(() => ({ commit: () => ({ status: "refused" }) }));
   const inspectorCardRef = useRef<(id: string, name: string, args?: unknown) => InspectorUpdateOutcome | Promise<InspectorUpdateOutcome | "superseded">>(() => ({ status: "refused" }));
+  const inspectorCardControlsRef = useRef<{ id: string | null; referenceImage: ReferenceImageControls | null; iconTag: IconTagControls | null }>({ id: null, referenceImage: null, iconTag: null });
   const writeHeldShapeRef = useRef<(shape: WorkplaneShape) => boolean>(() => false);
   const noteDragCancelledRef = useRef<() => void>(() => undefined);
   const cancelInteractionRef = useRef<() => void>(() => undefined);
@@ -15194,7 +15195,7 @@ export function LayerlingEditor({
     if (!offersIconLayers(target)) return;
     const plate = workspaceSettingsRef.current;
     const tags = iconTagCopies(target, count, { width: plate.width, depth: plate.depth });
-    editShapes("icon tags", (current) => ({
+    return editShapes("icon tags", (current) => ({
       shapes: [...current.filter((shape) => shape.id !== target.id), ...tags],
       selectedIds: tags.map((tag) => tag.id),
       message: t("status.iconTagsMade", { count: tags.length }),
@@ -15212,7 +15213,7 @@ export function LayerlingEditor({
     const source = await iconSourceFromFile(file);
     const { area, name } = await svgIconArea(source.name, source.svg, stack.width);
     const next = await layeredIconShape(area, stack.layers, stack.place, stack.ids, current.id, { ...current, name }, stack.keyring);
-    editWithTicket(iconTicket, (doc, write) => ({
+    return editWithTicket(iconTicket, (doc, write) => ({
       shapes: doc.map((shape) => (shape.id === current.id ? write.rebuild(current.id, next) : shape)),
       selectedIds: [next.id],
       message: t("status.iconReplaced", { name }),
@@ -15388,6 +15389,12 @@ export function LayerlingEditor({
       case "vaseAccessories": { const result = layOutVaseAccessories(id); return result.parts.length ? { status: "applied" as const } : no(result.refused); }
       case "shapeDefaults": setNativeShapeDefaults((previous) => ({ kind: a.kind, entry: a.entry ?? null, nonce: (previous?.nonce ?? 0) + 1 })); return { status: "applied" as const };
       case "openVaseDrawing": setNativeVaseDrawingId(id); return { status: "unchanged" as const };
+      case "iconCopies": return say(makeIconTags(a.count));
+      case "iconReplace": {
+        const data = typeof a.data === "string" ? a.data : "";
+        const file = new File([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], String(a.name ?? "icon.svg"), { type: /\.svg$/i.test(String(a.name)) ? "image/svg+xml" : /\.png$/i.test(String(a.name)) ? "image/png" : "image/jpeg" });
+        return replaceIconSvg(file).then(say);
+      }
       default: return no();
     }
   };
@@ -15448,7 +15455,7 @@ export function LayerlingEditor({
       onSeeThrough: (percent) => {
         const opacity = Math.round((1 - percent / 100) * 100) / 100;
         // L1-4 family 6b: composed from the document as it is; see-through is display, which Lock Object does not hold (P17 decision 2, commandRules.ts).
-        editShapes("reference image see-through", (current) => ({
+        return editShapes("reference image see-through", (current) => ({
           shapes: current.map((shape) => (shape.id === image.id && shape.imagePlate ? canonicalizeShape({ ...shape, imagePlate: { ...shape.imagePlate, opacity } }) : shape)),
           selectedIds: [image.id],
         }));
@@ -15467,7 +15474,7 @@ export function LayerlingEditor({
           return;
         }
         // L1-4 family 6b: the image as it is now is scaled; calibration changes its size, so Lock Object refuses it at the boundary (P17 decision 2).
-        editShapes("reference image calibration", (current) => {
+        return editShapes("reference image calibration", (current) => {
           const now = current.find((shape) => shape.id === image.id);
           const patch = now ? calibratedReferenceImage(now, measured, distance) : null;
           if (!now || !patch) return null;
@@ -15484,6 +15491,10 @@ export function LayerlingEditor({
       },
     };
   }, [editShapes, historyViewState, imageCalibration, selectedReferenceImage]);
+
+  // Package B: the native Inspector reads the same card wiring the page's cards get, and is told when a calibration moves on.
+  inspectorCardControlsRef.current = { id: selectedShapes.length === 1 ? selectedShape?.id ?? null : null, referenceImage: referenceImageControls, iconTag: historyViewState ? null : iconTagControls };
+  useEffect(() => { nativeInspectorRef.current?.notify(); }, [imageCalibration, iconTagControls]);
 
   // The surface texture card, opened and closed by the button under "Modify" as by its own header. Unlike the other
   // cards it is not kept: it starts closed and closes when another body or none is chosen (surfaceTextureCardStaysOpen).
@@ -21237,6 +21248,8 @@ export function LayerlingEditor({
       updateShape: (id, patch) => applyShapeUpdateRef.current(id, patch),
       beginDeferred: (base) => beginDeferredWriteRef.current(base),
       card: (id, name, args) => inspectorCardRef.current(id, name, args),
+      referenceImage: (id) => (inspectorCardControlsRef.current.id === id ? inspectorCardControlsRef.current.referenceImage : null),
+      iconTag: (id) => (inspectorCardControlsRef.current.id === id ? inspectorCardControlsRef.current.iconTag : null),
       highlightSegment: (id: string, index: number | null) => setNativeSegment(index === null ? null : { shapeId: id, index }),
       // The timer is the way out when no render of exactly these shapes comes (something else replaced them first).
       afterRender: () => new Promise<void>((resolve) => {

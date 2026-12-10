@@ -3,41 +3,52 @@
  * limits, same patches or the same editor command); the two with their own row logic (Compartments, Segments) call the very functions the cards call.
  * Unapplied settings (a wrap's diameter, which divider or segment the rows are about) are Inspector view state, kept per object and never in the document.
  */
-import { bentTubeSegmentRows, gridfinityCompartmentRows, propertyDefaultsForShape, type ShapeInspectorUpdate, type ShapePropertyConfig } from "@/components/workplane/ShapeInspector";
+import { bentTubeSegmentRows, gridfinityCompartmentRows, propertyDefaultsForShape, textFontProperty, type IconTagControls, type ReferenceImageControls, type ShapeInspectorUpdate, type ShapePropertyConfig } from "@/components/workplane/ShapeInspector";
 import { bentTubeSelfIntersects } from "@/lib/bentTubeGeometry";
 import { canWrapAroundCylinder } from "@/lib/cylinderWrap";
 import { shapeBeforeEdgeTreatments } from "@/lib/edgeTreatmentHistory";
 import { boundsForShapes } from "@/lib/editorMeshCore";
 import { qrCodeOf } from "@/lib/editorQrCode";
 import { sbcBoardOf } from "@/lib/editorSbcBoard";
-import { offersIconLayers, offersTextLayers } from "@/lib/editorTextTags";
+import { offersIconLayers, offersTextLayers, textLayerStack } from "@/lib/editorTextTags";
 import { gridfinityPlan, gridfinityPlateSplit } from "@/lib/gridfinityGeometry";
 import { groupRoundHoles, type GroupHoleChange } from "@/lib/groupHoles";
 import { getLanguage, numberLocale, t, type MessageKey } from "@/lib/i18n";
-import { ICON_TAG_LAYERS } from "@/lib/iconTag";
+import { ICON_TAG_LAYERS, iconTagFitCount, MAX_ICON_TAGS, MAX_ICON_TAG_WIDTH, MIN_ICON_TAG_WIDTH, normalizeIconTagCount } from "@/lib/iconTag";
+import { interpretNumericEntry, numericRow } from "@/lib/inspector/numeric";
+import { iconKeyringAlongLimit } from "@/lib/sketchKeyring";
+import { textAllowsEdge, MAX_EDGED_TEXT_LENGTH, MIN_TEXT_EDGE, MAX_TEXT_EDGE } from "@/lib/textEdge";
+import { DEFAULT_KEYRING_DIAMETER, MIN_KEYRING_DIAMETER, TEXT_KEYRING_SIDES } from "@/lib/textGeometry";
+import { limitedText, MAX_TEXT_LENGTH } from "@/lib/textLength";
 import type { UpdateOutcome } from "@/lib/inspector/engine";
 import { currentLengthUnitLabel, formatLengthMm } from "@/lib/measurementUnits";
-import { NAME_TAG_GAP, NAME_TAG_LAYERS, NAME_TAG_LETTER_SIZE } from "@/lib/nameTag";
+import { addTextLayer, MIN_LETTER_SIZE, MIN_NAME_TAG_LAYERS, NAME_TAG_GAP, NAME_TAG_LAYERS, NAME_TAG_LETTER_SIZE, removeTextLayer, tagHasLayerSteps, textLetterSize } from "@/lib/nameTag";
 import { orientedMeasures } from "@/lib/orientedMeasures";
 import { printerPresetById } from "@/lib/printBed";
 import { QR_BYTE_CAPACITY, qrByteLength, qrTextFits } from "@/lib/qrCode";
 import { MAX_SBC_BUTTON_REACH, MAX_SBC_CLEARANCE, MAX_SBC_REACH, MAX_SBC_UP_REACH, MIN_SBC_UP_REACH, SBC_BOARDS, SBC_BOARD_ORDER, normalizeSbcBoardSettings, sbcBoardHasButtons, sbcBoardHasGpio, sbcBoardHasLens, sbcBoardHasRibbon, type SbcBoardSettings } from "@/lib/sbcBoards";
 import { shapeDefaultsFromShape } from "@/lib/shapeDefaults";
 import { DEFAULT_TEXT_BLOCK_GAP, MAX_TEXT_BLOCK_GAP, MAX_TEXT_BLOCK_LINES, MAX_TEXT_BLOCK_STEP, MIN_TEXT_BLOCK_STEP, TEXT_BLOCK_ALIGNS, offersTextBlock, textBlockLines, type TextBlockAlign } from "@/lib/textBlock";
-import { namesFromList } from "@/lib/textLayers";
+import { MAX_TEXT_LAYERS, MAX_TEXT_LAYER_GROW, MIN_TEXT_LAYER_HEIGHT, namesFromList, nameTagKeyringAlongLimit, type NameTagKeyring, type TextLayer } from "@/lib/textLayers";
 import { vaseNote } from "@/lib/vaseNotes";
 import { vasePrintReport } from "@/lib/vaseShape";
 import { shapeDepth, shapeWidth } from "@/lib/workplaneShapes";
 import type { WorkplaneShape, WorkplaneWorkspaceSettings } from "@/types/layerling";
 
-export type CardSection = "general" | "group" | "properties" | "position" | "qr" | "sbc" | "text" | "holes" | "compartments" | "segments" | "wrap" | "report";
+export type CardSection = "general" | "group" | "image" | "tag" | "qr" | "sbc" | "properties" | "position" | "text" | "holes" | "compartments" | "segments" | "wrap" | "report";
 
 export interface SheetField { id: string; type: "multiline" | "select" | "number"; label: string; value: string | number; options?: Array<{ value: string; label: string }>; min?: number; max?: number; hint?: string }
 export interface SheetSpec { title: string; message?: string; confirm: string; fields: SheetField[] }
 export interface NoteRowConfig { type: "note"; id: string; label: string; tone?: "warning"; disabled?: boolean }
 export interface MultilineRowConfig { type: "multiline"; id: string; label: string; value: string; confirm: string; hint?: string; disabled?: boolean; onChange: (value: string) => unknown }
 export interface CardActionConfig { type: "action"; id: string; label: string; hint?: string; disabled?: boolean; sheet?: SheetSpec; onInvoke: (values?: Record<string, unknown>) => unknown }
-export type CardRowConfig = ShapePropertyConfig | NoteRowConfig | MultilineRowConfig | CardActionConfig;
+export interface TableColumn { id: string; title: string; type: "color" | "number" | "select" | "toggle"; options?: Array<{ value: string; label: string }> }
+export interface TableData { columns: TableColumn[]; rows: Array<{ label: string; cells: Record<string, string | boolean | null> }>; canAdd: boolean; canRemove: boolean; addLabel: string; removeLabel: string }
+/** A small table edited cell by cell (the layers of a name or icon tag). `onInvoke` gets `{ change: "add" | "remove" }` or `{ row, column, value }`. */
+export interface TableRowConfig { type: "table"; id: string; label: string; table: TableData; disabled?: boolean; onInvoke: (values?: Record<string, unknown>) => unknown }
+/** A button that asks the host for a file (its own open panel); `onInvoke` gets `{ name, data }` (base64). The page decodes and checks it. */
+export interface FileRowConfig { type: "file"; id: string; label: string; accept: string[]; hint?: string; disabled?: boolean; onInvoke: (values?: Record<string, unknown>) => unknown }
+export type CardRowConfig = ShapePropertyConfig | NoteRowConfig | MultilineRowConfig | CardActionConfig | TableRowConfig | FileRowConfig;
 
 export interface CardRow {
   config: CardRowConfig;
@@ -69,6 +80,9 @@ export interface CardContext {
   setDraft(key: string, value: unknown): void;
   /** One of the editor's own commands for this object; null when the editor offers none (the card is then left out). */
   command: ((name: string, args?: unknown) => UpdateOutcome | Promise<UpdateOutcome | "superseded">) | null;
+  /** The editor's own card wiring for the selected object, as the page's cards get it. */
+  referenceImage?: ReferenceImageControls | null;
+  iconTag?: IconTagControls | null;
 }
 
 const refused = (message: string): UpdateOutcome => ({ status: "refused", message });
@@ -259,6 +273,130 @@ export function cardRows(c: CardContext): CardRow[] {
     action("segments", "segments.add", t("bentTube.addSegment"), built.add, { title, disabled: locked || !built.canAdd });
     action("segments", "segments.remove", t("bentTube.removeSegment"), built.remove, { title, disabled: locked || !built.canRemove });
     if (bentTubeSelfIntersects(built.fields)) note("segments", "segments.selfIntersects", t("bentTube.selfIntersects"), { title }, "warning");
+  }
+
+  // ---- Reference image ----
+  const image = c.referenceImage;
+  if (image) {
+    const title = t("referenceImage.title");
+    const done = (result: unknown): UpdateOutcome => (result === "refused" ? { status: "refused" } : { status: "applied" });
+    add("image", { id: "image.seeThrough", label: t("referenceImage.seeThrough"), value: image.seeThrough, min: 0, max: 90, step: 1, onChange: (value: number) => done(image.onSeeThrough(Math.round(Math.min(90, Math.max(0, value)))) as unknown) as never }, { title, onRelease: true });
+    const step = image.calibration;
+    if (!step) action("image", "image.calibrate", t("referenceImage.calibrate"), () => { image.onCalibrate(); return { status: "unchanged" }; }, { title });
+    else {
+      if (step.step !== "distance") note("image", "image.step", t(step.step === "first" ? "referenceImage.clickFirst" : "referenceImage.clickSecond"), { title });
+      else {
+        const measured = Math.round(step.measured * 100) / 100;
+        const distance = c.draft(`image.distance.${measured}`, measured);
+        note("image", "image.measured", t("referenceImage.measured", { mm: measured }), { title });
+        add("image", { id: "image.distance", label: t("referenceImage.distance"), value: distance, min: 0.01, max: 100000, step: 0.01, onChange: (value: number) => c.setDraft(`image.distance.${measured}`, value) }, { title, noSlider: true });
+        action("image", "image.apply", t("referenceImage.apply"), () => done(image.onCalibrateDistance(distance) as unknown), { title });
+      }
+      action("image", "image.cancel", t("common.cancel"), () => { image.onCancelCalibration(); return { status: "unchanged" }; }, { title, disabled: false });
+    }
+  }
+
+  // ---- Name and icon tags: one layer table and one set of key ring rows ----
+  const shownNumber = (id: string, value: number, min: number, max: number) => {
+    const numeric = numericRow({ id, value, min, max, step: 0.1, workspace, isLength: true });
+    return { numeric, shown: numeric.formatShown(numeric.controlValue) };
+  };
+  const layerTable = (layers: TextLayer[], firstLabel: string, write: (next: TextLayer[]) => unknown): TableRowConfig => ({
+    type: "table", id: "tag.layers", label: t("nameTag.layers"),
+    table: {
+      columns: [
+        { id: "color", title: t("nameTag.color"), type: "color" },
+        { id: "grow", title: t("nameTag.wider", { unit }), type: "number" },
+        { id: "join", title: t("nameTag.corners"), type: "select", options: (["round", "bevel", "miter"] as const).map((join) => ({ value: join, label: t(`nameTag.corner.${join}` as MessageKey) })) },
+        { id: "height", title: t("nameTag.height", { unit }), type: "number" },
+        { id: "holes", title: t("nameTag.noHoles"), type: "toggle" },
+      ],
+      rows: layers.map((layer, index) => ({
+        label: index === 0 ? firstLabel : t("textLayers.layer", { number: index + 1 }),
+        cells: { color: layer.color, grow: index === 0 ? null : shownNumber("grow", layer.grow, 0, MAX_TEXT_LAYER_GROW).shown, join: index === 0 ? null : layer.join ?? "round", height: shownNumber("height", layer.height, MIN_TEXT_LAYER_HEIGHT, 40).shown, holes: Boolean(layer.silhouette) },
+      })),
+      canAdd: layers.length < MAX_TEXT_LAYERS, canRemove: layers.length > MIN_NAME_TAG_LAYERS, addLabel: t("nameTag.addLayer"), removeLabel: t("nameTag.removeLayer"),
+    },
+    onInvoke: (values) => {
+      if (values?.change === "add") return layers.length < MAX_TEXT_LAYERS ? write(addTextLayer(layers)) : { status: "unchanged" };
+      if (values?.change === "remove") return layers.length > MIN_NAME_TAG_LAYERS ? write(removeTextLayer(layers)) : { status: "unchanged" };
+      const at = Number(values?.row);
+      const layer = layers[at];
+      const column = String(values?.column ?? "");
+      if (!layer) return refused("");
+      let next: Partial<TextLayer> | null = null;
+      if (column === "color" && /^#[0-9a-f]{6}$/i.test(String(values?.value))) next = { color: String(values?.value).toLowerCase() };
+      else if (column === "holes") next = { silhouette: values?.value === true || undefined };
+      else if (column === "join" && at > 0) next = { join: values?.value === "bevel" || values?.value === "miter" ? values.value : undefined };
+      else if ((column === "grow" && at > 0) || column === "height") {
+        const { numeric, shown } = column === "grow" ? shownNumber("grow", layer.grow, 0, MAX_TEXT_LAYER_GROW) : shownNumber("height", layer.height, MIN_TEXT_LAYER_HEIGHT, 40);
+        const entry = interpretNumericEntry(column, numeric, String(values?.value ?? ""), shown);
+        if (entry.kind === "unchanged") return { status: "unchanged" };
+        next = { [column]: entry.modelValue };
+      }
+      if (!next) return refused("");
+      return write(layers.map((entry, position) => (position === at ? { ...entry, ...next } : entry)));
+    },
+  });
+  const keyringRows = (title: string, keyring: NameTagKeyring | null | undefined, curved: boolean, limit: () => number, write: (patch: { keyring?: NameTagKeyring | null; keyringTab?: boolean }) => unknown) => {
+    add("tag", { type: "toggle", id: "tag.keyring", label: t("nameTag.keyring"), value: Boolean(keyring), onChange: (on: boolean) => write({ keyring: on ? { side: "left", diameter: DEFAULT_KEYRING_DIAMETER } : null }) as never }, { title, disabled: frozen || curved });
+    if (!keyring) return;
+    add("tag", { id: "tag.keyringDiameter", label: t("nameTag.keyringDiameter"), value: keyring.diameter, min: MIN_KEYRING_DIAMETER, max: 10, step: 0.05, onChange: (diameter: number) => write({ keyring: { ...keyring, diameter } }) as never }, { title, onRelease: true });
+    add("tag", {
+      type: "select", id: "tag.keyringSide", label: t("nameTag.keyringSide"), value: keyring.free ? "free" : keyring.side, hint: t("nameTag.side.freeHint"),
+      options: [...TEXT_KEYRING_SIDES.map((side) => ({ value: side as string, label: t(`nameTag.side.${side}` as MessageKey) })), { value: "free", label: t("nameTag.side.free") }],
+      onChange: (side: string) => { if (side === "free") return write({ keyringTab: true }) as never; const { free: _free, along: _along, ...rest } = keyring; return write({ keyring: { ...rest, side: side as NameTagKeyring["side"] } }) as never; },
+    }, { title });
+    if (!keyring.free) {
+      const reach = Math.max(0, Math.floor(limit() * 10) / 10);
+      add("tag", {
+        id: "tag.keyringAlong", label: t("nameTag.keyringAlong"), hint: t(keyring.side === "top" ? "nameTag.keyringAlongHintTop" : "nameTag.keyringAlongHint"), value: Math.min(reach, Math.max(-reach, keyring.along ?? 0)), min: -reach, max: reach, step: 0.1,
+        onChange: (along: number) => { const { along: _along, ...rest } = keyring; const shift = Math.round(Math.min(reach, Math.max(-reach, along)) * 1000) / 1000; return write({ keyring: shift ? { ...rest, along: shift } : rest }) as never; },
+      }, { title, onRelease: true, disabled: frozen || reach <= 0 });
+    }
+  };
+  const nameTag = command && shape.layeredText && offersTextLayers(shape) ? textLayerStack(shape) : null;
+  if (command && nameTag) {
+    const title = t("nameTag.title");
+    const { source, layers, keyring } = nameTag;
+    const write = (patch: Record<string, unknown>) => command("layerText", patch);
+    note("tag", "tag.hint", t("nameTag.cardHint"), { title });
+    if (tagHasLayerSteps(shape)) note("tag", "tag.steps", t("nameTag.layerStepsNote"), { title }, "warning");
+    add("tag", { type: "text", id: "tag.text", label: t("prop.text"), value: source.text ?? "TEXT", maxLength: MAX_TEXT_LENGTH, onChange: (text: string) => write({ text: limitedText(text) }) as never }, { title });
+    const font = textFontProperty(source, () => undefined) as ShapePropertyConfig & { onChange: (value: string) => void };
+    add("tag", { ...font, id: "tag.font", onChange: (value: string) => { let chosen = false; (textFontProperty(source, (patch) => { chosen = true; void patch; }) as typeof font).onChange(value); return chosen ? (write({ font: value }) as never) : undefined; } } as ShapePropertyConfig, { title });
+    add("tag", { id: "tag.letterSize", label: t("nameTag.letterSize"), hint: t("nameTag.letterSizeHint"), value: textLetterSize(source), min: MIN_LETTER_SIZE, max: 60, step: 0.5, onChange: (letterSize: number) => write({ letterSize }) as never }, { title, onRelease: true });
+    if (!source.textCurved) add("tag", { type: "toggle", id: "tag.vertical", label: t("prop.textVertical"), value: Boolean(source.textVertical), onChange: (vertical: boolean) => write({ vertical }) as never }, { title });
+    add("tag", layerTable(layers, t("nameTag.letters"), (next) => write({ layers: next })), { title });
+    const edgeAllowed = textAllowsEdge(source);
+    const edge = layers[0]?.edge;
+    const first = (changes: Partial<TextLayer>) => write({ layers: layers.map((entry, position) => (position === 0 ? { ...entry, ...changes } : entry)) });
+    add("tag", { type: "select", id: "tag.edge", label: t("nameTag.letterEdge"), value: edgeAllowed ? edge?.kind ?? "none" : "none", options: (["none", "round", "chamfer"] as const).map((kind) => ({ value: kind, label: t(`nameTag.edge.${kind}` as MessageKey) })), onChange: (kind: string) => first({ edge: kind === "none" ? undefined : { kind: kind as "round" | "chamfer", size: edge?.size ?? Math.min(0.4, layers[0].height) } }) as never }, { title, disabled: frozen || !layers.length || !edgeAllowed });
+    if (!edgeAllowed) note("tag", "tag.edgeTooLong", t("nameTag.letterEdgeTooLong", { max: MAX_EDGED_TEXT_LENGTH }), { title }, "warning");
+    else if (edge) add("tag", { id: "tag.edgeSize", label: t("nameTag.letterEdgeSize"), value: edge.size, min: MIN_TEXT_EDGE, max: Math.max(MIN_TEXT_EDGE, Math.min(MAX_TEXT_EDGE, layers[0].height)), step: 0.05, onChange: (size: number) => first({ edge: { kind: edge.kind, size } }) as never }, { title, onRelease: true });
+    keyringRows(title, keyring, Boolean(source.textCurved), () => nameTagKeyringAlongLimit(source, layers, keyring!), write);
+    add("tag", {
+      type: "action", id: "tag.nameList", label: t("textLayers.names"), hint: t("textLayers.namesHint"),
+      sheet: { title: t("textLayers.names"), message: t("textLayers.namesHint"), confirm: t("nameTag.makeTagsNone"), fields: [{ id: "names", type: "multiline", label: t("textLayers.names"), value: "" }] },
+      onInvoke: (values) => { const names = namesFromList(String(values?.names ?? "")); return names.length ? command("textTags", { names, gap: NAME_TAG_GAP }) : refused(t("nameTag.makeTagsNone")); },
+    }, { title });
+  }
+  const icon = command ? c.iconTag : null;
+  if (command && icon?.isTag) {
+    const title = t("iconTag.title");
+    const { stack } = icon;
+    const write = (patch: Record<string, unknown>) => command("layerIcon", patch);
+    note("tag", "tag.hint", t("iconTag.cardHint"), { title });
+    if (tagHasLayerSteps(shape)) note("tag", "tag.steps", t("nameTag.layerStepsNote"), { title }, "warning");
+    add("tag", { type: "file", id: "icon.replace", label: t("iconTag.replace"), accept: ["svg", "png", "jpg", "jpeg"], onInvoke: (values) => command("iconReplace", values) }, { title });
+    add("tag", { id: "icon.width", label: t("iconTag.iconWidth"), hint: t("iconTag.iconWidthHint"), value: stack.width, min: MIN_ICON_TAG_WIDTH, max: MAX_ICON_TAG_WIDTH, step: 0.5, onChange: (width: number) => write({ width }) as never }, { title, onRelease: true });
+    add("tag", layerTable(stack.layers, t("iconTag.icon"), (next) => write({ layers: next })), { title });
+    keyringRows(title, stack.keyring, false, () => iconKeyringAlongLimit(stack.source, stack.keyring!.side, stack.keyring!.diameter, stack.layers[stack.layers.length - 1]?.grow ?? 0, stack.width), write);
+    const count = c.draft("icon.count", 1);
+    add("tag", { id: "icon.count", label: t("iconTag.count"), hint: t("iconTag.countHint"), value: count, min: 1, max: MAX_ICON_TAGS, step: 1, onChange: (value: number) => { c.setDraft("icon.fitsNone", false); c.setDraft("icon.count", normalizeIconTagCount(value)); } }, { title });
+    action("tag", "icon.fill", t("iconTag.fill"), () => { const fits = iconTagFitCount(icon.footprint, icon.plate); c.setDraft("icon.fitsNone", fits === 0); c.setDraft("icon.count", normalizeIconTagCount(Math.max(1, fits))); return { status: "unchanged" }; }, { title });
+    if (c.draft("icon.fitsNone", false)) note("tag", "icon.fitsNone", t("iconTag.fitsNone"), { title }, "warning");
+    action("tag", "icon.make", t("iconTag.makeTags", { count }), () => command("iconCopies", { count }), { title });
   }
 
   // ---- Wrap around a cylinder ----

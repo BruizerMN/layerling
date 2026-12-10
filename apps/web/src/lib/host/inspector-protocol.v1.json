@@ -156,11 +156,15 @@
     "color",
     "action",
     "note",
-    "multiline"
+    "multiline",
+    "table",
+    "file"
   ],
   "sections": [
     "general",
     "group",
+    "image",
+    "tag",
     "qr",
     "sbc",
     "properties",
@@ -212,7 +216,11 @@
       "sectionTitle",
       "tone",
       "confirm",
-      "sheet"
+      "sheet",
+      "table",
+      "accept",
+      "fontPicker",
+      "samples"
     ]
   },
   "RowState": {

@@ -8,7 +8,7 @@ import { shapeWithParametricSource } from "@/lib/workplaneShapes";
 import { getSessionSectionOpen, setSessionSectionOpen, subscribeSessionSections } from "@/lib/inspectorCards";
 
 // The one object's own sections use the very names the page's panels use, so opening or closing one is the same session state in both (Build 0149).
-const SECTION_NAMES = ["project.general", "object.general", "object.info", "object.group", "properties", "position", "rotation", "taper", "twist", "slope", "narrow", "qr", "sbc", "text", "compartments", "segments", "holes", "wrap", "report"];
+const SECTION_NAMES = ["project.general", "object.general", "object.info", "object.group", "properties", "position", "rotation", "taper", "twist", "slope", "narrow", "image", "tag", "qr", "sbc", "text", "compartments", "segments", "holes", "wrap", "report"];
 import type { WorkplaneShape } from "@/types/layerling";
 import type { NestedFocusCardData } from "@/lib/objectsFocus";
 
