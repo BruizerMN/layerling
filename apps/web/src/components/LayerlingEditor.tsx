@@ -14607,6 +14607,7 @@ export function LayerlingEditor({
   // Called from `setOpenGroupLevels` when the chain of open groups changes, i.e. only after a transition really happened (a failed one changes nothing).
   const endModelingTools = useCallback(() => {
     editSessions.complete();
+    setNativeVaseDrawingId(null);   // Package B: the vase drawing window opened from the native Inspector closes like every tool
     closeSplit();
     setSplitConnectorPreview({ state: "idle" });
     setAlignMode(false);
