@@ -33,7 +33,7 @@ export class CacheUnderTest {
     const answer = snapshot(this.cache.getOrCompute(partColorKey(keyed.mesh, keyed.parts, this.cache.contents, environment), () => buildPartColoredMeshGeometry(input.mesh, input.parts)));
     const hit = this.cache.stats().hits > hits;
     const failures: Failure[] = [];
-    const detail = difference(answer, compute(input));
+    const detail = difference(answer, compute(input), "ignored");
     if (detail) failures.push({ kind: "wrong-reuse", step: name, detail });
     if (expected === "hit" && !hit) failures.push({ kind: "missed-hit", step: name });
     if (expected === "miss" && hit) failures.push({ kind: "unexpected-hit", step: name });

@@ -12,7 +12,6 @@ describe("array contents", () => {
     expect(contents.intern([1, 2, 3])).toBe(a);
     expect(contents.intern([1, 2, 3.0000001])).not.toBe(a);
     expect(contents.intern(new Float32Array([1, 2, 3]))).not.toBe(a);
-    expect(contents.intern([0])).not.toBe(contents.intern([-0]));
     expect(contents.intern([Number.NaN])).toBe(contents.intern([Number.NaN]));
   });
 
@@ -32,8 +31,22 @@ describe("array contents", () => {
     expect(contents.intern(array).serial).toBeGreaterThan(first.serial);
   });
 
-  it("hashes -0 and 0 apart", () => {
-    expect(hashNumbers([0])).not.toBe(hashNumbers([-0]));
+  it("takes -0 and 0 as one value, without changing either array", () => {
+    const contents = new ArrayContents();
+    const negative = [-0, 1, -0];
+    const positive = [0, 1, 0];
+    expect(hashNumbers(negative)).toBe(hashNumbers(positive));
+    expect(contents.intern(positive)).toBe(contents.intern(negative));
+    expect(Object.is(negative[0], -0)).toBe(true);
+    expect(Object.is(positive[0], 0)).toBe(true);
+    expect(contents.intern(new Float32Array(negative))).toBe(contents.intern(new Float32Array(positive)));
+  });
+
+  it("takes nothing else as zero: the smallest numbers and non-numbers stay apart", () => {
+    const contents = new ArrayContents(() => "same");
+    const zero = contents.intern([0]);
+    for (const other of [Number.MIN_VALUE, -Number.MIN_VALUE, 1e-45, Number.NaN, null as unknown as number]) expect(contents.intern([other])).not.toBe(zero);
+    expect(contents.intern([Number.POSITIVE_INFINITY])).not.toBe(contents.intern([Number.NEGATIVE_INFINITY]));
   });
 });
 

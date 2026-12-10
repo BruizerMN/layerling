@@ -1,8 +1,10 @@
 /**
  * Exact identity for the contents of large numeric arrays (mesh positions, normals and the like).
  *
- * Two arrays share one record only when they are of the same kind and equal element for element (-0 and 0 differ,
- * NaN equals NaN). The hash only picks which records to compare with: it never decides equality. A record's serial
+ * Two arrays share one record only when they are of the same kind and equal element for element: no tolerance, NaN
+ * equals NaN, and -0 equals 0 (the colouring does not depend on the sign of a zero, and a copy that went through JSON
+ * has lost it). The arrays themselves are never changed. The hash only picks which records to compare with: it never
+ * decides equality. A record's serial
  * number is never used again, so "same serial" means "same content" for as long as anything holds the record.
  *
  * Like the viewport's per-object caches, this takes it that an array held by a document shape is never changed in
@@ -29,7 +31,7 @@ export const hashNumbers: ArrayHash = (array) => {
   let a = 0x811c9dc5;
   let b = 0x9e3779b9;
   for (let index = 0; index < array.length; index += 1) {
-    scratch[0] = array[index];
+    scratch[0] = array[index] + 0; // -0 hashes as 0
     a = Math.imul(a ^ words[0], 0x01000193);
     a = Math.imul(a ^ words[1], 0x01000193);
     b = Math.imul(b ^ words[1], 0x85ebca6b);
@@ -44,7 +46,10 @@ function sameValues(left: ArrayLike<number>, right: ArrayLike<number>) {
   if (left === right) return true;
   if (left.length !== right.length) return false;
   for (let index = 0; index < left.length; index += 1) {
-    if (!Object.is(left[index], right[index])) return false;
+    const a = left[index];
+    const b = right[index];
+    // `===` takes -0 and 0 as equal; the second test lets NaN equal NaN.
+    if (a !== b && (a === a || b === b)) return false;
   }
   return true;
 }

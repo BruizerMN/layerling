@@ -42,7 +42,7 @@ export function partColorKey(mesh: Mesh, parts: WorkplaneShape[], contents: Arra
   const merged: boolean[] = [];
 
   const write = (value: unknown): string => {
-    if (typeof value === "number") return Object.is(value, -0) ? "-0" : String(value);
+    if (typeof value === "number") return String(value); // writes -0 as "0": one value here, as in arrayContents.ts
     if (typeof value === "string") return JSON.stringify(value);
     if (value === null || typeof value !== "object") return String(value);
     if (ArrayBuffer.isView(value) || (Array.isArray(value) && value.length > INLINE_NUMBERS && value.every((entry) => typeof entry === "number"))) {

@@ -21,8 +21,11 @@ export const snapshot = (geometry: Geometry): Colouring =>
 /** One computation with no cache. */
 export const compute = (input: Input): Colouring => snapshot(buildPartColoredMeshGeometry(input.mesh, input.parts));
 
-/** Bit-for-bit equality (NaN-safe, -0 distinct): null when equal, else where they first differ. */
-export function difference(a: Colouring, b: Colouring): string | null {
+/**
+ * Bit-for-bit equality (NaN-safe): null when equal, else where they first differ. `zeroSign: "ignored"` takes -0 and 0
+ * as equal, for answers the cache may give across that difference.
+ */
+export function difference(a: Colouring, b: Colouring, zeroSign: "kept" | "ignored" = "kept"): string | null {
   if (!a || !b) return a === b ? null : "one result is empty";
   for (const name of ["position", "normal", "color"] as const) {
     const x = a[name];
@@ -34,9 +37,18 @@ export function difference(a: Colouring, b: Colouring): string | null {
     if (x.length !== y.length) return `${name}: length ${x.length} and ${y.length}`;
     const u = new Uint32Array(x.buffer, x.byteOffset, x.length);
     const v = new Uint32Array(y.buffer, y.byteOffset, y.length);
-    for (let index = 0; index < u.length; index += 1) if (u[index] !== v[index]) return `${name}[${index}]: ${x[index]} and ${y[index]}`;
+    for (let index = 0; index < u.length; index += 1) if (u[index] !== v[index] && !(zeroSign === "ignored" && x[index] === y[index])) return `${name}[${index}]: ${x[index]} and ${y[index]}`;
   }
   return null;
+}
+
+/** Every number zero in a value, at any depth, with the sign given. */
+export function zeros<T>(value: T, sign: 1 | -1): T {
+  if (typeof value === "number") return (value === 0 ? 0 * sign : value) as T;
+  if (Array.isArray(value)) return value.map((entry) => zeros(entry, sign)) as T;
+  if (ArrayBuffer.isView(value)) return (value as unknown as Float32Array).map((entry) => (entry === 0 ? 0 * sign : entry)) as T;
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, entry]) => [name, zeros(entry, sign)])) as T;
+  return value;
 }
 
 export const equivalences: { name: string; make: (input: Input) => Input }[] = [
@@ -44,6 +56,8 @@ export const equivalences: { name: string; make: (input: Input) => Input }[] = [
   { name: "deep copy", make: (input) => structuredClone(input) },
   { name: "fresh ids, as Duplicate and Paste give", make: ({ mesh, parts }) => ({ mesh, parts: parts.map((part) => cloneWorkplaneShapeTreeWithFreshIds(part, "copy")) }) },
   { name: "canonical form", make: ({ mesh, parts }) => ({ mesh, parts: parts.map(canonicalizeShape) }) },
+  { name: "through JSON, as the system clipboard carries it", make: (input) => JSON.parse(JSON.stringify(input)) as Input },
+  { name: "every zero negative", make: (input) => zeros(input, -1) },
 ];
 
 type Path = number[];
