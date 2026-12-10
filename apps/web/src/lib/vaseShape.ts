@@ -90,7 +90,7 @@ export function vaseShapePatchOffThread(
   shape: { id?: string; width: number; depth: number; height: number },
   vase: VaseSettings,
   apply: (patch: ReturnType<typeof vaseShapePatch>) => void,
-) {
+): Promise<"built" | "superseded"> | null {
   const size = Math.max(shape.width, shape.depth);
   const settings = vaseSettingsInFrame(vase, size, size, shape.height);
   const key = JSON.stringify(settings);
@@ -99,12 +99,22 @@ export function vaseShapePatchOffThread(
   latestForShape.set(owner, requestId);
   if (builtCache.has(key) || typeof Worker === "undefined" || typeof window === "undefined") {
     apply(vaseShapePatch(shape, vase));
-    return;
+    return null;
   }
+  // Settles in every case, so a caller that must know (the native Inspector's deferred edit) is never left waiting: "superseded" when a newer change of the same body took over.
+  let settle!: (result: "built" | "superseded") => void;
+  let fail!: (error: unknown) => void;
+  const done = new Promise<"built" | "superseded">((resolve, reject) => { settle = resolve; fail = reject; });
+  done.catch(() => undefined); // the page's own panel does not wait for it
   const handOn = () => {
-    if (latestForShape.get(owner) !== requestId) return;
+    if (latestForShape.get(owner) !== requestId) { settle("superseded"); return; }
     latestForShape.delete(owner);
-    apply(vaseShapePatch(shape, vase));
+    try {
+      apply(vaseShapePatch(shape, vase));
+      settle("built");
+    } catch (error) {
+      fail(error);
+    }
   };
   pending.set(requestId, {
     key,
@@ -114,6 +124,7 @@ export function vaseShapePatchOffThread(
   });
   const request: VaseBodyWorkerRequest = { requestId, settings };
   ensureWorker().postMessage(request);
+  return done;
 }
 
 /**

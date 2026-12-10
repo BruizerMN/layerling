@@ -184,7 +184,7 @@ import { readInspectorCards, writeInspectorCard } from "@/lib/inspectorCards";
 import { snapGridStep } from "@/lib/workplaneSettings";
 import { nativeDocumentId } from "@/lib/host/nativeUi";
 import type { HostEvent } from "@/lib/host/hostProtocol";
-import type { UpdateOutcome as InspectorUpdateOutcome } from "@/lib/inspector/engine";
+import type { DeferredWrite, UpdateOutcome as InspectorUpdateOutcome } from "@/lib/inspector/engine";
 import { nativeObjectsWatching, onNativeObjectsInvoke, onNativeObjectsWatch, publishObjectFocus, publishObjectRows, publishObjectSelection, publishViewIsolationState, resetViewIsolationPublication } from "@/lib/host/nativeObjects";
 import { nestedFocusCard, replaceNestedShape, resolveNestedFocus, type NestedFocusPath } from "@/lib/objectsFocus";
 import { buildObjectRows, objectRowName } from "@/lib/objectsSnapshot";
@@ -3933,7 +3933,8 @@ export function LayerlingEditor({
   const updateProjectInteractionActiveRef = useRef<(active: boolean) => void>(() => undefined);
   /** Build 0150: set exactly while a native Inspector drag holds the interaction; calling it ends that drag where it is (its work becomes its own history step). Null otherwise, so nothing changes without one. */
   const inspectorDragRef = useRef<(() => void) | null>(null);
-  const previewShapeUpdateRef = useRef<(base: WorkplaneShape, patch: ShapeUpdatePatch) => { shape: WorkplaneShape } | { refused: string }>(() => ({ refused: "" }));
+  const previewShapeUpdateRef = useRef<(base: WorkplaneShape, patch: ShapeUpdatePatch) => { shape: WorkplaneShape } | { refused: string } | { onRelease: true }>(() => ({ refused: "" }));
+  const beginDeferredWriteRef = useRef<(base: WorkplaneShape) => DeferredWrite>(() => ({ commit: () => ({ status: "refused" }) }));
   const writeHeldShapeRef = useRef<(shape: WorkplaneShape) => boolean>(() => false);
   const noteDragCancelledRef = useRef<() => void>(() => undefined);
   const cancelInteractionRef = useRef<() => void>(() => undefined);
@@ -4012,6 +4013,7 @@ export function LayerlingEditor({
   const sketchRevolvePreviewRequestRef = useRef(0);
   const sketchRevolveUpdateRequestRef = useRef(new Map<string, number>());
   const sketchRevolveUpdateTimerRef = useRef(new Map<string, number>());
+  const sketchRevolveWaitingRef = useRef(new Map<string, (result: InspectorUpdateOutcome | "superseded") => void>());
   const [sketchTool, setSketchTool] = useState<SketchTool>("line");
   // New lines are construction lines (#229).
   const [sketchConstruction, setSketchConstruction] = useState(false);
@@ -7907,6 +7909,7 @@ export function LayerlingEditor({
    */
   const sketchFillUpdateRequestRef = useRef(new Map<string, number>());
   const sketchFillUpdateTimerRef = useRef(new Map<string, number>());
+  const sketchFillWaitingRef = useRef(new Map<string, (result: InspectorUpdateOutcome | "superseded") => void>());
   const rebuildSketchBodyFill = useCallback(async (id: string, profile: SketchProfile) => {
     const current = shapesRef.current.find((shape) => shape.id === id);
     if (!current?.sketchProfile || current.sketchOperation === "revolve" || current.sketchOperation === "sweep") throw new Error(t("status.selectSketchShape"));
@@ -7915,7 +7918,12 @@ export function LayerlingEditor({
     const extrusion = await cadShapeFromSketchProfile(source, current.height, current);
     return placeSketchShape(extrusion, placementWorkplaneRef.current, current);
   }, []);
-  const scheduleSketchFillUpdate = useCallback((id: string, profile: SketchProfile) => {
+  const scheduleSketchFillUpdate = useCallback((id: string, profile: SketchProfile): Promise<InspectorUpdateOutcome | "superseded"> => {
+    // Package B: whoever waits for the previous request of this body is told it was overtaken.
+    sketchFillWaitingRef.current.get(id)?.("superseded");
+    let settle!: (result: InspectorUpdateOutcome | "superseded") => void;
+    const done = new Promise<InspectorUpdateOutcome | "superseded">((resolve) => { settle = resolve; });
+    sketchFillWaitingRef.current.set(id, settle);
     const previousTimer = sketchFillUpdateTimerRef.current.get(id);
     if (previousTimer !== undefined) window.clearTimeout(previousTimer);
     const requestId = (sketchFillUpdateRequestRef.current.get(id) ?? 0) + 1;
@@ -7929,19 +7937,22 @@ export function LayerlingEditor({
       const fillTicket = fillBase ? takeAsyncTicket("sketch fill update", [{ base: fillBase, use: "rebuild" }]) : null;
       void rebuildSketchBodyFill(id, profile)
         .then((rebuilt) => {
-          if (sketchFillUpdateRequestRef.current.get(id) !== requestId || !fillTicket) return;
-          editWithTicket(fillTicket, (current, write) => ({
+          if (sketchFillUpdateRequestRef.current.get(id) !== requestId) { settle("superseded"); return; }
+          if (!fillTicket) { settle({ status: "refused" }); return; }
+          settle({ status: editWithTicket(fillTicket, (current, write) => ({
             shapes: current.map((shape) => shape.id === id ? write.rebuild(id, rebuilt) : shape),
             message: t("status.sketchUpdated"),
-          }));
+          })) });
         })
         .catch((error) => {
           if (sketchFillUpdateRequestRef.current.get(id) === requestId) {
             setNotice(error instanceof Error ? localizedError(error.message) : t("status.sketchCannotExtrude"), true);
           }
+          settle({ status: "refused", message: error instanceof Error ? localizedError(error.message) : t("status.sketchCannotExtrude") });
         });
     }, 250);
     sketchFillUpdateTimerRef.current.set(id, timer);
+    return done;
   }, [rebuildSketchBodyFill, editAfterWait]);
 
   /**
@@ -7997,7 +8008,11 @@ export function LayerlingEditor({
     });
   }, []);
 
-  const scheduleRevolveShapeUpdate = useCallback((id: string, settings: SketchRevolveSettings) => {
+  const scheduleRevolveShapeUpdate = useCallback((id: string, settings: SketchRevolveSettings): Promise<InspectorUpdateOutcome | "superseded"> => {
+    sketchRevolveWaitingRef.current.get(id)?.("superseded");
+    let settle!: (result: InspectorUpdateOutcome | "superseded") => void;
+    const done = new Promise<InspectorUpdateOutcome | "superseded">((resolve) => { settle = resolve; });
+    sketchRevolveWaitingRef.current.set(id, settle);
     const previousTimer = sketchRevolveUpdateTimerRef.current.get(id);
     if (previousTimer !== undefined) window.clearTimeout(previousTimer);
     const requestId = (sketchRevolveUpdateRequestRef.current.get(id) ?? 0) + 1;
@@ -8005,25 +8020,27 @@ export function LayerlingEditor({
     const timer = window.setTimeout(() => {
       sketchRevolveUpdateTimerRef.current.delete(id);
       const source = shapesRef.current.find((shape) => shape.id === id);
-      if (!source?.sketchProfile || source.sketchOperation !== "revolve") return;
+      if (!source?.sketchProfile || source.sketchOperation !== "revolve") { settle({ status: "refused" }); return; }
       setNotice(t("status.updatingRevolve"), true);
       // L1-5: as the sketch fill update: token for supersession, ticket for the document, the context and the body.
       const revolveTicket = takeAsyncTicket("revolve update", [{ base: source, use: "rebuild" }]);
       void revolvedShapeWithSettings(id, settings, () => sketchRevolveUpdateRequestRef.current.get(id) === requestId)
         .then((updated) => {
-          if (!updated) return;
-          editWithTicket(revolveTicket, (current, write) => ({
+          if (!updated) { settle("superseded"); return; }
+          settle({ status: editWithTicket(revolveTicket, (current, write) => ({
             shapes: current.map((shape) => shape.id === id ? write.rebuild(id, updated) : shape),
             message: t("status.revolveUpdated"),
-          }));
+          })) });
         })
         .catch((error) => {
           if (sketchRevolveUpdateRequestRef.current.get(id) === requestId) {
             setNotice(error instanceof Error ? localizedError(error.message) : t("status.revolveSettingsFailed"));
           }
+          settle({ status: "refused", message: error instanceof Error ? localizedError(error.message) : t("status.revolveSettingsFailed") });
         });
     }, 120);
     sketchRevolveUpdateTimerRef.current.set(id, timer);
+    return done;
   }, [revolvedShapeWithSettings, editAfterWait]);
 
   /**
@@ -8046,8 +8063,7 @@ export function LayerlingEditor({
         const source = shapesRef.current.find((shape) => shape.id === id);
         if (source?.sketchOperation === "revolve" && source.sketchProfile) {
           inspectorDragRef.current?.();
-          scheduleRevolveShapeUpdate(id, normalizeSketchRevolveSettings(cleanedPatch.sketchRevolve));
-          return { status: "deferred" };
+          return { status: "deferred", done: scheduleRevolveShapeUpdate(id, normalizeSketchRevolveSettings(cleanedPatch.sketchRevolve)) };
         }
       }
       if (cleanedPatch.sketchProfile) {
@@ -8055,8 +8071,7 @@ export function LayerlingEditor({
         const source = shapesRef.current.find((shape) => shape.id === id);
         if (source?.sketchProfile && source.sketchOperation !== "revolve" && source.sketchOperation !== "sweep") {
           inspectorDragRef.current?.();
-          scheduleSketchFillUpdate(id, cleanedPatch.sketchProfile);
-          return { status: "deferred" };
+          return { status: "deferred", done: scheduleSketchFillUpdate(id, cleanedPatch.sketchProfile) };
         }
       }
       const applyPatch = (current: readonly WorkplaneShape[]) => {
@@ -8105,9 +8120,32 @@ export function LayerlingEditor({
     if (refusal) return { refused: t(PROPERTY_REFUSAL_KEYS[refusal] as never) };
     const cleaned = cleanShapePatch(patch);
     // A body that is built again in the background cannot be dragged.
-    if ((cleaned.sketchRevolve || cleaned.sketchProfile) && base.sketchProfile && base.sketchOperation !== "sweep") return { refused: "That value cannot be changed by dragging." };
+    if ((cleaned.sketchRevolve || cleaned.sketchProfile) && base.sketchProfile && base.sketchOperation !== "sweep") return { onRelease: true as const };
     const next = shapeWithInspectorPatch(base, cleaned, Boolean(patch.bakeTransform));
     return { shape: workplaneShapesEqual(base, next) ? base : next };
+  };
+  /**
+   * Package B: the final write of an Inspector rebuild that finishes later (a vase body). The L1 dependency ticket is taken BEFORE the wait: the document,
+   * the editing context and the object it was computed from. A move or a rename made meanwhile is kept; a change of anything the result depends on, or a
+   * lock, refuses it. Never a second mutation authority: it is `editWithTicket`.
+   */
+  beginDeferredWriteRef.current = (base) => {
+    const ticket = takeAsyncTicket("inspector rebuild", [{ base, use: "rebuild", compatible: PLACEMENT_FIELDS }]);
+    return {
+      commit: (patch) => {
+        const refusal = patchRefusal(shapesRef.current.find((shape) => shape.id === base.id), patch);
+        if (refusal) {
+          setNotice(t(PROPERTY_REFUSAL_KEYS[refusal] as never));
+          return { status: "refused", message: t(PROPERTY_REFUSAL_KEYS[refusal] as never) };
+        }
+        const result = shapeWithInspectorPatch(base, cleanShapePatch(patch), false);
+        let why: string | undefined;
+        const status = editWithTicket(ticket, (current, write) => ({
+          shapes: current.map((shape) => shape.id === base.id ? write.rebuild(base.id, result) : shape),
+        }), { refusalText: (refused) => (why = ticketRefusalText(refused, shapesRef.current)) });
+        return { status, message: why };
+      },
+    };
   };
   /** Build 0150: put one object in its place inside the Inspector drag's hold. No other object is touched. */
   writeHeldShapeRef.current = (shape) => {
@@ -21151,6 +21189,7 @@ export function LayerlingEditor({
       getUpdateContext: readInspectorUpdateContext,
       getPrinterPlay,
       updateShape: (id, patch) => applyShapeUpdateRef.current(id, patch),
+      beginDeferred: (base) => beginDeferredWriteRef.current(base),
       // The timer is the way out when no render of exactly these shapes comes (something else replaced them first).
       afterRender: () => new Promise<void>((resolve) => {
         // Nothing unrendered (an edit that changed nothing, the start of a drag): no wait.

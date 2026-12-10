@@ -446,7 +446,29 @@ export const SOLID_COLORS = [
 ];
 const TEXT_FONT_OPTIONS = ["Multilanguage", "Sans", "Serif", "Script", "Monospace", "Rounded", "Stencil", "Japanese"];
 /** `label` traegt den Katalogschluessel, nicht den fertigen Text. */
-const GEAR_TYPE_OPTIONS: Array<{ value: GearType; label: MessageKey }> = [
+/**
+ * Another gear type. The module stays across the types (#201): a ring gear adds its rim round the same teeth, a rack lays them out straight with a
+ * 3 mm bar, a gear is module x (teeth + 2) again. One definition for the page's Inspector and the native one.
+ */
+export function gearTypePatch(shape: WorkplaneShape, nextType: GearType): Partial<WorkplaneShape> {
+  const profile = gearToothProfile({ gearType: nextType, gearProfile: shape.gearProfile });
+  if (!gearUsesModule(profile)) return { gearType: nextType };
+  const module = gearModuleOf(shape);
+  const rim = normalizeGearRim(shape.gearRim ?? DEFAULT_GEAR_RIM);
+  const next = gearSizeForModule(module, { ...shape, gearType: nextType, gearProfile: profile, gearRim: rim, depth: nextType === "rack" ? rackToothHeight(module, profile) + DEFAULT_GEAR_RIM : shape.depth }, shape.teeth);
+  return {
+    gearType: nextType,
+    gearProfile: profile,
+    gearPressureAngle: normalizeGearPressureAngle(shape.gearPressureAngle),
+    gearBacklash: shape.gearBacklash ?? DEFAULT_GEAR_BACKLASH,
+    gearRim: nextType === "internal" ? rim : shape.gearRim,
+    width: next.width,
+    depth: next.depth,
+    size: Math.max(next.width, next.depth),
+  };
+}
+
+export const GEAR_TYPE_OPTIONS: Array<{ value: GearType; label: MessageKey }> = [
   { value: "spur", label: "gear.spur" },
   { value: "helical", label: "gear.helical" },
   { value: "herringbone", label: "gear.herringbone" },
@@ -779,6 +801,8 @@ function torusSideProperties(
 
 /** What the panel shows of a body that only the panel keeps: which section of a loft (#1034) its rows are about. */
 type ShapePropertyView = {
+  /** A row's change is being computed elsewhere and its patch comes later (Package B, deferred results). */
+  defer?: (work: Promise<"built" | "superseded">) => void;
   loftSection: number;
   setLoftSection: (index: number) => void;
   /** Sets a socket that has screw holes (D-Sub 9) on the opening and groups it with them, where the editor can. */
@@ -1597,7 +1621,11 @@ function getShapePropertiesWithAppLimits(shape: WorkplaneShape, onUpdate: ShapeI
     const vase = normalizeVaseSettings(shape.vase);
     // A new choice can change the outline (a hexagon is narrower across its flats): the frame follows it.
     // The body is built on a worker, and the change comes once it is there.
-    const setVase = (patch: Partial<VaseSettings>) => vaseShapePatchOffThread({ id: shape.id, width, depth, height: shape.height }, normalizeVaseSettings({ ...vase, ...patch }), (vasePatch) => onUpdate(vasePatch));
+    const setVase = (patch: Partial<VaseSettings>) => {
+      const work = vaseShapePatchOffThread({ id: shape.id, width, depth, height: shape.height }, normalizeVaseSettings({ ...vase, ...patch }), (vasePatch) => onUpdate(vasePatch));
+      // Built later: whoever must know when it lands (the native Inspector) is told; the page's own panel just gets the patch.
+      if (work) view.defer?.(work);
+    };
     const limits = (key: VaseNumberKey): [number, number] => VASE_LIMITS[key] ?? [0, 100];
     const range = (key: VaseNumberKey, label: MessageKey, step: number, hint?: MessageKey): ShapePropertyConfig => {
       const [min, max] = limits(key);
@@ -5280,25 +5308,7 @@ export function ShapeInspector({
               <GearTypeSelector
                 value={gearType}
                 disabled={frozen}
-                onChange={(nextType) => {
-                  // The module stays across the types (#201): a ring gear adds its rim round the same
-                  // teeth, a rack lays them out straight with a 3 mm bar, a gear is module x (teeth + 2) again.
-                  const profile = gearToothProfile({ gearType: nextType, gearProfile: shape.gearProfile });
-                  if (!gearUsesModule(profile)) return onUpdate({ gearType: nextType });
-                  const module = gearModuleOf(shape);
-                  const rim = normalizeGearRim(shape.gearRim ?? DEFAULT_GEAR_RIM);
-                  const next = gearSizeForModule(module, { ...shape, gearType: nextType, gearProfile: profile, gearRim: rim, depth: nextType === "rack" ? rackToothHeight(module, profile) + DEFAULT_GEAR_RIM : shape.depth }, shape.teeth);
-                  onUpdate({
-                    gearType: nextType,
-                    gearProfile: profile,
-                    gearPressureAngle: normalizeGearPressureAngle(shape.gearPressureAngle),
-                    gearBacklash: shape.gearBacklash ?? DEFAULT_GEAR_BACKLASH,
-                    gearRim: nextType === "internal" ? rim : shape.gearRim,
-                    width: next.width,
-                    depth: next.depth,
-                    size: Math.max(next.width, next.depth),
-                  });
-                }}
+                onChange={(nextType) => onUpdate(gearTypePatch(shape, nextType))}
               />
             ) : null}
             {threadRoleProperty ? (

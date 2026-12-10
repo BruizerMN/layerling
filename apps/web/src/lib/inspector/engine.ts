@@ -1,4 +1,4 @@
-import { getShapeProperties, propertyDefaultsForShape, type RangePropertyConfig, type SelectPropertyConfig, type ShapeInspectorUpdate, type ShapePropertyConfig, type TextPropertyConfig, type TogglePropertyConfig } from "@/components/workplane/ShapeInspector";
+import { GEAR_TYPE_OPTIONS, gearTypePatch, getShapeProperties, propertyDefaultsForShape, type RangePropertyConfig, type SelectPropertyConfig, type ShapeInspectorUpdate, type ShapePropertyConfig, type TextPropertyConfig, type TogglePropertyConfig } from "@/components/workplane/ShapeInspector";
 import { withFieldFormula } from "@/lib/fieldFormulas";
 import { t } from "@/lib/i18n";
 import { interpretNumericEntry, numericRow, scrubNumericEntry, stepNumericEntry, type NumericRow, type StepModifiers } from "@/lib/inspector/numeric";
@@ -9,6 +9,8 @@ import { generalRows, type ActionRowConfig } from "@/lib/inspector/generalRows";
 import { inspectorPatchFor, type InspectorUpdateContext } from "@/lib/inspector/updatePatch";
 import { displayShapeName, renamedShapeName } from "@/lib/shapeCatalog";
 import { holdsShapeLock } from "@/lib/shapeLock";
+import { normalizeGearType } from "@/lib/gearGeometry";
+import { shapeWithParametricSource } from "@/lib/workplaneShapes";
 import { propertyUsesLengthUnit } from "@/components/workplane/ShapeInspector";
 import type { WorkplaneShape, WorkplaneWorkspaceSettings } from "@/types/layerling";
 
@@ -31,6 +33,13 @@ export interface UpdateOutcome {
   status: "applied" | "unchanged" | "refused" | "deferred";
   /** The refusal text the engine owns (already localized) for `refused`. */
   message?: string;
+  /** For `deferred`: settles when the editor's own rebuild has committed, been refused, or been overtaken by a newer one. */
+  done?: Promise<UpdateOutcome | "superseded">;
+}
+
+/** The final write of a patch that is computed later: judged against what it was computed from (document, editing context, object), or refused. */
+export interface DeferredWrite {
+  commit(patch: Partial<WorkplaneShape>): UpdateOutcome;
 }
 
 export interface InspectorEnv {
@@ -43,10 +52,16 @@ export interface InspectorEnv {
   getPrinterPlay?(): number | null;
   /** Apply `patch` to the object `id`, as `updateShape` does (lock refusals, canonicalization, one history step), against the current state. */
   updateShape(id: string, patch: Partial<WorkplaneShape>): UpdateOutcome;
+  /** Package B: called BEFORE the wait for a rebuild of `base` (L1 dependency ticket). Without it the late patch goes through `updateShape` (tests). */
+  beginDeferred?(base: WorkplaneShape): DeferredWrite;
+  /** Package B: which object rows are waiting for a result, whenever that set changes. */
+  pendingChanged?(pending: ReadonlyArray<{ objectId: string; rowId: string }>): void;
+  /** A rebuild that has not answered in this time is reported failed and its late result is dropped. */
+  deferredTimeoutMs?: number;
   /** The continuous-edit hold (Undo, Redo and Save wait). Releasing it makes ONE history step, at once, when the design differs from what it was when the hold began; none otherwise. */
   holdInteraction(active: boolean): void;
   /** Build 0150: what `patch` would make of `base`, with the editor's lock refusals and canonicalization, changing NOTHING. */
-  previewShape(base: WorkplaneShape, patch: Partial<WorkplaneShape>): { shape: WorkplaneShape } | { refused: string };
+  previewShape(base: WorkplaneShape, patch: Partial<WorkplaneShape>): { shape: WorkplaneShape } | { refused: string } | { onRelease: true };
   /** Build 0150: put `shape` in the place of the object with its id, inside the hold: no other object is touched, no history step of its own. False when there is no hold or no such object. */
   writeShape(shape: WorkplaneShape): boolean;
   /** Build 0150: what a drag was begun in (selection, open groups, history view). A different answer ends the drag. */
@@ -111,13 +126,15 @@ export interface RowDescriptor {
   // number | select | toggle with a default of its own
   defaultValue?: number | boolean | string;
   resettable?: boolean;
+  /** Package B: an edit of this row is being built; the host shows it as pending. */
+  busy?: boolean;
   /** Package A: the number row has a slider, in the field units: its range, step and where the knob is (inside the range even when a larger number was typed). */
   slider?: SliderState;
 }
 
 export interface SliderState { min: number; max: number; step: number; value: number }
 
-export type RowState = Pick<RowDescriptor, "value" | "enabled" | "shown" | "editText" | "resettable" | "formula" | "slider">;
+export type RowState = Pick<RowDescriptor, "value" | "enabled" | "shown" | "editText" | "resettable" | "formula" | "slider" | "busy">;
 
 export type InvokeOp = "setValue" | "step" | "choose" | "toggle" | "reset" | "action" | "gesture";
 export type GesturePhase = "begin" | "change" | "end" | "cancel";
@@ -153,7 +170,8 @@ export interface InvokeRequest {
  * `superseded` (Build 0150): a drag value replaced by a newer one before it ran, or one that arrived after its drag was over. Not a failed edit.
  * `interrupted` (Build 0150): the page ended the drag (the object or the context changed under it, or it was abandoned). What had been applied stays; nothing more is.
  */
-export type AckStatus = "applied" | "unchanged" | "refused" | "stale" | "gone" | "unsupported" | "superseded" | "interrupted";
+/** `cancelled` (Package B): a deferred rebuild was overtaken before it landed; nothing was written for this edit. `failed`: it could not be built, or did not answer; nothing was written. */
+export type AckStatus = "applied" | "unchanged" | "refused" | "stale" | "gone" | "unsupported" | "superseded" | "interrupted" | "cancelled" | "failed";
 export interface InvokeAck {
   opId: string;
   seq: number;
@@ -166,6 +184,19 @@ export interface InvokeAck {
 }
 
 const GESTURE_WATCHDOG_MS = 8000;
+const DEFERRED_TIMEOUT_MS = 30000;
+const FAILED_MESSAGE = "That could not be built; nothing was changed.";
+
+/** What one edit's closures report back: the outcome of the write, a formula to remember, and, for a deferred row, the wait and the ticket its late patch is written through. */
+interface EditSink {
+  outcome: UpdateOutcome | null;
+  formula: { id: string; text: string | null } | null;
+  wait?: Promise<"built" | "superseded"> | null;
+  write?: DeferredWrite | null;
+  /** The wait was given up: a patch that still arrives is dropped. */
+  dead?: boolean;
+}
+const then = <T, R>(value: T | Promise<T>, next: (value: T) => R | Promise<R>): R | Promise<R> => (value instanceof Promise ? value.then(next) : next(value));
 /** How many finished drags are remembered, to answer what arrives late for them. */
 const FINISHED_GESTURES_KEPT = 8;
 
@@ -208,6 +239,10 @@ interface Gesture {
   start: number;
   /** Where the slider knob was when the drag began (inside the slider's range). */
   startPosition: number;
+  /** Escape arrived while a value of this drag was still being built: its result is not to be written. */
+  cancelRequested?: boolean;
+  /** A row the editor can only rebuild as a whole (a revolve, a sketch fill): the newest value, written when the drag ends. */
+  onRelease?: Partial<WorkplaneShape> | null;
 }
 
 /** A drag value that may be replaced by a newer one while it waits: an absolute input (pointer distance or value), never a step. */
@@ -249,6 +284,9 @@ export class InspectorEngine {
   /** The drag value waiting in the queue that a newer one may replace; any other queued work ends the run, so order is kept. */
   private waiting: { request: InvokeRequest; superseded: boolean } | null = null;
   private disposed = false;
+  private pending = new Map<string, { objectId: string; rowId: string }>();
+  /** The set of rows waiting for a result changed (the bridge publishes it). */
+  onPending: (() => void) | null = null;
   /** Package A: Inspector view state, not document state: which middle section of a loft the section rows show, per object. */
   private loftSections = new Map<string, number>();
 
@@ -272,6 +310,7 @@ export class InspectorEngine {
   invoke(request: InvokeRequest): Promise<InvokeAck> {
     // Traffic for the open drag, even while it waits its turn, shows the host is there.
     if (this.gesture && request.gesture?.id === this.gesture.id) this.arm(this.gesture);
+    if (this.gesture && request.gesture?.id === this.gesture.id && request.gesture.phase === "cancel") this.gesture.cancelRequested = true;
     const slot = { request, superseded: false };
     if (replaceable(request)) {
       if (this.waiting && sameDrag(this.waiting.request, request)) this.waiting.superseded = true;
@@ -330,22 +369,30 @@ export class InspectorEngine {
   }
 
   /** An `onUpdate` for `shape`: it applies to the object's CURRENT state (`env.updateShape`) and records the outcome; a formula noted just before the change rides along in it. */
-  private makeOnUpdate(shape: WorkplaneShape, sink: { outcome: UpdateOutcome | null; formula: { id: string; text: string | null } | null }): ShapeInspectorUpdate {
+  private makeOnUpdate(shape: WorkplaneShape, sink: EditSink): ShapeInspectorUpdate {
     return (patch, options) => {
+      if (sink.dead || this.disposed) return;
       const pending = sink.formula;
       sink.formula = null;
       const current = this.shape(shape.id) ?? shape;
       const withFormula = pending ? { ...patch, formulas: withFieldFormula(current.formulas, pending.id, pending.text) } : patch;
-      const outcome = this.env.updateShape(shape.id, inspectorPatchFor(current, withFormula, options, this.env.getUpdateContext()));
+      const full = inspectorPatchFor(current, withFormula, options, this.env.getUpdateContext());
+      const outcome = sink.write ? sink.write.commit(full) : this.env.updateShape(shape.id, full);
       const before = sink.outcome;
       // A refusal is never hidden by a later "unchanged" of the same edit.
       sink.outcome = before && before.status === "refused" ? before : outcome;
     };
   }
 
-  private rows(shape: WorkplaneShape, sink: { outcome: UpdateOutcome | null; formula: { id: string; text: string | null } | null } | undefined, apply?: ShapeInspectorUpdate): EngineRow[] {
+  private rows(stored: WorkplaneShape, sink: EditSink | undefined, apply?: ShapeInspectorUpdate, defer?: (work: Promise<"built" | "superseded">) => void): EngineRow[] {
+    // As the page's Inspector: a body kept as a mesh with its source (turned by an older version) is read in its ORIGINAL form; writes still go to the stored object.
+    const shape = shapeWithParametricSource(stored);
     const workspace = this.env.getWorkspace();
-    const box = sink ?? { outcome: null, formula: null };
+    const box: EditSink = sink ?? { outcome: null, formula: null };
+    const deferred = defer ?? ((work: Promise<"built" | "superseded">) => {
+      box.wait = work;
+      box.write = this.env.beginDeferred?.(this.shape(shape.id) ?? shape) ?? null;
+    });
     const onUpdate = apply ?? this.makeOnUpdate(shape, box);
     const locked = Boolean(shape.locked);
     const frozen = locked || holdsShapeLock(shape);
@@ -387,6 +434,7 @@ export class InspectorEngine {
     }
     // The view hooks the page's Inspector passes. A drag's preview (`apply` given) changes no view and runs no command.
     const kindRows = getShapeProperties(shape, onUpdate, workspace, {
+      defer: deferred,
       loftSection: this.loftSections.get(shape.id) ?? 0,
       setLoftSection: (index) => {
         if (apply) return;
@@ -399,6 +447,9 @@ export class InspectorEngine {
         box.outcome = this.shape(shape.id) ? { status: "refused" } : { status: "applied" };
       } } : {}),
     });
+    if (shape.kind === "gear") {
+      push({ type: "select", id: "gearType", label: t("inspector.gearType"), value: normalizeGearType(shape.gearType), options: GEAR_TYPE_OPTIONS.map((option) => ({ value: option.value, label: t(option.label) })), onChange: (value: string) => onUpdate(gearTypePatch(shape, normalizeGearType(value as never))) } as ShapePropertyConfig, "properties", frozen);
+    }
     for (const config of kindRows) push(config, "properties", frozen);
     // Keep Proportions (the viewport's proportion lock) goes with the size rows it governs, as in the React Inspector.
     if (this.env.setProportionLock && kindRows.some((r) => r.id === "height") && kindRows.some((r) => ["width", "length", "diameter", "outerDiameter", "screwHoleLengthBelowHead"].includes(r.id))) {
@@ -431,7 +482,7 @@ export class InspectorEngine {
   private descriptor(shape: WorkplaneShape, row: EngineRow): RowDescriptor {
     const config = row.config;
     const cl = CLUSTERS[row.id];
-    const base = { id: row.id, type: row.type, section: row.section, label: config.label, enabled: row.enabled, hint: (config as { hint?: string }).hint, ...(cl && row.type === "number" ? { cluster: cl[0], clusterIndex: cl[1] } : {}) };
+    const base = { id: row.id, type: row.type, section: row.section, label: config.label, enabled: row.enabled, hint: (config as { hint?: string }).hint, ...(this.pending.has(editKey(shape.id, row.id)) ? { busy: true } : {}), ...(cl && row.type === "number" ? { cluster: cl[0], clusterIndex: cl[1] } : {}) };
     if (row.type === "number") {
       const range = config as RangePropertyConfig;
       const numeric = row.numeric as NumericRow;
@@ -462,14 +513,37 @@ export class InspectorEngine {
     const row = this.rows(shape, undefined).find((entry) => entry.id === rowId);
     if (!row) return undefined;
     const d = this.descriptor(shape, row);
-    return { value: d.value, enabled: d.enabled, shown: d.shown, editText: d.editText, ...(d.resettable !== undefined ? { resettable: d.resettable } : {}), ...(d.formula !== undefined ? { formula: d.formula } : {}), ...(d.slider ? { slider: d.slider } : {}) };
+    return { value: d.value, enabled: d.enabled, shown: d.shown, editText: d.editText, ...(d.resettable !== undefined ? { resettable: d.resettable } : {}), ...(d.formula !== undefined ? { formula: d.formula } : {}), ...(d.slider ? { slider: d.slider } : {}), ...(d.busy ? { busy: true } : {}) };
   }
 
   private ack(request: InvokeRequest, objectId: string, status: AckStatus, extra: { message?: string; row?: RowState } = {}): InvokeAck {
     return { opId: request.opId, seq: request.seq, objectId, rowId: request.rowId, status, ...(extra.message ? { message: extra.message } : {}), ...(extra.row ? { row: extra.row } : {}) };
   }
 
-  private apply(request: InvokeRequest): InvokeAck {
+  /** Wait for a deferred result. The queue waits with it, so Save, Undo and every later edit act on what it left. */
+  private async awaitWork<T>(objectId: string, rowId: string, work: Promise<T>): Promise<T | "failed"> {
+    const key = editKey(objectId, rowId);
+    this.pending.set(key, { objectId, rowId });
+    this.pendingNow();
+    let timer: unknown = null;
+    try {
+      return await Promise.race([
+        work.catch(() => "failed" as const),
+        new Promise<"failed">((resolve) => { timer = this.env.setTimeout(() => resolve("failed"), this.env.deferredTimeoutMs ?? DEFERRED_TIMEOUT_MS); }),
+      ]);
+    } finally {
+      if (timer !== null) this.env.clearTimeout(timer);
+      this.pending.delete(key);
+      this.pendingNow();
+    }
+  }
+
+  private pendingNow() {
+    this.env.pendingChanged?.([...this.pending.values()]);
+    this.onPending?.();
+  }
+
+  private apply(request: InvokeRequest): InvokeAck | Promise<InvokeAck> {
     const objectId = request.objectIds[0] ?? "";
     if (this.disposed) return this.ack(request, objectId, "refused", { message: "disposed" });
     if (request.op === "gesture") return this.applyGesture(request, objectId);
@@ -477,12 +551,12 @@ export class InspectorEngine {
     this.interrupt("edit");
     const shape = this.shape(objectId);
     if (!shape) return this.ack(request, objectId, "gone");
-    const sink: { outcome: UpdateOutcome | null; formula: { id: string; text: string | null } | null } = { outcome: null, formula: null };
-    const rows = this.rowsWithSink(shape, sink);
+    const sink: EditSink = { outcome: null, formula: null };
+    const rows = this.rows(shape, sink);
     const row = rows.find((entry) => entry.id === request.rowId);
     if (!row) return this.ack(request, objectId, "gone");
     if (!row.enabled) return this.ack(request, objectId, "refused", { message: "disabled", row: this.state(shape, request.rowId) });
-    const finish = (): InvokeAck => {
+    const settled = (): InvokeAck => {
       const after = this.shape(objectId);
       const rowState = after ? this.state(after, request.rowId) : undefined;
       const outcome = sink.outcome;
@@ -490,10 +564,24 @@ export class InspectorEngine {
       if (outcome.status === "refused") return this.ack(request, objectId, "refused", { message: outcome.message, row: rowState });
       return this.ack(request, objectId, outcome.status === "unchanged" ? "unchanged" : "applied", { row: rowState });
     };
+    // Never acknowledged as written before it is: a deferred row is answered when its result has been committed, refused, overtaken or has failed.
+    const answer = (result: "built" | "superseded" | "failed" | UpdateOutcome): InvokeAck => {
+      const row = this.stateOf(objectId, request.rowId);
+      if (result === "failed") { sink.dead = true; return this.ack(request, objectId, "failed", { message: FAILED_MESSAGE, row }); }
+      if (result === "superseded") return this.ack(request, objectId, "cancelled", { row });
+      if (result !== "built") sink.outcome = result;
+      return settled();
+    };
+    const finish = (): InvokeAck | Promise<InvokeAck> => {
+      if (sink.wait) return this.awaitWork(objectId, request.rowId, sink.wait).then(answer);
+      const done = sink.outcome?.status === "deferred" ? sink.outcome.done : undefined;
+      return done ? this.awaitWork(objectId, request.rowId, done).then(answer) : settled();
+    };
     if (request.op === "action") {
       if (row.type !== "action") return this.ack(request, objectId, "unsupported", { message: "not an action row" });
-      (row.config as ActionRowConfig).onInvoke();
-      return sink.outcome ? finish() : this.ack(request, objectId, "applied", { row: this.state(shape, request.rowId) });
+      const started = (row.config as ActionRowConfig).onInvoke() as unknown;
+      if (started instanceof Promise) return this.awaitWork(objectId, request.rowId, started as Promise<UpdateOutcome | "superseded">).then(answer);
+      return sink.outcome || sink.wait ? finish() : this.ack(request, objectId, "applied", { row: this.state(shape, request.rowId) });
     }
     if (row.type === "action") return this.ack(request, objectId, "unsupported", { message: "an action row takes the action op" });
     switch (request.op) {
@@ -527,7 +615,7 @@ export class InspectorEngine {
         // The text is the person's own typed figure when there is one; a continuation without one starts from the figure the previous edit showed, as the page's own field does.
         const stepped = stepNumericEntry(numeric, request.text ?? (continues ? prior.shown : ""), request.dir ?? 1, { shift: false, ctrl: false, alt: false, ...request.modifiers }, this.env.snapStepMm(), this.env.getWorkspace());
         range.onChange(stepped.modelValue);
-        return this.remember(finish(), stepped.shown);
+        return then(finish(), (ack) => this.remember(ack, stepped.shown));
       }
       if (request.op !== "setValue") return this.ack(request, objectId, "unsupported");
       if (request.text !== undefined) {
@@ -536,11 +624,11 @@ export class InspectorEngine {
         if (!row.noFormula) sink.formula = { id: row.id, text: entry.formula };
         range.onChange(entry.modelValue);
         sink.formula = null;
-        return this.remember(finish());
+        return then(finish(), (ack) => this.remember(ack));
       }
       if (typeof request.value === "number" && Number.isFinite(request.value)) {
         range.onChange(numeric.clampModel(request.value));
-        return this.remember(finish());
+        return then(finish(), (ack) => this.remember(ack));
       }
       return this.ack(request, objectId, "refused", { message: "no value" });
     }
@@ -582,14 +670,9 @@ export class InspectorEngine {
     return ack;
   }
 
-  /** The rows with the update sink shared, so the caller sees the outcome of the closure it runs. */
-  private rowsWithSink(shape: WorkplaneShape, sink: { outcome: UpdateOutcome | null; formula: { id: string; text: string | null } | null }): EngineRow[] {
-    return this.rows(shape, sink);
-  }
-
   // ---------------------------------------------------------------- continuous edits
 
-  private applyGesture(request: InvokeRequest, objectId: string): InvokeAck {
+  private applyGesture(request: InvokeRequest, objectId: string): InvokeAck | Promise<InvokeAck> {
     const gesture = request.gesture;
     if (!gesture) return this.ack(request, objectId, "refused", { message: "gesture needs a phase" });
     if (gesture.phase === "begin") return this.beginGesture(request, objectId, gesture.id);
@@ -613,7 +696,19 @@ export class InspectorEngine {
         this.env.noteGestureCancelled?.();
       }
     }
+    const held = gesture.phase === "end" ? open.onRelease : null;
     this.finish("closed");
+    if (held) {
+      // The one write of a drag the editor can only rebuild as a whole: its own history step, answered when it lands.
+      const outcome = this.env.updateShape(objectId, held);
+      const reply = (result: UpdateOutcome | "superseded" | "failed"): InvokeAck => {
+        const row = this.stateOf(objectId, request.rowId);
+        if (result === "failed") return this.ack(request, objectId, "failed", { message: FAILED_MESSAGE, row });
+        if (result === "superseded") return this.ack(request, objectId, "cancelled", { row });
+        return result.status === "refused" ? this.ack(request, objectId, "refused", { message: result.message, row }) : this.ack(request, objectId, "applied", { row });
+      };
+      return outcome.status === "deferred" && outcome.done ? this.awaitWork(objectId, request.rowId, outcome.done).then(reply) : reply(outcome);
+    }
     return this.ack(request, objectId, "applied", { row: this.stateOf(objectId, request.rowId) });
   }
 
@@ -655,7 +750,7 @@ export class InspectorEngine {
    * One value of a drag. An absolute value (pointer distance, value) is applied to the object AS IT WAS WHEN THE DRAG BEGAN, so the result depends on where the drag is, not on where it has been
    * (BD1). A step is relative by nature and applies to the object as it is now.
    */
-  private changeGesture(open: Gesture, request: InvokeRequest): InvokeAck {
+  private changeGesture(open: Gesture, request: InvokeRequest): InvokeAck | Promise<InvokeAck> {
     const objectId = open.objectId;
     const current = this.shape(objectId) as WorkplaneShape;
     const relative = request.dir !== undefined && request.text === undefined && request.value === undefined && request.pixels === undefined && request.position === undefined;
@@ -663,15 +758,21 @@ export class InspectorEngine {
     let working = source;
     let refusal: string | null = null;
     let formula: { id: string; text: string | null } | null = null;
+    let wait: Promise<"built" | "superseded"> | null = null;
+    let dead = false;
+    let whole: Partial<WorkplaneShape> | null = null;
     const onUpdate: ShapeInspectorUpdate = (patch, options) => {
+      if (dead) return;
       const pending = formula;
       formula = null;
       const full = pending ? { ...patch, formulas: withFieldFormula(working.formulas, pending.id, pending.text) } : patch;
-      const result = this.env.previewShape(working, inspectorPatchFor(working, full, options, this.env.getUpdateContext()));
-      if ("refused" in result) refusal = result.refused;
+      const finished = inspectorPatchFor(working, full, options, this.env.getUpdateContext());
+      const result = this.env.previewShape(working, finished);
+      if ("onRelease" in result) whole = finished;
+      else if ("refused" in result) refusal = result.refused;
       else working = result.shape;
     };
-    const row = this.rows(source, undefined, onUpdate).find((entry) => entry.id === request.rowId);
+    const row = this.rows(source, undefined, onUpdate, (work) => { wait = work; }).find((entry) => entry.id === request.rowId);
     if (!row?.numeric || !row.enabled) return this.ack(request, objectId, "refused", { message: "disabled", row: this.state(current, request.rowId) });
     const range = row.config as RangePropertyConfig;
     const numeric = row.numeric;
@@ -699,18 +800,33 @@ export class InspectorEngine {
     } else if (typeof request.value === "number" && Number.isFinite(request.value)) model = numeric.clampModel(request.value);
     else return this.ack(request, objectId, "refused", { message: "no value" });
     if (!atStart) range.onChange(model);
-    if (refusal !== null) return this.ack(request, objectId, "refused", { message: refusal, row: this.state(current, request.rowId) });
-    // Back at the value the drag started from: the object exactly as it was, dependent values included.
-    const back = atStart || (!relative && Math.abs(model - range.value) <= Math.max(5e-5, Math.abs(range.value) * 1e-9));
-    const next = back || sameData(working, open.base) ? open.base : working;
-    if (sameData(next, current)) return this.ack(request, objectId, "unchanged", { row: this.state(current, request.rowId) });
-    if (!this.env.writeShape(next)) {
-      this.finish("changed");
-      return this.late(request, objectId, open.id);
-    }
-    open.last = next;
-    open.own.add(next);
-    return this.ack(request, objectId, "applied", { row: this.stateOf(objectId, request.rowId) });
+    const write = (): InvokeAck => {
+      if (refusal !== null) return this.ack(request, objectId, "refused", { message: refusal, row: this.state(current, request.rowId) });
+      // Back at the value the drag started from: the object exactly as it was, dependent values included.
+      const back = atStart || (!relative && Math.abs(model - range.value) <= Math.max(5e-5, Math.abs(range.value) * 1e-9));
+      open.onRelease = back ? null : whole;
+      const next = back || sameData(working, open.base) ? open.base : working;
+      if (sameData(next, current)) return this.ack(request, objectId, "unchanged", { row: this.state(current, request.rowId) });
+      if (!this.env.writeShape(next)) {
+        this.finish("changed");
+        return this.late(request, objectId, open.id);
+      }
+      open.last = next;
+      open.own.add(next);
+      return this.ack(request, objectId, "applied", { row: this.stateOf(objectId, request.rowId) });
+    };
+    if (!wait) return write();
+    return this.awaitWork(objectId, request.rowId, wait as Promise<"built" | "superseded">).then((result) => {
+      // The drag may be over by now (something else changed the object, the host vanished, Escape): then the late result is not written.
+      if (this.gesture !== open) { dead = true; return this.late(request, objectId, open.id); }
+      if (open.cancelRequested) { dead = true; return this.ack(request, objectId, "superseded", { row: this.stateOf(objectId, request.rowId) }); }
+      if (result === "failed") { dead = true; return this.ack(request, objectId, "failed", { message: FAILED_MESSAGE, row: this.stateOf(objectId, request.rowId) }); }
+      if (result === "superseded") return this.ack(request, objectId, "cancelled", { row: this.stateOf(objectId, request.rowId) });
+      const why = this.conflict(open);
+      if (why) { this.finish(why); return this.late(request, objectId, open.id); }
+      this.arm(open);
+      return write();
+    });
   }
 
   private stateOf(objectId: string, rowId: string): RowState | undefined {
