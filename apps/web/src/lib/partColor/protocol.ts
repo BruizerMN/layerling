@@ -5,12 +5,15 @@ import type { BuildMessage } from "@/lib/buildStamp";
 export type ToColourWorker = { type: "colour"; id: number; input: ColourInput } | { type: "cancel"; id: number };
 export type FromColourWorker =
   | BuildMessage
+  | { type: "progress"; id: number }
   | { type: "result"; id: number; output: ColourOutput; computeMs: number }
   | { type: "failed"; id: number; message: string }
   | { type: "cancelled"; id: number };
 
 /** How long the worker computes before it looks for a cancellation. */
 const WORKER_SLICE_MS = 10;
+/** How often a working worker says so. The page judges it by silence, not by how long the job takes. */
+const PROGRESS_MS = 1000;
 
 type Post = (message: FromColourWorker, transfer?: ArrayBuffer[]) => void;
 
@@ -24,6 +27,7 @@ export function colourWorkerHandler(post: Post, pause: () => Promise<void>, now:
     let computeMs = 0;
     try {
       const steps = colourSteps(input);
+      let said = now();
       for (;;) {
         const start = now();
         let step = steps.next();
@@ -32,6 +36,10 @@ export function colourWorkerHandler(post: Post, pause: () => Promise<void>, now:
         if (step.done) {
           post({ type: "result", id, output: step.value, computeMs }, outputBuffers(step.value));
           return;
+        }
+        if (now() - said >= PROGRESS_MS) {
+          said = now();
+          post({ type: "progress", id });
         }
         await pause();
         if (cancelled.has(id)) {

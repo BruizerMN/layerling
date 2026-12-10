@@ -8,6 +8,8 @@ import type { FromColourWorker, ToColourWorker } from "@/lib/partColor/protocol"
 
 export type RunnerEvents = {
   result: (id: number, output: ColourOutput, computeMs: number) => void;
+  /** The job is still being worked on. */
+  alive?: (id: number) => void;
   /** This job failed; the runner is still usable. */
   failed: (id: number, message: string) => void;
   /** The runner is gone. `unusable` means another one of its kind would fare no better. */
@@ -50,7 +52,8 @@ export const workerRunner = (create: () => WorkerLike): RunnerFactory => (events
     heard = true;
     if (data.type === "build") {
       if (buildsDiffer(BUILD_ID, data.build)) crash("the colour worker is from another build", true);
-    } else if (data.type === "result") events.result(data.id, data.output, data.computeMs);
+    } else if (data.type === "progress") events.alive?.(data.id);
+    else if (data.type === "result") events.result(data.id, data.output, data.computeMs);
     else if (data.type === "failed") events.failed(data.id, data.message);
   };
   worker.onerror = (event) => {

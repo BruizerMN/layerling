@@ -37,6 +37,12 @@ export type ColourTarget = {
   unavailable: () => void;
 };
 
+/**
+ * The silence is counted in looks, not read off the clock: a page that was suspended or slowed down looks late, once,
+ * and then gets what the worker said meanwhile, so lost time is never held against a job.
+ */
+const SILENCE_TICKS = 6;
+
 type Waiting = { target: ColourTarget; document: string };
 type Job = {
   key: PartColorKey;
@@ -45,13 +51,13 @@ type Job = {
   failures: number;
   requestedAt: number;
 };
-type Active = { job: Job; id: number; bytes: number; startedAt: number; sent: boolean; timeout: ReturnType<typeof setTimeout> | null };
+type Active = { job: Job; id: number; bytes: number; startedAt: number; sent: boolean; timeout: ReturnType<typeof setTimeout> | null; silentTicks: number };
 
 export type SchedulerOptions = {
   cache: PartColorCache;
   runner: RunnerFactory;
   fallback: RunnerFactory;
-  /** A job not answered in this time counts as a failure and the runner is replaced. */
+  /** A worker silent for this long counts as failed and is replaced. The fallback has no limit. */
   timeoutMs?: number;
   /** After this many crashes the fallback is used for the rest of the session. */
   maxCrashes?: number;
@@ -210,7 +216,7 @@ export class ColourScheduler {
       this.pumpLater();
       return;
     }
-    const active: Active = { job, id: (this.nextId += 1), bytes: 0, startedAt: this.now(), sent: false, timeout: null };
+    const active: Active = { job, id: (this.nextId += 1), bytes: 0, startedAt: this.now(), sent: false, timeout: null, silentTicks: 0 };
     this.active = active;
     const [first] = job.targets.values();
     let steps: Generator<void, ColourInput | null>;
@@ -250,23 +256,33 @@ export class ColourScheduler {
 
   private send(active: Active, input: ColourInput) {
     active.bytes = byteLengthOf(inputBuffers(input));
-    active.timeout = setTimeout(() => {
-      if (this.active !== active) return;
-      // From a worker that never said anything, the silence is not the job's fault.
-      this.replaceRunner("a colouring did not answer in time", this.runner?.ready?.() === false);
-    }, this.options.timeoutMs ?? 60_000);
     try {
       this.ensureRunner();
       active.sent = true;
+      // The fallback runs on this thread: it cannot fall silent while the page can still notice, only be slow.
+      if (this.runner!.kind === "worker") this.watch(active);
       this.runner!.start(active.id, input);
     } catch (error) {
       this.replaceRunner(String(error), true);
     }
   }
 
+  private watch(active: Active) {
+    active.timeout = setTimeout(() => {
+      if (this.active !== active) return;
+      active.silentTicks += 1;
+      if (active.silentTicks < SILENCE_TICKS) this.watch(active);
+      // From a worker that never said anything, the silence is not the job's fault.
+      else this.replaceRunner("the colour worker went silent", this.runner?.ready?.() === false);
+    }, Math.floor((this.options.timeoutMs ?? 60_000) / SILENCE_TICKS));
+  }
+
   private ensureRunner() {
     if (this.runner) return;
     const events = {
+      alive: (id: number) => {
+        if (this.active?.id === id) this.active.silentTicks = 0;
+      },
       result: (id: number, output: ColourOutput, computeMs: number) => {
         const active = this.active;
         if (active?.id !== id) return; // cancelled or superseded: its buffers go with this message

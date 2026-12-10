@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DocumentStore } from "@/lib/document/store";
 import { PartColorCache } from "@/lib/partColor/contentCache";
 import { inputBuffers, type ColourInput, type ColourOutput } from "@/lib/partColor/job";
+import { colourWorkerHandler } from "@/lib/partColor/protocol";
 import type { ColourRunner, RunnerEvents, RunnerFactory } from "@/lib/partColor/runners";
 import { slicedRunner, workerRunner, type WorkerLike } from "@/lib/partColor/runners";
 import { ColourScheduler, type ColourTarget } from "@/lib/partColor/scheduler";
@@ -323,6 +324,58 @@ describe("failure", () => {
   });
 });
 
+describe("slow is not failed", () => {
+  const timed = (run: () => void) => {
+    vi.useFakeTimers();
+    try {
+      run();
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+
+  it("a worker that keeps saying it is working is left alone, however long the job takes", () => timed(() => {
+    const { worker, ask, answer, scheduler } = setUp({ timeoutMs: 600 });
+    const slow = target(1);
+    ask(slow);
+    for (let n = 0; n < 100; n += 1) {
+      vi.advanceTimersByTime(500);
+      worker.started[0].events.alive!(worker.started[0].id);
+    }
+    expect(scheduler.stats().crashes).toBe(0);
+    answer();
+    expect(slow.state.delivered).toEqual([1]);
+    // Once it stops saying so, the same allowance ends it.
+    ask(target(2));
+    vi.advanceTimersByTime(600);
+    expect(scheduler.stats().crashes).toBe(1);
+  }));
+
+  it("a page that was suspended looks once, not once for every minute it missed", () => timed(() => {
+    const { ask, scheduler } = setUp({ timeoutMs: 600 });
+    ask(target(1));
+    vi.setSystemTime(Date.now() + 3_600_000);
+    vi.advanceTimersToNextTimer();
+    expect(scheduler.stats().crashes).toBe(0);
+  }));
+
+  it("the fallback has no time limit", () => timed(() => {
+    const clock = turns();
+    const fallback = held("slices");
+    const scheduler = new ColourScheduler({ cache: new PartColorCache(), runner: () => { throw new Error("no workers here"); }, fallback: fallback.factory, later: clock.later, timeoutMs: 600 });
+    made.push(scheduler);
+    const slow = target(1);
+    scheduler.request(slow);
+    clock.run();
+    vi.advanceTimersByTime(3_600_000);
+    clock.run();
+    expect(slow.state.unavailable).toBe(0);
+    expect(scheduler.stats()).toMatchObject({ active: 1, crashes: 0 });
+    fallback.answer();
+    expect(slow.state.delivered).toEqual([1]);
+  }));
+});
+
 describe("a worker that never starts", () => {
   /** A worker that is created, and fails or stays silent only afterwards: a file that did not load. */
   function unstarted(says: "error" | "nothing") {
@@ -472,5 +525,23 @@ describe("the runners", () => {
     runner.start(2, triangle());
     clock.run();
     expect(seen).toEqual([2]);
+  });
+
+  it("the worker says it is still working during a long job, and not during a short one", async () => {
+    const job = (): ColourInput => ({ positions: new Float32Array(9 * 300), normals: null, offsetY: 0, sources: [{ positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), groups: [], color: [1, 0, 0], order: 0, mirrored: false }] });
+    const said = async (msPerLook: number) => {
+      let time = 0;
+      const posted: string[] = [];
+      await new Promise<void>((resolve) => {
+        const handle = colourWorkerHandler((message) => {
+          posted.push(message.type);
+          if (message.type === "result") resolve();
+        }, () => Promise.resolve(), () => (time += msPerLook));
+        handle({ type: "colour", id: 1, input: job() });
+      });
+      return posted;
+    };
+    expect((await said(600)).filter((type) => type === "progress").length).toBeGreaterThan(1);
+    expect(await said(0.1)).toEqual(["result"]);
   });
 });
