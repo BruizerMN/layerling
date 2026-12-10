@@ -217,6 +217,7 @@ export class NativeInspector {
     // With `handles` (the visible native Inspector) one object's rows stay with the page's own Inspector until the native one takes the single-object context over.
     const blocked = Boolean(this.handles) && getToolBlocked();
     const shape = kind === "single" ? this.env.getShapes().find((s) => s.id === ids[0]) : undefined;
+    if (JSON.stringify(ids) !== JSON.stringify(this.lastIds)) this.engine.resetView();
     // With the gate on, only kinds the native Inspector covers publish rows; the others keep the page's own Inspector (kind fallback).
     const native = !this.handles || nativeObjectSupported(shape);
     const palette = this.surface?.colors.palette ?? [];

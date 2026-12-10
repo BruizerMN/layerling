@@ -87,3 +87,34 @@ describe("a slider drag", () => {
     expect((await app.scene()).A.width).toBe(20);
   });
 });
+
+/* Package A, 3D: a group is edited as one object; its parts array and mesh stay the very same objects (the A2 identity invariant). */
+describe("a slider drag on a group", () => {
+  const part = (id: string, x: number) => box(id, { x });
+  async function grouped(extra: Record<string, unknown> = {}) {
+    app = await App.open([box("A", { groupedShapes: [part("p1", -5), part("p2", 5)], multicolor: true, ...extra }), box("B", { x: 60 })]);
+    app.select("A");
+    app.send("inspector.watch", { watching: true, handles: ["object"] });
+    await app.settle(600);
+  }
+
+  it("keeps the parts array and every part, through the drag and its Undo", async () => {
+    await grouped();
+    const parts = object().groupedShapes;
+    expect(parts).toHaveLength(2);
+    expect((await app.ack(slide("begin"))).status).toBe("applied");
+    expect((await app.ack(slide("change", { position: 30 }))).status).toBe("applied");
+    expect(object().groupedShapes).toBe(parts);
+    await app.ack(slide("end"));
+    await app.settle(500);
+    expect(object().groupedShapes).toBe(parts);
+    await app.undo();
+    expect(object().groupedShapes).toBe(parts);
+    expect(Math.round(object().rotation)).toBe(0);
+  });
+
+  it("of a locked group is refused", async () => {
+    await grouped({ locked: true });
+    expect((await app.ack(slide("begin"))).status).toBe("refused");
+  });
+});

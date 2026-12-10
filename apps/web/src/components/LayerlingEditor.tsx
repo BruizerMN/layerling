@@ -21139,7 +21139,7 @@ export function LayerlingEditor({
   // Stage 1b: what the Inspector's whole-panel contexts need (set every render, after the handlers it names exist).
   const surfaceEnvRef = useRef<SurfaceEnv | null>(null);
   // Build 0147: what the object actions of the native Inspector (Edit Group, Separate Parts) need; set every render after the handlers exist.
-  const objectEnvRef = useRef<{ canOpenGroup(id: string): boolean; openGroup(id: string): void; canSeparateParts(id: string): boolean; separateParts(id: string): void } | null>(null);
+  const objectEnvRef = useRef<{ canOpenGroup(id: string): boolean; openGroup(id: string): void; canSeparateParts(id: string): boolean; separateParts(id: string): void; portPresetWithScrewHoles(id: string, patch: Partial<WorkplaneShape>): void; editSketch(id: string): void; setHullKeepHoles(id: string, keepHoles: boolean): void } | null>(null);
   // The bridge lives as long as the page is a native document: keyed on THAT, not on the `nativeDocument` object (a new object each time the shell re-renders would stop it and lose what the host asked it to do).
   const hasNativeDocument = Boolean(nativeDocument);
   useEffect(() => {
@@ -21183,6 +21183,9 @@ export function LayerlingEditor({
       separateParts: (id) => objectEnvRef.current?.separateParts(id),
       rememberColor: (hex) => rememberRecentColor(hex, SOLID_COLORS),
       setProportionLock: (locked) => writeInspectorProportionLock(locked),
+      portPresetWithScrewHoles: (id, patch) => objectEnvRef.current?.portPresetWithScrewHoles(id, patch),
+      editSketch: (id) => objectEnvRef.current?.editSketch(id),
+      setHullKeepHoles: (id, keepHoles) => objectEnvRef.current?.setHullKeepHoles(id, keepHoles),
       setPositionAtEdge: (atEdge) => {
         writeInspectorCard(typeof window === "undefined" ? null : window.localStorage, "positionAtEdge", atEdge);
         nativeInspectorRef.current?.notify();
@@ -21411,6 +21414,16 @@ export function LayerlingEditor({
     canSeparateParts: (id) => selectedIdsRef.current.length === 1 && selectedIdsRef.current[0] === id && (canSeparateSelectedParts || selectedIsSingleBundle),
     separateParts: (id) => {
       if (selectedIdsRef.current.length === 1 && selectedIdsRef.current[0] === id) (selectedIsSingleBundle ? ungroupSelected : separateSelectedParts)();
+    },
+    editSketch: (id) => {
+      if (selectedIdsRef.current.length === 1 && selectedIdsRef.current[0] === id && !historyViewState) beginSketchEdit();
+    },
+    setHullKeepHoles: (id, keepHoles) => {
+      void setHullKeepHoles(id, keepHoles);
+    },
+    // As the button of the page does it: on the selection, so only for the one selected port, and not while viewing history.
+    portPresetWithScrewHoles: (id, patch) => {
+      if (selectedIdsRef.current.length === 1 && selectedIdsRef.current[0] === id && !historyViewState) choosePortPresetWithScrewHoles(patch);
     },
   };
   useEffect(() => subscribeInspectorTab(() => nativeInspectorRef.current?.notify()), []);

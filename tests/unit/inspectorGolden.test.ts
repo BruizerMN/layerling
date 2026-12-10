@@ -9,7 +9,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 // The docked Inspector is the NATIVE app's panel (layerling:// pages): its sections are session state and start open, as in the real app.
 vi.mock("@/lib/appTheme", async (original) => ({ ...(await original<typeof import("@/lib/appTheme")>()), isNativeAppearance: () => true }));
 import { ShapeInspector } from "@/components/workplane/ShapeInspector";
-import { corpus, type Scenario } from "./helpers/inspectorCorpus";
+import { corpus, corpusTier2, type Scenario } from "./helpers/inspectorCorpus";
 import { DEFAULT_WORKPLANE_WORKSPACE } from "@/lib/workplaneSettings";
 import { loadTextFonts } from "@/lib/textFonts";
 import { setSessionSectionOpen, writeInspectorCard } from "@/lib/inspectorCards";
@@ -91,7 +91,7 @@ function typeInto(input: HTMLInputElement, value: string) {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-async function capture(sc: Scenario): Promise<Capture> {
+async function capture(sc: Scenario, withChoices = false): Promise<Capture> {
   const base = await mount(sc, []);
   const snap = snapshot(base.host);
   const keys = controls(base.host).map((c) => ({ key: c.key, type: c.type }));
@@ -120,6 +120,13 @@ async function capture(sc: Scenario): Promise<Capture> {
         const [mods, arrow] = spec.includes("+") ? spec.split("+") : ["", spec];
         variants.push({ label: spec, run: async (c) => { await act(async () => { (c.el as HTMLInputElement).focus(); }); await act(async () => { c.el.dispatchEvent(new KeyboardEvent("keydown", { key: arrow, shiftKey: mods === "Shift", altKey: mods === "Alt", bubbles: true })); }); await act(async () => { (c.el as HTMLInputElement).blur(); }); } });
       }
+    } else if (k.type === "select" && withChoices) {
+      // Package A: Tier 2 settings are mostly choices (the older corpus records none, so it stays as captured).
+      const probe = await mount(sc, []);
+      const select = controls(probe.host).filter((c) => c.key === k.key && c.type === "select")[0]?.el as HTMLSelectElement | undefined;
+      const options = select ? [...select.options].map((o) => o.value).filter((v) => v !== select.value).slice(0, 6) : [];
+      await unmount(probe);
+      for (const value of options) variants.push({ label: `choose ${value}`, run: async (c) => { await act(async () => { Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(c.el, value); c.el.dispatchEvent(new Event("change", { bubbles: true })); }); } });
     } else if (k.type === "toggle" || k.type === "button" || k.type === "radio") {
       variants.push({ label: "click", run: async (c) => { await act(async () => { c.el.click(); }); } });
     } else if (k.type === "name") {
@@ -170,4 +177,19 @@ describe("React Inspector golden (captured at frontend 9916f9f8f, before extract
     }
     expect(Object.keys(captured).sort()).toEqual(Object.keys(golden).sort());
   }, 600_000);
+});
+
+/** Package A: the Tier 2 kinds, captured from the React Inspector at 067197eb3 (release 0.4.0). Written only with GOLDEN2_UPDATE=1, on that baseline. */
+const GOLDEN2 = path.resolve(__dirname, "../golden/inspector/react-tier2-067197eb3.json");
+describe("React Inspector golden, Tier 2 kinds (captured at 067197eb3)", () => {
+  beforeAll(async () => { await loadTextFonts(); vi.stubGlobal("fetch", () => new Promise(() => {})); });
+  it("matches the Tier 2 golden file", async () => {
+    const origErr = console.error; console.error = () => {};
+    const captured: Record<string, Capture> = {};
+    for (const sc of corpusTier2()) captured[sc.id] = await capture(sc, true);
+    console.error = origErr;
+    if (process.env.GOLDEN2_UPDATE === "1") { writeFileSync(GOLDEN2, JSON.stringify({ capturedAt: "frontend 067197eb3", scenarios: captured }) + "\n"); return; }
+    const golden = JSON.parse(readFileSync(GOLDEN2, "utf8")).scenarios;
+    expect(Object.keys(captured).filter((id) => JSON.stringify(captured[id]) !== JSON.stringify(golden[id]))).toEqual([]);
+  }, 2_400_000);
 });

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { libraryShapeAssets, makeShapeFromAsset, sceneShape, shapeAssetDefaultDimensions } from "@/lib/shapeCatalog";
 import type { WorkplaneShape } from "@/types/layerling";
 
@@ -44,3 +46,15 @@ export function corpus(): Scenario[] {
   return out;
 }
 
+
+/** Package A: the Tier 2 states, as captured with the slider golden (stage3-067197eb3.json), so they cannot drift with the code under test. */
+export function corpusTier2(): Scenario[] {
+  const golden = JSON.parse(readFileSync(path.resolve(__dirname, "../../golden/inspector/stage3-067197eb3.json"), "utf8"));
+  const kinds = ["gridfinity", "vase", "loft", "text", "hinge", "thread", "counterbore", "countersink", "snapFit", "doubleCountersink", "gear", "bentTube"];
+  const states: Scenario[] = golden.scenarios.filter((s: any) => kinds.includes(s.shape.kind)).map((s: any) => ({ id: s.id, shape: s.shape }));
+  // The loft middle sections appear with a number, which the state search does not drive.
+  const loft = states.find((s) => s.id === "loft")!.shape;
+  const middle = { at: 0.5, outline: "round", width: 24, depth: 24, corner: 0, sides: 6, offsetX: 0, offsetZ: 0 };
+  states.push({ id: "loft:sections=2", shape: { ...loft, loftSections: [{ ...middle, at: 0.33 }, { ...middle, at: 0.66, outline: "polygon" }] } as any });
+  return states;
+}

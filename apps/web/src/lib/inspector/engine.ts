@@ -66,6 +66,12 @@ export interface InspectorEnv {
   setPositionAtEdge?(atEdge: boolean): void;
   /** Build 0147: the Keep Proportions switch (the viewport's proportion lock). */
   setProportionLock?(locked: boolean): void;
+  /** Package A: a socket preset that comes with screw holes replaces the port by a group (the editor's own command, for the selected port). */
+  portPresetWithScrewHoles?(id: string, patch: Partial<WorkplaneShape>): void;
+  /** Package A: Edit Sketch, for a body made from a sketch (the selected one). */
+  editSketch?(id: string): void;
+  /** Package A: a hull keeps its parts' holes open or fills them; the editor builds it again (asynchronously, its own step). */
+  setHullKeepHoles?(id: string, keepHoles: boolean): void;
   /** A color the person applied: remember it in the recent colors (the editor's own function). */
   rememberColor?(hex: string): void;
   /** Timers, injectable for tests. */
@@ -228,7 +234,7 @@ interface EngineRow {
   numeric?: NumericRow;
   enabled: boolean;
   defaultValue?: number | boolean | string;
-  /** At the edges the position fields take plain numbers: a formula is written for the middle (as in the React Inspector). */
+  /** No formula is remembered: position at the edges (a formula is written for the middle) and the vase's own cards, as in the React Inspector. */
   noFormula?: boolean;
 }
 
@@ -243,9 +249,16 @@ export class InspectorEngine {
   /** The drag value waiting in the queue that a newer one may replace; any other queued work ends the run, so order is kept. */
   private waiting: { request: InvokeRequest; superseded: boolean } | null = null;
   private disposed = false;
+  /** Package A: Inspector view state, not document state: which middle section of a loft the section rows show, per object. */
+  private loftSections = new Map<string, number>();
 
   constructor(env: InspectorEnv) {
     this.env = env;
+  }
+
+  /** Another object is shown: view state starts over, as the page's Inspector does. */
+  resetView() {
+    this.loftSections.clear();
   }
 
   /** The rows of one object, from the authoritative state now (null when the object does not exist). */
@@ -352,6 +365,8 @@ export class InspectorEngine {
       const fallback = section === "properties" ? defaults?.get(config.id) : section === "slope" ? slopeDefaults?.get(config.id) : section === "narrow" ? narrowDefaults?.get(config.id) : undefined;
       if (fallback !== undefined) row.defaultValue = fallback;
       if (section === "position" && edgeMode) row.noFormula = true;
+      // The vase's own cards take plain values: the React Inspector gives their rows no formula memory.
+      if (shape.kind === "vase" && config.id.startsWith("vase")) row.noFormula = true;
       out.push(row);
     };
     // General: the name is a text row; it renames as the Inspector's Name field does.
@@ -365,7 +380,25 @@ export class InspectorEngine {
       canOpenGroup: this.env.canOpenGroup?.(id) ?? false, canSeparateParts: this.env.canSeparateParts?.(id) ?? false,
       onOpenGroup: () => this.env.openGroup?.(id), onSeparateParts: () => this.env.separateParts?.(id),
     })) push(config, section, false);
-    const kindRows = getShapeProperties(shape, onUpdate, workspace);
+    if (shape.sketchProfile && this.env.editSketch) push({ type: "action", id: "editSketch", label: t("inspector.editSketch"), onInvoke: () => this.env.editSketch?.(id) } as ActionRowConfig, "general", frozen);
+    if (shape.groupOperation === "hull" && !shape.hole && this.env.setHullKeepHoles) {
+      push({ type: "toggle", id: "hullKeepHoles", label: t("inspector.hullKeepHoles"), value: Boolean(shape.hullKeepHoles), hint: t(shape.hullKeepHoles ? "inspector.hullKeepHolesOnHint" : "inspector.hullKeepHolesOffHint"),
+        onChange: (keep: boolean) => { this.env.setHullKeepHoles?.(id, keep); box.outcome = { status: "deferred" }; } } as ShapePropertyConfig, "group", frozen);
+    }
+    // The view hooks the page's Inspector passes. A drag's preview (`apply` given) changes no view and runs no command.
+    const kindRows = getShapeProperties(shape, onUpdate, workspace, {
+      loftSection: this.loftSections.get(shape.id) ?? 0,
+      setLoftSection: (index) => {
+        if (apply) return;
+        this.loftSections.set(shape.id, index);
+        box.outcome = box.outcome ?? { status: "applied" };
+      },
+      ...(!apply && this.env.portPresetWithScrewHoles ? { portPresetWithScrewHoles: (patch: Partial<WorkplaneShape>) => {
+        this.env.portPresetWithScrewHoles?.(shape.id, patch);
+        // the command replaces the port: still there means it was refused (the editor says why)
+        box.outcome = this.shape(shape.id) ? { status: "refused" } : { status: "applied" };
+      } } : {}),
+    });
     for (const config of kindRows) push(config, "properties", frozen);
     // Keep Proportions (the viewport's proportion lock) goes with the size rows it governs, as in the React Inspector.
     if (this.env.setProportionLock && kindRows.some((r) => r.id === "height") && kindRows.some((r) => ["width", "length", "diameter", "outerDiameter", "screwHoleLengthBelowHead"].includes(r.id))) {
