@@ -252,7 +252,8 @@ export class ColourScheduler {
     active.bytes = byteLengthOf(inputBuffers(input));
     active.timeout = setTimeout(() => {
       if (this.active !== active) return;
-      this.replaceRunner("a colouring did not answer in time", false);
+      // From a worker that never said anything, the silence is not the job's fault.
+      this.replaceRunner("a colouring did not answer in time", this.runner?.ready?.() === false);
     }, this.options.timeoutMs ?? 60_000);
     try {
       this.ensureRunner();

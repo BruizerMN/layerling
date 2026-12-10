@@ -16,6 +16,8 @@ export type RunnerEvents = {
 
 export type ColourRunner = {
   readonly kind: "worker" | "slices";
+  /** False while a worker has not yet said anything: it may never have started. */
+  ready?: () => boolean;
   start: (id: number, input: ColourInput) => void;
   cancel: (id: number) => void;
   dispose: () => void;
@@ -34,6 +36,9 @@ export type WorkerLike = {
 export const workerRunner = (create: () => WorkerLike): RunnerFactory => (events) => {
   const worker = create();
   let gone = false;
+  // A worker speaks as soon as it starts. One that fails before that never started (its file or a part of it did not
+  // load): that is no job's fault, and another of its kind would fare no better.
+  let heard = false;
   const crash = (message: string, unusable: boolean) => {
     if (gone) return;
     gone = true;
@@ -42,6 +47,7 @@ export const workerRunner = (create: () => WorkerLike): RunnerFactory => (events
   };
   worker.onmessage = ({ data }) => {
     if (gone) return;
+    heard = true;
     if (data.type === "build") {
       if (buildsDiffer(BUILD_ID, data.build)) crash("the colour worker is from another build", true);
     } else if (data.type === "result") events.result(data.id, data.output, data.computeMs);
@@ -49,11 +55,12 @@ export const workerRunner = (create: () => WorkerLike): RunnerFactory => (events
   };
   worker.onerror = (event) => {
     event.preventDefault?.();
-    crash(event.message || "the colour worker stopped", false);
+    crash(event.message || "the colour worker stopped", !heard);
   };
-  worker.onmessageerror = () => crash("a message to or from the colour worker could not be read", false);
+  worker.onmessageerror = () => crash("a message to or from the colour worker could not be read", !heard);
   return {
     kind: "worker",
+    ready: () => heard,
     start: (id, input) => worker.postMessage({ type: "colour", id, input }, inputBuffers(input)),
     cancel: (id) => worker.postMessage({ type: "cancel", id }),
     dispose: () => {

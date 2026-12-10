@@ -323,6 +323,104 @@ describe("failure", () => {
   });
 });
 
+describe("a worker that never starts", () => {
+  /** A worker that is created, and fails or stays silent only afterwards: a file that did not load. */
+  function unstarted(says: "error" | "nothing") {
+    const workers: WorkerLike[] = [];
+    const create = () => {
+      const worker: WorkerLike = {
+        postMessage: (message) => {
+          if (message.type === "colour" && says === "error") queued.push(() => worker.onerror?.({ message: "could not load" }));
+        },
+        terminate: () => {},
+        onmessage: null,
+        onerror: null,
+      };
+      workers.push(worker);
+      return worker;
+    };
+    const queued: (() => void)[] = [];
+    return { create, workers, arrive: () => { while (queued.length) queued.shift()!(); } };
+  }
+
+  function four(runner: RunnerFactory, options: { timeoutMs?: number } = {}) {
+    const set = setUp({ runner, ...options });
+    const targets = [1, 2, 3, 4].map((content) => target(content));
+    set.ask(...targets);
+    return { ...set, targets };
+  }
+  const answerFallback = (set: ReturnType<typeof four>) => {
+    for (let n = 0; n < set.targets.length; n += 1) {
+      set.fallback.answer();
+      set.clock.run();
+    }
+  };
+
+  it("an error after creation sends every job to the fallback and charges none of them", () => {
+    const missing = unstarted("error");
+    const set = four(workerRunner(missing.create));
+    missing.arrive();
+    set.clock.run();
+    answerFallback(set);
+    expect(missing.workers).toHaveLength(1);
+    expect(set.targets.map((each) => each.state.delivered)).toEqual([[1], [2], [3], [4]]);
+    expect(set.targets.map((each) => each.state.unavailable)).toEqual([0, 0, 0, 0]);
+    expect(set.scheduler.stats()).toMatchObject({ failedKeys: 0, runner: "slices", delivered: 4 });
+    // The first job keeps both of its tries: one failure in the fallback does not exhaust it.
+    const late = target(9);
+    set.ask(late);
+    set.fallback.fail();
+    set.clock.run();
+    expect(late.state.unavailable).toBe(0);
+  });
+
+  it("negative control: treated as an ordinary crash, the same failure costs a group its colours", () => {
+    const missing = unstarted("error");
+    const ordinary: RunnerFactory = (events) => workerRunner(missing.create)({ ...events, crashed: (message) => events.crashed(message, false) });
+    const set = four(ordinary);
+    for (let n = 0; n < 3; n += 1) {
+      missing.arrive();
+      set.clock.run();
+    }
+    answerFallback(set);
+    expect(set.targets.reduce((sum, each) => sum + each.state.unavailable, 0)).toBe(1);
+  });
+
+  it("a worker that says nothing at all is given up the same way", () => {
+    vi.useFakeTimers();
+    try {
+      const mute = unstarted("nothing");
+      const set = four(workerRunner(mute.create), { timeoutMs: 1000 });
+      vi.advanceTimersByTime(1000);
+      set.clock.run();
+      answerFallback(set);
+      expect(set.targets.map((each) => each.state.delivered)).toEqual([[1], [2], [3], [4]]);
+      expect(set.scheduler.stats()).toMatchObject({ failedKeys: 0, runner: "slices" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("an error from a worker that had started is still the job's failure", () => {
+    const started = unstarted("error");
+    const set = four(workerRunner(() => {
+      const worker = started.create();
+      const post = worker.postMessage;
+      worker.postMessage = (message, transfer) => {
+        worker.onmessage?.({ data: { type: "build", build: "" } });
+        post(message, transfer);
+      };
+      return worker;
+    }));
+    for (let n = 0; n < 2; n += 1) {
+      started.arrive();
+      set.clock.run();
+    }
+    expect(set.targets[0].state.unavailable).toBe(1);
+    expect(set.scheduler.stats()).toMatchObject({ failedKeys: 1, crashes: 2 });
+  });
+});
+
 describe("what it holds", () => {
   it("lets go of every source array when it is disposed, and does nothing more afterwards", () => {
     const { ask, scheduler, cache, worker } = setUp();
