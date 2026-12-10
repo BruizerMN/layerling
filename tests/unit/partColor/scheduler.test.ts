@@ -402,6 +402,32 @@ describe("slow is not failed", () => {
   }));
 });
 
+describe("an idle worker", () => {
+  it("is ended after a quiet spell, not during one that work interrupts, and the next job makes another", () => {
+    vi.useFakeTimers();
+    try {
+      const { worker, ask, answer, scheduler } = setUp({ idleMs: 1000, timeoutMs: 600_000 });
+      ask(target(1));
+      answer();
+      vi.advanceTimersByTime(900);
+      ask(target(2));
+      vi.advanceTimersByTime(5000); // busy: not idle however long it takes
+      expect(worker.counts()).toEqual({ made: 1, disposed: 0 });
+      answer();
+      vi.advanceTimersByTime(1000);
+      expect(worker.counts()).toEqual({ made: 1, disposed: 1 });
+      expect(scheduler.stats()).toMatchObject({ runner: "none", idleStops: 1, crashes: 0, fallbackOnly: false });
+      const next = target(3);
+      ask(next);
+      answer();
+      expect(next.state.delivered).toEqual([3]);
+      expect(scheduler.stats()).toMatchObject({ runner: "worker", workersStarted: 2 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("a worker that never starts", () => {
   /** A worker that is created, and fails or stays silent only afterwards: a file that did not load. */
   function unstarted(says: "error" | "nothing") {

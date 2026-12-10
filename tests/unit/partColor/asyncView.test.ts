@@ -264,3 +264,13 @@ describe("colouring behind the view", () => {
     expect(() => check(view, [changed])).toThrow(/colours that are not its own/);
   });
 });
+
+describe("diagnostics", () => {
+  it("reports numbers only, and reading them changes nothing", async () => {
+    const { partColorDiagnostics } = await import("@/components/workplane/viewportShapeObjects");
+    const first = partColorDiagnostics();
+    (first.cache as { entries?: number }).entries = -1;
+    expect(partColorDiagnostics().cache).not.toEqual(first.cache);
+    expect(JSON.parse(JSON.stringify(partColorDiagnostics()))).toEqual(partColorDiagnostics());
+  });
+});

@@ -60,6 +60,8 @@ export type SchedulerOptions = {
   fallback: RunnerFactory;
   /** A worker silent for this long counts as failed and is replaced. The fallback has no limit. */
   timeoutMs?: number;
+  /** A worker with nothing to do for this long is ended, and its working memory with it. */
+  idleMs?: number;
   /** After this many crashes the fallback is used for the rest of the session. */
   maxCrashes?: number;
   later?: (work: () => void) => void;
@@ -74,6 +76,12 @@ export type SchedulerStats = {
   failedKeys: number;
   crashes: number;
   runner: "worker" | "slices" | "none";
+  /** No worker will be made again in this session. */
+  fallbackOnly: boolean;
+  workersStarted: number;
+  idleStops: number;
+  /** Why the runner was last replaced. */
+  lastCrash: string | null;
   delivered: number;
   rejectedStale: number;
   cancelled: number;
@@ -94,6 +102,10 @@ export class ColourScheduler {
   private sweeping = false;
   private pumping = false;
   private disposed = false;
+  private idle: ReturnType<typeof setTimeout> | null = null;
+  private workersStarted = 0;
+  private idleStops = 0;
+  private lastCrash: string | null = null;
   private counts = { crashes: 0, delivered: 0, rejectedStale: 0, cancelled: 0, completedWithoutTarget: 0 };
   /** For measurements: what each finished job took. */
   onTiming: ((timing: { queuedMs: number; prepareAndComputeMs: number; computeMs: number; inputBytes: number; outputBytes: number }) => void) | null = null;
@@ -183,7 +195,11 @@ export class ColourScheduler {
   }
 
   private pump() {
-    if (this.disposed || this.active || !this.queue.size) return;
+    if (this.disposed || this.active) return;
+    if (!this.queue.size) {
+      this.rest();
+      return;
+    }
     let best: Job | null = null;
     let bestPriority = Number.POSITIVE_INFINITY;
     for (const job of this.queue.values()) {
@@ -217,6 +233,7 @@ export class ColourScheduler {
       this.pumpLater();
       return;
     }
+    this.wake();
     const active: Active = { job, id: (this.nextId += 1), bytes: 0, startedAt: this.now(), sent: false, timeout: null, silentTicks: 0 };
     this.active = active;
     const [first] = job.targets.values();
@@ -268,6 +285,22 @@ export class ColourScheduler {
     }
   }
 
+  /** Nothing to do: the worker is ended if that stays so. The next job makes a new one. */
+  private rest() {
+    if (this.idle || this.runner?.kind !== "worker") return;
+    this.idle = setTimeout(() => {
+      this.idle = null;
+      this.runner?.dispose();
+      this.runner = null;
+      this.idleStops += 1;
+    }, this.options.idleMs ?? 60_000);
+  }
+
+  private wake() {
+    if (this.idle) clearTimeout(this.idle);
+    this.idle = null;
+  }
+
   private watch(active: Active) {
     active.timeout = setTimeout(() => {
       if (this.active !== active) return;
@@ -298,6 +331,7 @@ export class ColourScheduler {
     if (!this.fallbackOnly) {
       try {
         this.runner = this.options.runner(events);
+        if (this.runner.kind === "worker") this.workersStarted += 1;
         return;
       } catch {
         this.fallbackOnly = true;
@@ -311,6 +345,7 @@ export class ColourScheduler {
     this.runner?.dispose();
     this.runner = null;
     this.counts.crashes += 1;
+    this.lastCrash = message;
     if (wasWorker && (unusable || this.counts.crashes >= (this.options.maxCrashes ?? 3))) this.fallbackOnly = true;
     const active = this.active;
     if (!active) return;
@@ -387,6 +422,10 @@ export class ColourScheduler {
       inputBytesInFlight: this.active?.bytes ?? 0,
       failedKeys: this.failed.size,
       runner: this.runner?.kind ?? "none",
+      fallbackOnly: this.fallbackOnly,
+      workersStarted: this.workersStarted,
+      idleStops: this.idleStops,
+      lastCrash: this.lastCrash,
       ...this.counts,
     };
   }
@@ -400,6 +439,7 @@ export class ColourScheduler {
     for (const job of this.queue.values()) this.options.cache.unhold(job.key);
     this.queue.clear();
     this.holders.clear();
+    this.wake();
     this.runner?.dispose();
     this.runner = null;
     this.disposed = true;

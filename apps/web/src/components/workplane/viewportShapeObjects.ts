@@ -3361,6 +3361,17 @@ export function asyncPartColorStats() {
   return colourScheduler?.stats() ?? null;
 }
 
+/** How colouring is going, as numbers: for diagnosis and for checking a built application. Changes nothing. */
+export function partColorDiagnostics() {
+  return { enabled: asyncPartColors, queue: asyncPartColorStats(), cache: partColorCache.stats() };
+}
+declare global {
+  interface Window {
+    layerlingPartColorDiagnostics?: typeof partColorDiagnostics;
+  }
+}
+if (typeof window !== "undefined") window.layerlingPartColorDiagnostics = partColorDiagnostics;
+
 /** The input of one colouring as copies, made source by source. */
 export function* colourInputSteps(mesh: NonNullable<WorkplaneShape["importedMesh"]>, parts: WorkplaneShape[]): Generator<void, ColourInput | null> {
   const sources: SourceData[] = [];
