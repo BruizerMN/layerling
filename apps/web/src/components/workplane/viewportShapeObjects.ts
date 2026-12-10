@@ -4,6 +4,8 @@ import { DimmingRegistry } from "@/components/workplane/viewportDimming";
 import * as THREE from "three";
 import { acceleratedRaycast } from "three-mesh-bvh";
 import { groupDisplayMergeable, groupShowsPartColors } from "@/lib/groupColors";
+import { partColorCache } from "@/lib/partColor/contentCache";
+import { partColorKey, type PartColorEnvironment } from "@/lib/partColor/contentKey";
 import { colorByOwnership } from "@/lib/partColor/ownership";
 import { partColorSolids, type PartObjects } from "@/lib/partColor/sources";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
@@ -3100,6 +3102,7 @@ export function addMesh(
   const mesh = new THREE.Mesh(prepared, material);
   mesh.userData.shapeSurface = true;
   retainSharedShapeGeometry(mesh, prepared);
+  partColorCache.pin(mesh, prepared);
   retainSharedShapeMaterials(mesh, material);
   if (group.userData.acceleratedPicking !== false) {
     if (shape.edgeTreatments?.length) enableLazyMeshPicking(mesh, prepared);
@@ -3233,6 +3236,17 @@ export function getPreservedImportedMeshGeometry(shape: WorkplaneShape) {
 export const partColoredGeometryCache = new WeakMap<object, WeakMap<object, THREE.BufferGeometry | null>>();
 export const PART_COLOR_TRIANGLE_LIMIT = 300_000;
 
+/** What outside the shapes changes how a colour source looks (contentKey.ts). */
+const partColorEnvironment: PartColorEnvironment = {
+  get rulerInch() {
+    return rulerInchScale;
+  },
+  displayMeshReady(group) {
+    const known = displayGroupMeshes.get(group.id);
+    return Boolean(loadedManifoldRuntime() && known?.mesh && known.key === groupDisplayKey(group));
+  },
+};
+
 /**
  * The mesh of a group drawn as one body, with each exposed triangle coloured
  * by the source part whose surface contributes that boundary. The probe checks
@@ -3248,7 +3262,9 @@ export function getPartColoredMeshGeometry(shape: WorkplaneShape): THREE.BufferG
     partColoredGeometryCache.set(mesh, byParts);
   }
   if (byParts.has(parts)) return byParts.get(parts) ?? null;
-  const geometry = buildPartColoredMeshGeometry(mesh, parts);
+  // These objects are new here; their content may not be (a copy, a pasted object, a state come back to).
+  const key = partColorKey(mesh, parts, partColorCache.contents, partColorEnvironment);
+  const geometry = partColorCache.getOrCompute(key, () => buildPartColoredMeshGeometry(mesh, parts));
   byParts.set(parts, geometry);
   return geometry;
 }
