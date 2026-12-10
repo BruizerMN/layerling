@@ -85,7 +85,7 @@ describe("the object context (Build 0147, the development gate)", () => {
     expect(heard()).toBe(false);
   });
 
-  it("with the object handle one object's rows are published with notices, the surface says object, and the page's own panel is told to step aside", async () => {
+  it("with the object handle one object's rows are published, the surface says object, and the page's own panel is told to step aside", async () => {
     const { transport } = rig(["A"]);
     transport.deliver("inspector.watch", { watching: true, handles: ["tabs", "project", "empty", "tool", "nested", "multi", "object"] });
     expect(getSurfaceHandles().has("object")).toBe(true);
@@ -99,8 +99,8 @@ describe("the object context (Build 0147, the development gate)", () => {
     expect(rows.find((r) => r.id === "positionY")).toMatchObject({ cluster: "position", clusterIndex: 1 });
     expect(rows.find((r) => r.id === "width")).toMatchObject({ cluster: "size", clusterIndex: 1 });
     expect(rows.find((r) => r.id === "separateParts")?.type).toBe("action");
-    expect(context.notices).toEqual(objectNotices(make("box", "A")));
-    expect((context.notices as string[])[0]).toMatch(/Surface texture/);
+    expect(context.notices ?? []).toEqual(objectNotices(make("box", "A")));
+    expect(context.notices ?? []).toEqual([]);   // Package B: nothing is left to announce, so the field is omitted
   });
 
   it("without it one object stays with the page (the 0143 behavior): no rows, surface fallback", async () => {
@@ -139,10 +139,10 @@ describe("the object context (Build 0147, the development gate)", () => {
     expect(transport.of("inspector.ack")[2].payload.message).toMatch(/color/i);
   });
 
-  it("the native object context covers the 34 Tier 1 and 12 Tier 2 kinds; a kind's own card is named in a notice (Package A)", () => {
+  it("the native object context covers the 34 Tier 1 and 12 Tier 2 kinds; nothing is announced as not native (Package B)", () => {
     expect(NATIVE_TIER1_KINDS.length).toBe(34);
     expect(NATIVE_TIER2_KINDS.length).toBe(12);
-    expect(objectNotices(make("box", "x")).length).toBe(1);
-    expect(objectNotices(make("gridfinity", "x"))[0]).toContain("Surface texture");
+    expect(objectNotices(make("box", "x"))).toEqual([]);
+    expect(objectNotices(make("gridfinity", "x"))).toEqual([]);
   });
 });
