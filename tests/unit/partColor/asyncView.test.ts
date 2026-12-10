@@ -229,6 +229,28 @@ describe("colouring behind the view", () => {
     expect(merged()).toBe(true);
   });
 
+  it.each([
+    ["a bundle", { groupOperation: "bundle" as const }],
+    ["a group drawn as its separate parts", { multicolor: true }],
+  ])("a cut group inside %s gets its colours too", async (_name, over) => {
+    start();
+    const inner = await cut("inner");
+    const outer = { id: `outer-${inner.id}`, name: "outer", kind: "mesh", color: "#999999", x: 0, z: 0, elevation: 0, size: 60, width: inner.width! + 40, depth: inner.depth!, height: inner.height, rotation: 0, groupedShapes: [{ ...inner, x: -20 }, primitive("side", "box", { x: 25, width: 10, depth: 10, height: 10, locked: true })], ...over } as unknown as WorkplaneShape;
+    const innerColoured = () => {
+      let found = false;
+      view.shapeRecords.get(outer.id)!.object.traverse((node) => {
+        if ((node as { geometry?: { getAttribute?: (n: string) => unknown } }).geometry?.getAttribute?.("color")) found = true;
+      });
+      return found;
+    };
+    rebuildShapes(view, [outer], []);
+    await turns();
+    expect(innerColoured()).toBe(false);
+    await answerAll();
+    rebuildShapes(view, [outer], []);
+    expect(innerColoured()).toBe(true);
+  });
+
   it("negative control: colours put on a body whose shape has changed are caught", async () => {
     start();
     const shape = await cut("A");
