@@ -3348,6 +3348,14 @@ export function setPartColorDocument(name: () => string) {
   colourDocument = name;
 }
 
+const storeNames = new WeakMap<object, number>();
+let storeCount = 0;
+/** The same, from a document store: which store it is and how many times its document has been replaced. */
+export function setPartColorDocumentStore(store: { readonly replacements: number }) {
+  if (!storeNames.has(store)) storeNames.set(store, (storeCount += 1));
+  setPartColorDocument(() => `${storeNames.get(store)}:${store.replacements}`);
+}
+
 export function asyncPartColorStats() {
   return colourScheduler?.stats() ?? null;
 }
