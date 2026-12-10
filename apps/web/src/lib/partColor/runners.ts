@@ -5,6 +5,7 @@
 import { BUILD_ID, buildsDiffer } from "@/lib/buildStamp";
 import { colourSteps, inputBuffers, type ColourInput, type ColourOutput } from "@/lib/partColor/job";
 import type { FromColourWorker, ToColourWorker } from "@/lib/partColor/protocol";
+import { nextTurn } from "@/lib/partColor/turns";
 
 export type RunnerEvents = {
   result: (id: number, output: ColourOutput, computeMs: number) => void;
@@ -77,7 +78,7 @@ export const workerRunner = (create: () => WorkerLike): RunnerFactory => (events
 export const FALLBACK_SLICE_MS = 8;
 
 export const slicedRunner =
-  (later: (work: () => void) => void = (work) => void setTimeout(work, 0), now: () => number = () => performance.now()): RunnerFactory =>
+  (later: (work: () => void) => void = nextTurn, now: () => number = () => performance.now()): RunnerFactory =>
   (events) => {
     let current: number | null = null;
     return {

@@ -11,6 +11,7 @@ import { colourWorkerHandler } from "@/lib/partColor/protocol";
 import type { ColourRunner, RunnerEvents, RunnerFactory } from "@/lib/partColor/runners";
 import { slicedRunner, workerRunner, type WorkerLike } from "@/lib/partColor/runners";
 import { ColourScheduler, type ColourTarget } from "@/lib/partColor/scheduler";
+import { nextTurn } from "@/lib/partColor/turns";
 
 /** Work waiting for "later", run by the test. */
 function turns() {
@@ -321,6 +322,31 @@ describe("failure", () => {
     expect(broken.state.unavailable).toBe(1);
     expect(scheduler.stats()).toMatchObject({ active: 0, queued: 0 });
     warned.mockRestore();
+  });
+});
+
+describe("turns on the page's own thread", () => {
+  const settle = () => new Promise<void>((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => (port1.close(), resolve());
+    port2.postMessage(null);
+  });
+
+  it.each([[false, 0], [true, 3]])("a page hidden: %s - runs %i of 3 turns while timers do not fire", async (hidden, run) => {
+    vi.stubGlobal("document", { hidden });
+    vi.useFakeTimers();
+    try {
+      const order: number[] = [];
+      [1, 2, 3].forEach((n) => nextTurn(() => order.push(n)));
+      expect(order).toEqual([]); // never at once: always a later turn
+      await settle();
+      expect(order).toEqual([1, 2, 3].slice(0, run));
+      vi.runAllTimers();
+      expect(order).toEqual([1, 2, 3]);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 });
 

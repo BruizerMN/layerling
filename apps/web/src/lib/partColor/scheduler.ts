@@ -17,6 +17,7 @@ import type { PartColorCache } from "@/lib/partColor/contentCache";
 import type { PartColorKey } from "@/lib/partColor/contentKey";
 import { byteLengthOf, inputBuffers, outputBuffers, type ColourInput, type ColourOutput } from "@/lib/partColor/job";
 import type { ColourRunner, RunnerFactory } from "@/lib/partColor/runners";
+import { nextTurn } from "@/lib/partColor/turns";
 
 export type ColourTarget = {
   /** Identifies the view object that wants the colours; releasing it withdraws the wish. */
@@ -101,7 +102,7 @@ export class ColourScheduler {
   private readonly now: () => number;
 
   constructor(private readonly options: SchedulerOptions) {
-    this.later = options.later ?? ((work) => void setTimeout(work, 0));
+    this.later = options.later ?? nextTurn;
     this.now = options.now ?? (() => performance.now());
   }
 
