@@ -12,6 +12,7 @@
     "An op is added here first; a new row never needs a new op.",
     "Stage 1b: inspector.surface describes the Inspector's whole-panel contexts (project, empty, tool, nested, multi, or fallback = the page still shows one object's rows). inspector.watch.handles names the contexts the host presents; the page renders nothing for those. inspector.act is applied in the same queue as edits (so inspector.flush covers it) and answered inspector.actAck; multi.* acts name the selection they were shown for (objectIds) and are answered gone when it has changed.",
     "Stage 3A (Build 0150), continuous edits: a gesture change carrying an absolute input (pixels or a numeric value) is applied to the object as it was at `begin`; a change with `dir` is a step on the object as it is. A not-yet-started absolute change may be replaced by a newer one of the same gesture and is then answered `superseded`, as is anything arriving after the gesture was ended or cancelled (neither is a failed edit). The page ends a gesture itself, keeping what was applied, when the object or the context changes under it, when another edit or command arrives, or when no traffic arrives for 8 s; later messages for it are answered `interrupted`. Cancel restores the dragged object only, and only when nothing else has changed it.",
+    "Package A (Build 0171), sliders: a number row with a slider carries `slider` {min, max, step, value} in the field units; rows without it take numbers only (Position, Size and the pivot). A slider drag is a gesture whose changes carry `position`; the page applies the slider grid, the snap grid on long length sliders and the gap, and puts the object back exactly when the knob returns to where it began. Rotation rows are no longer a cluster.",
     "Stage 2 (Build 0147): handles may include 'object': the page then publishes the selected object's rows (general, group, properties, position, rotation, pivot and the deformation sections taper, twist, slope, narrow) in inspector.context with notices (what is not native yet) and sends surface kind 'object'; without it one object stays 'fallback' (the page's own Inspector). Rows may carry cluster/clusterIndex (axes of one measure: position, size, rotation, pivot). Row type 'action' is a button invoked with op 'action'. A color row takes setValue text and the page validates six hexadecimal digits."
   ],
   "hostToPage": {
@@ -38,6 +39,7 @@
         "baseline": "number?",
         "gesture": "object?",
         "pixels": "number?",
+        "position": "number?",
         "follows": "int?"
       }
     },
@@ -190,7 +192,8 @@
       "defaultValue",
       "resettable",
       "cluster",
-      "clusterIndex"
+      "clusterIndex",
+      "slider"
     ]
   },
   "RowState": {
@@ -203,7 +206,8 @@
       "shown",
       "editText",
       "resettable",
-      "formula"
+      "formula",
+      "slider"
     ],
     "notes": "inspector.values rows must carry id; the row of an inspector.ack does not (rowId is in the ack)."
   },

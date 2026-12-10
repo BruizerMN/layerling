@@ -4,9 +4,10 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { InspectorEngine, type InvokeRequest, type RowDescriptor } from "@/lib/inspector/engine";
 import { inspectorPatchFor } from "@/lib/inspector/updatePatch";
 import { loadTextFonts } from "@/lib/textFonts";
+import { setManifoldAssetBase } from "@/lib/editorMeshCore";
 import type { WorkplaneShape } from "@/types/layerling";
 import { FakeEditor } from "./helpers/inspectorFakeEditor";
-import { corpus } from "./helpers/inspectorCorpus";
+import { corpus, corpusTier2 } from "./helpers/inspectorCorpus";
 
 /**
  * ENGINE PARITY (Build 0147): the native bridge's engine, driven with the same inputs a person gave the REAL React Inspector in the golden capture
@@ -22,6 +23,9 @@ const NO_ENGINE_ROW: Record<string, string> = {
   "Properties|Keep proportions": "viewport proportion lock: engine row keepProportions (covered by the toggle test), not a patch of the object",
   "Taper|Keep proportions": "same row as taperKeepProportions? no: see TAPER below",
 };
+
+/** Controls of a kind's own card (Gridfinity Compartments, bent tube Segments): Stage 4 content, named by the native pane's notice. Key: kind|control. */
+const STAGE4_CARD_CONTROLS = new Set(["gridfinity||Columns", "gridfinity||Rows", "bentTube||Straight length", "bentTube||Bend angle", "bentTube||Bend radius", "bentTube||Roll angle", "bentTube||Add segment", "bentTube||Remove segment"]);
 
 /** REVIEWED exceptions: a difference between the golden and the engine that is the golden's artifact, not a behavior to match. Key: scenario|control prefix. */
 const EXPECTED_DIFFERENCES: Record<string, string> = {
@@ -50,17 +54,20 @@ function envFor(editor: Recorder, sc: { group?: boolean; canSeparateParts?: bool
 
 const clean = (v: unknown) => JSON.parse(JSON.stringify(v, (_k, x) => (typeof x === "number" && !Number.isFinite(x) ? String(x) : x === undefined ? null : x)));
 
+const ordered = (v: unknown) => JSON.stringify(v, (_k, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a.localeCompare(b))) : x));
+
 describe("engine parity with the golden React Inspector", () => {
-  beforeAll(async () => { await loadTextFonts(); });
+  // The golden was captured under jsdom, where the geometry kernel is asked for and never arrives (gridfinity then measures its plain stand-in). The same conditions here: a base URL that parses and serves nothing.
+  beforeAll(async () => { setManifoldAssetBase("http://localhost/"); await loadTextFonts(); });
   it("every recorded interaction makes the same change through the engine", async () => {
     expect(existsSync(GOLDEN)).toBe(true);
-    const golden = JSON.parse(readFileSync(GOLDEN, "utf8")).scenarios as Record<string, { interactions: any[]; snapshot: any[] }>;
+    const golden = { ...JSON.parse(readFileSync(GOLDEN, "utf8")).scenarios, ...JSON.parse(readFileSync(path.resolve(__dirname, "../golden/inspector/react-tier2-067197eb3.json"), "utf8")).scenarios } as Record<string, { interactions: any[]; snapshot: any[] }>;
     const exceptionsPath = path.resolve(__dirname, "../golden/inspector/exceptions.json");
     const exceptions: Record<string, string> = existsSync(exceptionsPath) ? JSON.parse(readFileSync(exceptionsPath, "utf8")) : {};
     const problems: string[] = [];
     let compared = 0, skipped = 0;
     const skippedControls = new Map<string, number>();
-    for (const sc of corpus()) {
+    for (const sc of [...corpus(), ...corpusTier2()] as ReturnType<typeof corpus>) {
       if (exceptions[sc.id]) continue;
       const g = golden[sc.id];
       expect(g, `golden has ${sc.id}`).toBeTruthy();
@@ -91,8 +98,15 @@ describe("engine parity with the golden React Inspector", () => {
         else if (it.type === "toggle") {
           row = rows.find((r) => r.section === section && r.label === label) ?? rows.find((r) => r.label === label);
           request = { op: "toggle", value: !row?.value };
+        } else if (it.type === "select") {
+          const name = label.slice("select ".length);
+          // the recorded name of a drop-down runs on into its options and help text: the row is the select whose label and first option it starts with, longest label first
+          const selects = rows.filter((r) => r.type === "select" && name.startsWith(r.label + (r.options?.[0]?.label ?? ""))).sort((x, y) => y.label.length - x.label.length);
+          row = selects.find((r) => r.section === section) ?? selects[0];
+          request = { op: "choose", value: String(it.input).slice("choose ".length) };
         } else if (it.type === "range") {
-          row = rows.find((r) => r.section === section && r.label === label);
+          // the cards without a title (vase, gridfinity) show Properties rows
+          row = rows.find((r) => r.section === section && r.label === label) ?? (String(it.control).startsWith("|") ? rows.find((r) => r.section === "properties" && r.label === label) : undefined);
           if (row) {
             const typed = /^type (.*) (\+ leave|\+ Enter)$/.exec(it.input);
             if (typed) request = { op: "setValue", text: typed[1], openedWith: row.editText ?? null };
@@ -108,7 +122,7 @@ describe("engine parity with the golden React Inspector", () => {
             else if (it.input === "type 8 + Escape") request = null;      // Escape discards: nothing is sent
           }
         }
-        if (!row) { skipped++; skippedControls.set(`${it.type} ${it.control}`, (skippedControls.get(`${it.type} ${it.control}`) ?? 0) + 1); if (it.calls.length) problems.push(`${sc.id} | ${it.control} | ${it.input}: no engine row for a control that made ${it.calls.length} call(s)`); continue; }
+        if (!row) { skipped++; skippedControls.set(`${it.type} ${it.control}`, (skippedControls.get(`${it.type} ${it.control}`) ?? 0) + 1); if (it.calls.length && !STAGE4_CARD_CONTROLS.has(`${sc.shape.kind}|${it.control}`)) problems.push(`${sc.id} | ${it.control} | ${it.input}: no engine row for a control that made ${it.calls.length} call(s)`); continue; }
         compared++;
         // What the React Inspector's changes become once the viewport's wrapper has made them real (the same function the engine uses).
         const expected = it.calls.filter((c: any) => c.patch).map((c: any) => clean(inspectorPatchFor(sc.shape, c.patch, c.options ?? undefined, { proportionLock: false, resizeAnchor: null })));
@@ -123,7 +137,8 @@ describe("engine parity with the golden React Inspector", () => {
           await engine.invoke({ opId: "p", seq: 1, objectIds: [sc.shape.id], rowId: row.id, ...request } as InvokeRequest);
         }
         const got = editor.updates.map((u) => u.patch);
-        const same = JSON.stringify(got) === JSON.stringify(expected) && JSON.stringify(editor.actions) === JSON.stringify(expectedActions);
+        // key order inside a settings object (vase) is not a difference: the same keys and values are
+        const same = ordered(got) === ordered(expected) && JSON.stringify(editor.actions) === JSON.stringify(expectedActions);
         if (!same) problems.push(`${sc.id} | ${it.control} | ${it.input}\n   golden  ${JSON.stringify(expected)} ${JSON.stringify(expectedActions)}\n   engine  ${JSON.stringify(got)} ${JSON.stringify(editor.actions)}`);
       }
     }
