@@ -161,6 +161,6 @@ describe("the object context (Build 0147, the development gate)", () => {
     expect(NATIVE_TIER1_KINDS.length).toBe(34);
     expect(NATIVE_TIER2_KINDS.length).toBe(12);
     expect(objectNotices(make("box", "x")).length).toBe(1);
-    expect(objectNotices(make("gridfinity", "x"))[0]).toContain("Compartments");
+    expect(objectNotices(make("gridfinity", "x"))[0]).toContain("Surface texture");
   });
 });

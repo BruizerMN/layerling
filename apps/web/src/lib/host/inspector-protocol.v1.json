@@ -41,7 +41,8 @@
         "gesture": "object?",
         "pixels": "number?",
         "position": "number?",
-        "follows": "int?"
+        "follows": "int?",
+        "values": "object?"
       }
     },
     "inspector.flush": {
@@ -153,19 +154,29 @@
     "select",
     "text",
     "color",
-    "action"
+    "action",
+    "note",
+    "multiline"
   ],
   "sections": [
     "general",
     "group",
+    "qr",
+    "sbc",
     "properties",
+    "text",
+    "compartments",
+    "segments",
+    "holes",
     "position",
     "rotation",
     "pivot",
     "taper",
     "twist",
     "slope",
-    "narrow"
+    "narrow",
+    "wrap",
+    "report"
   ],
   "contextKinds": [
     "none",
@@ -197,7 +208,11 @@
       "cluster",
       "clusterIndex",
       "slider",
-      "busy"
+      "busy",
+      "sectionTitle",
+      "tone",
+      "confirm",
+      "sheet"
     ]
   },
   "RowState": {

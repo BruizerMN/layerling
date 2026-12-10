@@ -8,7 +8,7 @@ import { shapeWithParametricSource } from "@/lib/workplaneShapes";
 import { getSessionSectionOpen, setSessionSectionOpen, subscribeSessionSections } from "@/lib/inspectorCards";
 
 // The one object's own sections use the very names the page's panels use, so opening or closing one is the same session state in both (Build 0149).
-const SECTION_NAMES = ["project.general", "object.general", "object.info", "object.group", "properties", "position", "rotation", "taper", "twist", "slope", "narrow"];
+const SECTION_NAMES = ["project.general", "object.general", "object.info", "object.group", "properties", "position", "rotation", "taper", "twist", "slope", "narrow", "qr", "sbc", "text", "compartments", "segments", "holes", "wrap", "report"];
 import type { WorkplaneShape } from "@/types/layerling";
 import type { NestedFocusCardData } from "@/lib/objectsFocus";
 
@@ -90,6 +90,7 @@ export class NativeInspector {
   private surfaceRev = 0;
   private surfaceKey = "";
   private offSurface: (() => void) | null = null;
+  private lit = "";
   /** The nested object last shown: a rename typed there must still reach IT when the focus has moved on by the time the act arrives (writes are addressed, not tied to the selection). */
   private lastNested: NonNullable<ReturnType<SurfaceEnv["getNested"]>> | null = null;
 
@@ -188,7 +189,7 @@ export class NativeInspector {
       ...(payload.text !== undefined ? { text: payload.text } : {}), ...(payload.value !== undefined ? { value: payload.value } : {}),
       ...(payload.dir !== undefined ? { dir: payload.dir } : {}), ...(payload.modifiers ? { modifiers: payload.modifiers } : {}),
       ...(payload.openedWith !== undefined ? { openedWith: payload.openedWith } : {}), ...(payload.baseline !== undefined ? { baseline: payload.baseline } : {}),
-      ...(payload.gesture ? { gesture: payload.gesture } : {}), ...(payload.pixels !== undefined ? { pixels: payload.pixels } : {}), ...(payload.position !== undefined ? { position: payload.position } : {}), ...(payload.follows !== undefined ? { follows: payload.follows } : {}),
+      ...(payload.gesture ? { gesture: payload.gesture } : {}), ...(payload.pixels !== undefined ? { pixels: payload.pixels } : {}), ...(payload.position !== undefined ? { position: payload.position } : {}), ...(payload.follows !== undefined ? { follows: payload.follows } : {}), ...(payload.values !== undefined ? { values: payload.values } : {}),
     };
     return this.engine.invoke(request).then((ack) => {
       this.sendAck(ack);
@@ -226,6 +227,13 @@ export class NativeInspector {
     const native = !this.handles || nativeObjectSupported(inspected);
     const palette = this.surface?.colors.palette ?? [];
     const rows = (kind === "single" && !blocked && native ? this.engine.describe(ids[0]) ?? [] : []).map((row) => (row.type === "color" && palette.length ? { ...row, options: palette.map((value) => ({ value, label: value })) } : row));
+    // The Workspace lights up the bent tube segment the rows are about, and nothing once they are gone.
+    const segment = rows.length && kind === "single" ? this.engine.segmentOf(ids[0]) : null;
+    const lit = segment === null ? "" : `${ids[0]}\u0000${segment}`;
+    if (lit !== this.lit) {
+      this.env.highlightSegment?.(segment === null ? this.lit.split("\u0000")[0] : ids[0], segment);
+      this.lit = lit;
+    }
     const notices = this.handles && shape && !blocked && native ? objectNotices(inspected as typeof shape) : [];
     const structureKey = JSON.stringify([kind, ids, rows.map(rowStructure), notices]);
     if (whole || structureKey !== this.structureKey) {

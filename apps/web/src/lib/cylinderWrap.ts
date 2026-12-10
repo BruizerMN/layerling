@@ -1,3 +1,6 @@
+import { bodyLocked } from "@/lib/shapeLock";
+import { isNonSolidShape } from "@/lib/workplaneShapes";
+import type { WorkplaneShape } from "@/types/layerling";
 /**
  * Wrapping a flat body around a cylinder (#106): what lies flat on the plate,
  * as seen from above, stands up on the wall of a cylinder about the vertical.
@@ -169,4 +172,9 @@ function cutFace(vertices: CylinderWrapVec3[], face: [number, number, number], c
   const ab = pointOnEdge(a, b);
   const ca = pointOnEdge(c, a);
   return [[a, ab, ca], [ab, b, c], [ab, c, ca]];
+}
+
+/** A shape that is wrapped already is a mesh of the wrapped thing: wrapping that again gave nonsense (#329). */
+export function canWrapAroundCylinder(shape: WorkplaneShape | null | undefined) {
+  return Boolean(shape && !bodyLocked(shape) && !shape.cylinderWrap && shape.groupOperation !== "bundle" && !isNonSolidShape(shape));
 }

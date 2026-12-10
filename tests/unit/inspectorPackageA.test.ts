@@ -46,7 +46,7 @@ describe("a socket preset with screw holes", () => {
 describe("what the native Inspector presents", () => {
   it("every Tier 2 kind, with its card named when it has one", () => {
     for (const sc of corpusTier2()) expect(nativeObjectSupported(sc.shape), sc.id).toBe(true);
-    expect(objectNotices(makeShape("gridfinity"))[0]).toContain("Compartments");
+    expect(objectNotices(makeShape("gridfinity"))[0]).toContain("Surface texture");
   });
   it("not an object whose card is its content", () => {
     expect(nativeObjectSupported(makeShape("mesh", { layeredIcon: {} } as any))).toBe(false);

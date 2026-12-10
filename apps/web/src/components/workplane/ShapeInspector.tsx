@@ -7717,43 +7717,13 @@ export function SurfaceTextureCard({
   );
 }
 
-function BentTubeSegmentsCard({
-  shape,
-  workspace,
-  locked,
-  onUpdate,
-  onInteractionActiveChange,
-  onSegmentChange,
-}: {
-  shape: WorkplaneShape;
-  workspace: WorkplaneWorkspaceSettings;
-  locked: boolean;
-  onUpdate: ShapeInspectorUpdate;
-  onInteractionActiveChange?: (active: boolean) => void;
-  onSegmentChange?: (shapeId: string, segment: number | null) => void;
-}) {
-  const [open, setOpen] = useInspectorSection("bentTube", true, false);
-  const [selected, setSelected] = useState(0);
+/** The Segments card's rows and its two commands, for the page's card and the native Inspector alike. `selected` is which segment the rows are about (view state). */
+export function bentTubeSegmentRows(shape: WorkplaneShape, selected: number, setSelected: (index: number) => void, onUpdate: ShapeInspectorUpdate) {
   const fields = normalizedBentTubeFields(shape);
   const segments = fields.bentTubeSegments;
   const index = Math.min(selected, segments.length - 1);
   const segment = segments[index];
   const minRadius = minBentTubeBendRadius(fields.bentTubeProfile, fields.bentTubeSize, fields.bentTubeQuality);
-  const selfIntersectionKey = JSON.stringify([fields.bentTubeProfile, fields.bentTubeSize, fields.bentTubeQuality, segments]);
-  const selfIntersects = useMemo(() => {
-    const [bentTubeProfile, bentTubeSize, bentTubeQuality, bentTubeSegments] = JSON.parse(selfIntersectionKey);
-    return bentTubeSelfIntersects({ bentTubeProfile, bentTubeSize, bentTubeQuality, bentTubeSegments });
-  }, [selfIntersectionKey]);
-
-  useEffect(() => setSelected(0), [shape.id]);
-
-  // While the card is open, the chosen segment is lit up on the tube itself.
-  const shapeId = shape.id;
-  useEffect(() => {
-    onSegmentChange?.(shapeId, open ? index : null);
-    return () => onSegmentChange?.(shapeId, null);
-  }, [index, onSegmentChange, open, shapeId]);
-
   const writeSegments = (next: typeof segments) => onUpdate(bentTubeParameterPatch(shape, { bentTubeSegments: next }));
   const changeSegment = (changes: Partial<(typeof segments)[number]>) => {
     writeSegments(segments.map((entry, position) => (position === index ? { ...entry, ...changes } : entry)));
@@ -7805,6 +7775,52 @@ function BentTubeSegmentsCard({
     },
   ];
 
+  const add = () => {
+    const added = { length: 20, bendAngle: 0, bendRadius: segment.bendRadius, roll: 0 };
+    writeSegments([...segments.slice(0, index + 1), added, ...segments.slice(index + 1)]);
+    setSelected(index + 1);
+  };
+  const remove = () => {
+    writeSegments(segments.filter((_entry, position) => position !== index));
+    setSelected(Math.max(0, index - 1));
+  };
+  return { fields, segments, index, properties, add, remove, canAdd: segments.length < MAX_BENT_TUBE_SEGMENTS, canRemove: segments.length > 1 };
+}
+
+function BentTubeSegmentsCard({
+  shape,
+  workspace,
+  locked,
+  onUpdate,
+  onInteractionActiveChange,
+  onSegmentChange,
+}: {
+  shape: WorkplaneShape;
+  workspace: WorkplaneWorkspaceSettings;
+  locked: boolean;
+  onUpdate: ShapeInspectorUpdate;
+  onInteractionActiveChange?: (active: boolean) => void;
+  onSegmentChange?: (shapeId: string, segment: number | null) => void;
+}) {
+  const [open, setOpen] = useInspectorSection("bentTube", true, false);
+  const [selected, setSelected] = useState(0);
+  const { fields, segments, index, properties, add, remove, canAdd, canRemove } = bentTubeSegmentRows(shape, selected, setSelected, onUpdate);
+  const selfIntersectionKey = JSON.stringify([fields.bentTubeProfile, fields.bentTubeSize, fields.bentTubeQuality, segments]);
+  const selfIntersects = useMemo(() => {
+    const [bentTubeProfile, bentTubeSize, bentTubeQuality, bentTubeSegments] = JSON.parse(selfIntersectionKey);
+    return bentTubeSelfIntersects({ bentTubeProfile, bentTubeSize, bentTubeQuality, bentTubeSegments });
+  }, [selfIntersectionKey]);
+
+  useEffect(() => setSelected(0), [shape.id]);
+
+  // While the card is open, the chosen segment is lit up on the tube itself.
+  const shapeId = shape.id;
+  useEffect(() => {
+    onSegmentChange?.(shapeId, open ? index : null);
+    return () => onSegmentChange?.(shapeId, null);
+  }, [index, onSegmentChange, open, shapeId]);
+
+
   return (
     <div className={`property-card ${open ? "" : "collapsed"}`}>
       <button
@@ -7824,23 +7840,16 @@ function BentTubeSegmentsCard({
             <button
               className="inspector-action-button"
               type="button"
-              disabled={locked || segments.length >= MAX_BENT_TUBE_SEGMENTS}
-              onClick={() => {
-                const added = { length: 20, bendAngle: 0, bendRadius: segment.bendRadius, roll: 0 };
-                writeSegments([...segments.slice(0, index + 1), added, ...segments.slice(index + 1)]);
-                setSelected(index + 1);
-              }}
+              disabled={locked || !canAdd}
+              onClick={add}
             >
               {t("bentTube.addSegment")}
             </button>
             <button
               className="inspector-action-button"
               type="button"
-              disabled={locked || segments.length <= 1}
-              onClick={() => {
-                writeSegments(segments.filter((_entry, position) => position !== index));
-                setSelected(Math.max(0, index - 1));
-              }}
+              disabled={locked || !canRemove}
+              onClick={remove}
             >
               {t("bentTube.removeSegment")}
             </button>
@@ -7878,31 +7887,11 @@ const GRIDFINITY_LABEL_SIDE_OPTIONS: Array<{ value: GridfinityWall; label: Messa
  * divider each way and its slider that moves it, and menus for the row and the column that pick the compartment whose
  * label the rows under them set. Shown on every bin with room for dividers, so a bin of one compartment can be divided here.
  */
-function GridfinityCompartmentsCard({
-  shape,
-  workspace,
-  locked,
-  defaults,
-  onUpdate,
-  onInteractionActiveChange,
-}: {
-  shape: WorkplaneShape;
-  workspace: WorkplaneWorkspaceSettings;
-  locked: boolean;
-  /** What the counts, the thickness and the height are on a bin made new, for the reset arrows beside them. */
-  defaults?: PropertyDefaultValues | null;
-  onUpdate: ShapeInspectorUpdate;
-  onInteractionActiveChange?: (active: boolean) => void;
-}) {
-  const [open, setOpen] = useInspectorSection("gridfinityCompartments", true);
-  const [chosen, setChosen] = useState({ x: 0, z: 0, row: 0, column: 0 });
-
-  useEffect(() => setChosen({ x: 0, z: 0, row: 0, column: 0 }), [shape.id]);
-
+/** The Compartments card's rows, for the page's card and the native Inspector alike; null when the bin takes no dividers. `chosen` is which divider and compartment the rows are about (view state). */
+export function gridfinityCompartmentRows(shape: WorkplaneShape, chosen: { x: number; z: number; row: number; column: number }, choose: (changes: Partial<{ x: number; z: number; row: number; column: number }>) => void, defaults: PropertyDefaultValues | null | undefined, onUpdate: ShapeInspectorUpdate): { properties: ShapePropertyConfig[]; cardDefaults: PropertyDefaultValues | null | undefined } | null {
   const fields = { ...shape, depth: shapeOverallFootprintDimensions(shape).depth };
   if (!gridfinityDividerFits(fields)) return null;
   const compartments = gridfinityCompartments(fields);
-  const choose = (changes: Partial<typeof chosen>) => setChosen((current) => ({ ...current, ...changes }));
   const counts = { x: gridfinityCompartmentCount(fields, "x"), z: gridfinityCompartmentCount(fields, "z") };
   // The reset arrow gives the divider height saved as the default, held to this bin's full height, or the full height when none is saved.
   const fullHeight = gridfinityDividerHeight({ ...fields, gridfinityDividerHeight: undefined });
@@ -8014,6 +8003,34 @@ function GridfinityCompartmentsCard({
       }
     }
   }
+
+  return { properties, cardDefaults };
+}
+
+function GridfinityCompartmentsCard({
+  shape,
+  workspace,
+  locked,
+  defaults,
+  onUpdate,
+  onInteractionActiveChange,
+}: {
+  shape: WorkplaneShape;
+  workspace: WorkplaneWorkspaceSettings;
+  locked: boolean;
+  /** What the counts, the thickness and the height are on a bin made new, for the reset arrows beside them. */
+  defaults?: PropertyDefaultValues | null;
+  onUpdate: ShapeInspectorUpdate;
+  onInteractionActiveChange?: (active: boolean) => void;
+}) {
+  const [open, setOpen] = useInspectorSection("gridfinityCompartments", true);
+  const [chosen, setChosen] = useState({ x: 0, z: 0, row: 0, column: 0 });
+
+  useEffect(() => setChosen({ x: 0, z: 0, row: 0, column: 0 }), [shape.id]);
+
+  const built = gridfinityCompartmentRows(shape, chosen, (changes) => setChosen((current) => ({ ...current, ...changes })), defaults, onUpdate);
+  if (!built) return null;
+  const { properties, cardDefaults } = built;
 
   return (
     <div className={`property-card ${open ? "" : "collapsed"}`}>

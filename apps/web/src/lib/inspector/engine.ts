@@ -6,6 +6,7 @@ import { placementRows } from "@/lib/inspector/placementRows";
 import { deformationRows } from "@/lib/inspector/deformationRows";
 import { NUMERIC_ENTRY_ONLY_IDS, sliderEntry, sliderStepped } from "@/lib/inspector/slider";
 import { generalRows, type ActionRowConfig } from "@/lib/inspector/generalRows";
+import { cardRows, type CardActionConfig, type CardRowConfig, type MultilineRowConfig, type SheetSpec } from "@/lib/inspector/cardRows";
 import { inspectorPatchFor, type InspectorUpdateContext } from "@/lib/inspector/updatePatch";
 import { displayShapeName, renamedShapeName } from "@/lib/shapeCatalog";
 import { holdsShapeLock } from "@/lib/shapeLock";
@@ -25,8 +26,10 @@ import type { WorkplaneShape, WorkplaneWorkspaceSettings } from "@/types/layerli
  * arrived, so two quick edits can never be computed from the same base.
  */
 
-export type RowSection = "general" | "group" | "properties" | "position" | "rotation" | "pivot" | "taper" | "twist" | "slope" | "narrow";
-export type RowType = "number" | "toggle" | "select" | "text" | "color" | "action";
+export type RowSection = "general" | "group" | "qr" | "sbc" | "properties" | "text" | "compartments" | "segments" | "holes" | "position" | "rotation" | "pivot" | "taper" | "twist" | "slope" | "narrow" | "wrap" | "report";
+export type RowType = "number" | "toggle" | "select" | "text" | "color" | "action" | "note" | "multiline";
+/** The order the sections come in; rows keep their own order within a section. */
+const SECTION_ORDER: readonly RowSection[] = ["general", "group", "qr", "sbc", "properties", "text", "compartments", "segments", "holes", "position", "rotation", "pivot", "taper", "twist", "slope", "narrow", "wrap", "report"];
 
 /** The editor's side of an update: it applies the patch to the CURRENT state (not a render snapshot) and keeps the selection as it is. */
 export interface UpdateOutcome {
@@ -54,6 +57,10 @@ export interface InspectorEnv {
   updateShape(id: string, patch: Partial<WorkplaneShape>): UpdateOutcome;
   /** Package B: called BEFORE the wait for a rebuild of `base` (L1 dependency ticket). Without it the late patch goes through `updateShape` (tests). */
   beginDeferred?(base: WorkplaneShape): DeferredWrite;
+  /** Package B: the editor's own card commands (wrap, name tags, QR code...) for one object. They go through the L1 boundary and say what became of them. */
+  card?(id: string, name: string, args?: unknown): UpdateOutcome | Promise<UpdateOutcome | "superseded">;
+  /** Package B: light up a bent tube segment in the Workspace (null: none). */
+  highlightSegment?(id: string, index: number | null): void;
   /** Package B: which object rows are waiting for a result, whenever that set changes. */
   pendingChanged?(pending: ReadonlyArray<{ objectId: string; rowId: string }>): void;
   /** A rebuild that has not answered in this time is reported failed and its late result is dropped. */
@@ -126,6 +133,11 @@ export interface RowDescriptor {
   // number | select | toggle with a default of its own
   defaultValue?: number | boolean | string;
   resettable?: boolean;
+  /** Package B: the heading of a card's section; a warning note; the confirm label of a multiline row; the sheet an action opens. */
+  sectionTitle?: string;
+  tone?: "warning";
+  confirm?: string;
+  sheet?: SheetSpec;
   /** Package B: an edit of this row is being built; the host shows it as pending. */
   busy?: boolean;
   /** Package A: the number row has a slider, in the field units: its range, step and where the knob is (inside the range even when a larger number was typed). */
@@ -164,6 +176,8 @@ export interface InvokeRequest {
   position?: number;
   /** A step: the seq of the host's previous edit of this row that it was made on top of, sent while that edit is unanswered. */
   follows?: number;
+  /** Package B: an action confirmed in a sheet carries the sheet's fields. */
+  values?: Record<string, string | number | boolean>;
 }
 
 /**
@@ -243,6 +257,8 @@ interface Gesture {
   cancelRequested?: boolean;
   /** A row the editor can only rebuild as a whole (a revolve, a sketch fill): the newest value, written when the drag ends. */
   onRelease?: Partial<WorkplaneShape> | null;
+  /** A card row written by its own command when the drag ends (group holes). */
+  release?: (() => unknown) | null;
 }
 
 /** A drag value that may be replaced by a newer one while it waits: an absolute input (pointer distance or value), never a step. */
@@ -265,10 +281,14 @@ interface EngineRow {
   id: string;
   type: RowType;
   section: RowSection;
-  config: ShapePropertyConfig | ActionRowConfig;
+  config: ShapePropertyConfig | ActionRowConfig | CardRowConfig;
   numeric?: NumericRow;
   enabled: boolean;
   defaultValue?: number | boolean | string;
+  /** A card row: its section heading, a drag written on release, a plain number field. */
+  title?: string;
+  onRelease?: boolean;
+  noSlider?: boolean;
   /** No formula is remembered: position at the edges (a formula is written for the middle) and the vase's own cards, as in the React Inspector. */
   noFormula?: boolean;
 }
@@ -285,6 +305,7 @@ export class InspectorEngine {
   private waiting: { request: InvokeRequest; superseded: boolean } | null = null;
   private disposed = false;
   private pending = new Map<string, { objectId: string; rowId: string }>();
+  private drafts = new Map<string, Record<string, unknown>>();
   /** The set of rows waiting for a result changed (the bridge publishes it). */
   onPending: (() => void) | null = null;
   /** Package A: Inspector view state, not document state: which middle section of a loft the section rows show, per object. */
@@ -294,16 +315,23 @@ export class InspectorEngine {
     this.env = env;
   }
 
-  /** Another object is shown: view state starts over, as the page's Inspector does. */
+  /** Another object is shown: view state and unapplied card settings start over, as in the page's Inspector. Nothing of one object is ever applied to another. */
   resetView() {
     this.loftSections.clear();
+    this.drafts.clear();
+  }
+
+  /** Which segment of a bent tube the Segments rows are about (the Workspace highlights it); null for anything else. */
+  segmentOf(objectId: string): number | null {
+    const shape = this.shape(objectId);
+    return shape && shapeWithParametricSource(shape).kind === "bentTube" ? ((this.drafts.get(objectId)?.["segments.selected"] as number | undefined) ?? 0) : null;
   }
 
   /** The rows of one object, from the authoritative state now (null when the object does not exist). */
   describe(objectId: string): RowDescriptor[] | null {
     const shape = this.shape(objectId);
     if (!shape) return null;
-    return this.rows(shape, undefined).map((row) => this.descriptor(shape, row));
+    return this.rows(shape, undefined, undefined, undefined, true).map((row) => this.descriptor(shape, row));
   }
 
   /** Process one edit after every edit before it. Resolves with its acknowledgement. */
@@ -384,7 +412,7 @@ export class InspectorEngine {
     };
   }
 
-  private rows(stored: WorkplaneShape, sink: EditSink | undefined, apply?: ShapeInspectorUpdate, defer?: (work: Promise<"built" | "superseded">) => void): EngineRow[] {
+  private rows(stored: WorkplaneShape, sink: EditSink | undefined, apply?: ShapeInspectorUpdate, defer?: (work: Promise<"built" | "superseded">) => void, readouts = false): EngineRow[] {
     // As the page's Inspector: a body kept as a mesh with its source (turned by an older version) is read in its ORIGINAL form; writes still go to the stored object.
     const shape = shapeWithParametricSource(stored);
     const workspace = this.env.getWorkspace();
@@ -401,8 +429,9 @@ export class InspectorEngine {
     let edgeMode = false;
     let slopeDefaults: ReadonlyMap<string, number | string | boolean> | undefined;
     let narrowDefaults: ReadonlyMap<string, number | string | boolean> | undefined;
-    const push = (config: ShapePropertyConfig | ActionRowConfig, section: RowSection, disabled: boolean) => {
-      const type: RowType = (config as { type?: string }).type === "action" ? "action" : config.type === "toggle" ? "toggle" : config.type === "select" ? "select" : config.type === "text" ? "text" : config.type === "color" ? "color" : "number";
+    const push = (config: ShapePropertyConfig | ActionRowConfig | CardRowConfig, section: RowSection, disabled: boolean) => {
+      const kind = (config as { type?: string }).type;
+      const type: RowType = kind === "action" || kind === "note" || kind === "multiline" || kind === "toggle" || kind === "select" || kind === "text" || kind === "color" ? kind : "number";
       const own = (config as { disabled?: boolean }).disabled === true;
       const row: EngineRow = { id: config.id, type, section, config, enabled: !(disabled || own) };
       if (type === "number") {
@@ -451,6 +480,18 @@ export class InspectorEngine {
       push({ type: "select", id: "gearType", label: t("inspector.gearType"), value: normalizeGearType(shape.gearType), options: GEAR_TYPE_OPTIONS.map((option) => ({ value: option.value, label: t(option.label) })), onChange: (value: string) => onUpdate(gearTypePatch(shape, normalizeGearType(value as never))) } as ShapePropertyConfig, "properties", frozen);
     }
     for (const config of kindRows) push(config, "properties", frozen);
+    const command = this.env.card ? (name: string, args?: unknown) => this.env.card!(shape.id, name, args) : null;
+    const draftsOf = () => this.drafts.get(shape.id) ?? {};
+    const cards = cardRows({
+      shape, workspace, locked, frozen, onUpdate, kindRows, printerPlay: this.env.getPrinterPlay?.() ?? null, command, readouts,
+      draft: <T,>(key: string, initial: T) => (key in draftsOf() ? (draftsOf()[key] as T) : initial),
+      setDraft: (key, value) => { this.drafts.set(shape.id, { ...draftsOf(), [key]: value }); },
+    });
+    for (const card of cards) {
+      push(card.config, card.section, card.disabled);
+      // The page's cards keep no typed formula for their fields.
+      Object.assign(out[out.length - 1], { title: card.title, onRelease: card.onRelease, noSlider: card.noSlider, noFormula: true });
+    }
     // Keep Proportions (the viewport's proportion lock) goes with the size rows it governs, as in the React Inspector.
     if (this.env.setProportionLock && kindRows.some((r) => r.id === "height") && kindRows.some((r) => ["width", "length", "diameter", "outerDiameter", "screwHoleLengthBelowHead"].includes(r.id))) {
       push({ type: "toggle", id: "keepProportions", label: t("inspector.keepProportions"), value: this.env.getUpdateContext().proportionLock, onChange: (locked: boolean) => { this.env.setProportionLock?.(locked); box.outcome = { status: "applied" }; } } as ShapePropertyConfig, "properties", false);
@@ -474,21 +515,19 @@ export class InspectorEngine {
     for (const config of placement.position) push(config, "position", locked);
     for (const config of placement.rotation) push(config, "rotation", locked);
     for (const config of placement.pivot) push(config, "pivot", locked);
-    // the sink is shared with the caller through `box`
-    if (sink === undefined) return out;
-    return out;
+    return out.map((row, at) => ({ row, at })).sort((a, b) => SECTION_ORDER.indexOf(a.row.section) - SECTION_ORDER.indexOf(b.row.section) || a.at - b.at).map((entry) => entry.row);
   }
 
   private descriptor(shape: WorkplaneShape, row: EngineRow): RowDescriptor {
     const config = row.config;
     const cl = CLUSTERS[row.id];
-    const base = { id: row.id, type: row.type, section: row.section, label: config.label, enabled: row.enabled, hint: (config as { hint?: string }).hint, ...(this.pending.has(editKey(shape.id, row.id)) ? { busy: true } : {}), ...(cl && row.type === "number" ? { cluster: cl[0], clusterIndex: cl[1] } : {}) };
+    const base = { id: row.id, type: row.type, section: row.section, label: config.label, enabled: row.enabled, hint: (config as { hint?: string }).hint, ...(row.title ? { sectionTitle: row.title } : {}), ...(this.pending.has(editKey(shape.id, row.id)) ? { busy: true } : {}), ...(cl && row.type === "number" ? { cluster: cl[0], clusterIndex: cl[1] } : {}) };
     if (row.type === "number") {
       const range = config as RangePropertyConfig;
       const numeric = row.numeric as NumericRow;
       const differs = typeof row.defaultValue === "number" && Math.abs(row.defaultValue - range.value) > Math.max(1e-6, (range.step ?? 0.01) / 10);
       return { ...base, value: range.value, shown: numeric.formatShown(numeric.controlValue), editText: numeric.openingDraft(), unit: numeric.unit, min: range.min, max: range.max, step: range.step, formula: numeric.shownFormula,
-        ...(NUMERIC_ENTRY_ONLY_IDS.has(row.id) ? {} : { slider: { min: numeric.controlMin, max: numeric.controlMax, step: numeric.controlStep, value: numeric.sliderValue } }),
+        ...(NUMERIC_ENTRY_ONLY_IDS.has(row.id) || row.noSlider ? {} : { slider: { min: numeric.controlMin, max: numeric.controlMax, step: numeric.controlStep, value: numeric.sliderValue } }),
         ...(typeof row.defaultValue === "number" ? { defaultValue: row.defaultValue, resettable: differs && row.enabled } : {}) };
     }
     if (row.type === "toggle") {
@@ -504,7 +543,9 @@ export class InspectorEngine {
       const text = config as TextPropertyConfig;
       return { ...base, value: text.value, maxLength: text.maxLength };
     }
-    if (row.type === "action") return { ...base, value: false };
+    if (row.type === "action") return { ...base, value: false, ...((config as CardActionConfig).sheet ? { sheet: (config as CardActionConfig).sheet } : {}) };
+    if (row.type === "note") return { ...base, label: "", value: config.label, ...((config as { tone?: "warning" }).tone ? { tone: (config as { tone?: "warning" }).tone } : {}) };
+    if (row.type === "multiline") return { ...base, value: (config as MultilineRowConfig).value, confirm: (config as MultilineRowConfig).confirm };
     const color = config as { value: string };
     return { ...base, value: color.value };
   }
@@ -577,10 +618,15 @@ export class InspectorEngine {
       const done = sink.outcome?.status === "deferred" ? sink.outcome.done : undefined;
       return done ? this.awaitWork(objectId, request.rowId, done).then(answer) : settled();
     };
+    /** What a row's own closure returned: an outcome, or the promise of one (a card command). */
+    const took = (result: unknown) => {
+      if (result instanceof Promise) sink.outcome = { status: "deferred", done: result as Promise<UpdateOutcome | "superseded"> };
+      else if (result && typeof result === "object" && "status" in result) sink.outcome = result as UpdateOutcome;
+    };
+    if (row.type === "note") return this.ack(request, objectId, "unsupported", { message: "a note takes no edit" });
     if (request.op === "action") {
       if (row.type !== "action") return this.ack(request, objectId, "unsupported", { message: "not an action row" });
-      const started = (row.config as ActionRowConfig).onInvoke() as unknown;
-      if (started instanceof Promise) return this.awaitWork(objectId, request.rowId, started as Promise<UpdateOutcome | "superseded">).then(answer);
+      took((row.config as CardActionConfig).onInvoke(request.values));
       return sink.outcome || sink.wait ? finish() : this.ack(request, objectId, "applied", { row: this.state(shape, request.rowId) });
     }
     if (row.type === "action") return this.ack(request, objectId, "unsupported", { message: "an action row takes the action op" });
@@ -614,7 +660,7 @@ export class InspectorEngine {
         }
         // The text is the person's own typed figure when there is one; a continuation without one starts from the figure the previous edit showed, as the page's own field does.
         const stepped = stepNumericEntry(numeric, request.text ?? (continues ? prior.shown : ""), request.dir ?? 1, { shift: false, ctrl: false, alt: false, ...request.modifiers }, this.env.snapStepMm(), this.env.getWorkspace());
-        range.onChange(stepped.modelValue);
+        took(range.onChange(stepped.modelValue) as unknown);
         return then(finish(), (ack) => this.remember(ack, stepped.shown));
       }
       if (request.op !== "setValue") return this.ack(request, objectId, "unsupported");
@@ -622,31 +668,35 @@ export class InspectorEngine {
         const entry = interpretNumericEntry(row.id, numeric, request.text, request.openedWith ?? null);
         if (entry.kind === "unchanged") return this.remember(this.ack(request, objectId, "unchanged", { row: this.state(shape, request.rowId) }));
         if (!row.noFormula) sink.formula = { id: row.id, text: entry.formula };
-        range.onChange(entry.modelValue);
+        took(range.onChange(entry.modelValue) as unknown);
         sink.formula = null;
         return then(finish(), (ack) => this.remember(ack));
       }
       if (typeof request.value === "number" && Number.isFinite(request.value)) {
-        range.onChange(numeric.clampModel(request.value));
+        took(range.onChange(numeric.clampModel(request.value)) as unknown);
         return then(finish(), (ack) => this.remember(ack));
       }
       return this.ack(request, objectId, "refused", { message: "no value" });
     }
     if (row.type === "toggle") {
       if (typeof request.value !== "boolean") return this.ack(request, objectId, "refused", { message: "a toggle takes a boolean" });
-      (config as TogglePropertyConfig).onChange(request.value);
+      took((config as TogglePropertyConfig).onChange(request.value) as unknown);
       return finish();
     }
     if (row.type === "select") {
       const select = config as SelectPropertyConfig;
       const value = typeof request.value === "string" ? request.value : request.text;
       if (typeof value !== "string" || !select.options.some((option) => option.value === value)) return this.ack(request, objectId, "refused", { message: "not one of the choices", row: this.state(shape, request.rowId) });
-      select.onChange(value);
+      took(select.onChange(value) as unknown);
       return finish();
     }
     // text and color
     const text = typeof request.value === "string" ? request.value : request.text;
     if (typeof text !== "string") return this.ack(request, objectId, "refused", { message: "no text" });
+    if (row.type === "multiline") {
+      took((config as MultilineRowConfig).onChange(text));
+      return sink.outcome ? finish() : this.ack(request, objectId, "unchanged", { row: this.state(shape, request.rowId) });
+    }
     if (row.type === "text") {
       const limit = (config as TextPropertyConfig).maxLength ?? 24;
       if (row.id !== "name" && text.length > limit) return this.ack(request, objectId, "refused", { message: "too long", row: this.state(shape, request.rowId) });
@@ -697,7 +747,19 @@ export class InspectorEngine {
       }
     }
     const held = gesture.phase === "end" ? open.onRelease : null;
+    const release = gesture.phase === "end" ? open.release : null;
     this.finish("closed");
+    if (release) {
+      const result = release();
+      const reply = (outcome: unknown): InvokeAck => {
+        const row = this.stateOf(objectId, request.rowId);
+        if (outcome === "failed") return this.ack(request, objectId, "failed", { message: FAILED_MESSAGE, row });
+        if (outcome === "superseded") return this.ack(request, objectId, "cancelled", { row });
+        const status = (outcome as UpdateOutcome | undefined)?.status;
+        return status === "refused" ? this.ack(request, objectId, "refused", { message: (outcome as UpdateOutcome).message, row }) : this.ack(request, objectId, status === "unchanged" ? "unchanged" : "applied", { row });
+      };
+      return result instanceof Promise ? this.awaitWork(objectId, request.rowId, result).then(reply) : reply(result);
+    }
     if (held) {
       // The one write of a drag the editor can only rebuild as a whole: its own history step, answered when it lands.
       const outcome = this.env.updateShape(objectId, held);
@@ -780,7 +842,7 @@ export class InspectorEngine {
     let model: number;
     let atStart = false;
     if (typeof request.position === "number") {
-      if (!Number.isFinite(request.position) || NUMERIC_ENTRY_ONLY_IDS.has(row.id)) return this.ack(request, objectId, "refused", { message: "not a slider", row: this.state(current, request.rowId) });
+      if (!Number.isFinite(request.position) || NUMERIC_ENTRY_ONLY_IDS.has(row.id) || row.noSlider) return this.ack(request, objectId, "refused", { message: "not a slider", row: this.state(current, request.rowId) });
       const position = sliderStepped(numeric, request.position);
       // Back where the knob began: the object exactly as it was (BD1), even when its value lies off the grid or beyond the slider.
       atStart = Math.abs(position - sliderStepped(numeric, open.startPosition)) <= numeric.controlStep / 2 || Math.abs(request.position - open.startPosition) <= 1e-9;
@@ -799,6 +861,11 @@ export class InspectorEngine {
       }
     } else if (typeof request.value === "number" && Number.isFinite(request.value)) model = numeric.clampModel(request.value);
     else return this.ack(request, objectId, "refused", { message: "no value" });
+    if (row.onRelease) {
+      // Written once, by the row's own command, when the drag ends.
+      open.release = atStart ? null : () => range.onChange(model) as unknown;
+      return this.ack(request, objectId, "unchanged", { row: this.state(current, request.rowId) });
+    }
     if (!atStart) range.onChange(model);
     const write = (): InvokeAck => {
       if (refusal !== null) return this.ack(request, objectId, "refused", { message: refusal, row: this.state(current, request.rowId) });
