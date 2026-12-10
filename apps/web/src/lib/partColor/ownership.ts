@@ -7,19 +7,20 @@ import * as THREE from "three";
 import { acceleratedRaycast, computeBoundsTree, disposeBoundsTree } from "three-mesh-bvh";
 
 /** Raise whenever the same input could give different colours or triangles: this file, the choice of sources, or a library under them. */
-export const PART_COLOUR_ALGORITHM = 1;
+export const PART_COLOUR_ALGORITHM = 2;
 
 export const PART_COLOR_PROBE_DIRECTION = new THREE.Vector3(0.5774, 0.5773, 0.5775).normalize();
 
-export type PartColorSolid = { probe: THREE.Mesh; box: THREE.Box3; color: THREE.Color; partKey: string; mirrored: boolean };
+/** `order` is the source's place in the group's tree, parents before later siblings; surfaces of one part share it. */
+export type PartColorSolid = { probe: THREE.Mesh; box: THREE.Box3; color: THREE.Color; order: number; mirrored: boolean };
 
 /** A source surface already placed in the merged body's frame, as a solid the ownership probes can ask. Takes over the geometry. */
-export function partColorProbe(geometry: THREE.BufferGeometry, color: THREE.Color, partKey: string, mirrored: boolean): PartColorSolid {
+export function partColorProbe(geometry: THREE.BufferGeometry, color: THREE.Color, order: number, mirrored: boolean): PartColorSolid {
   geometry.computeBoundingBox();
   computeBoundsTree.call(geometry, { targetLeafSize: 12 });
   const probe = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
   probe.raycast = acceleratedRaycast;
-  return { probe, box: geometry.boundingBox ?? new THREE.Box3(), color, partKey, mirrored };
+  return { probe, box: geometry.boundingBox ?? new THREE.Box3(), color, order, mirrored };
 }
 
 /**
@@ -40,8 +41,9 @@ export function colorByOwnership(base: THREE.BufferGeometry, offsetY: number, so
   const size = new THREE.Box3().setFromBufferAttribute(positions as THREE.BufferAttribute).getSize(new THREE.Vector3()).length();
   const inset = Math.min(0.05, Math.max(1e-4, size * 1e-4));
   // When the same point lies inside several parts, prefer the part whose actual surface
-  // contributes the rendered boundary. Selection order is deliberately not a colour rule.
-  const stablePartOrder = (left: (typeof solids)[number], right: (typeof solids)[number]) => left.partKey < right.partKey ? -1 : left.partKey > right.partKey ? 1 : 0;
+  // contributes the rendered boundary. Where parts have an equal claim, the first in the
+  // group's tree (list) order takes it (see PartColorSolid.order). Ids play no part.
+  const stablePartOrder = (left: (typeof solids)[number], right: (typeof solids)[number]) => left.order - right.order;
   const insideOf = (point: THREE.Vector3) => {
     const containing = solids.filter((solid) => {
       if (!solid.box.containsPoint(point)) return false;

@@ -26,7 +26,8 @@ function withOwnPartColors(parts: WorkplaneShape[]): WorkplaneShape[] {
 /** One probe solid per source surface, in the frame of the merged body. */
 export function partColorSolids(parts: WorkplaneShape[], objects: PartObjects): PartColorSolid[] {
   const solids: PartColorSolid[] = [];
-  withOwnPartColors(parts).forEach((part) => {
+  // The flattened list is in tree order: a nested group's parts stand where the group stood.
+  withOwnPartColors(parts).forEach((part, order) => {
     if (part.hole || part.hidden) return;
     const object = objects.create(part);
     object.updateMatrixWorld(true);
@@ -44,7 +45,7 @@ export function partColorSolids(parts: WorkplaneShape[], objects: PartObjects): 
           : source.index ? source.toNonIndexed() : source.clone();
         geometry.applyMatrix4(node.matrixWorld);
         const color = material instanceof THREE.MeshStandardMaterial ? material.color.clone() : new THREE.Color(part.color);
-        solids.push(partColorProbe(geometry, color, part.id, node.matrixWorld.determinant() < 0));
+        solids.push(partColorProbe(geometry, color, order, node.matrixWorld.determinant() < 0));
       });
     });
     objects.dispose(object);
