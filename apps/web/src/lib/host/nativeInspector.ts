@@ -64,7 +64,9 @@ const COALESCE_MS = 16;
 
 /** The structure of a row, without what changes while editing: a different signature means a new context, not a values message. */
 export function rowStructure(row: RowDescriptor): string {
-  return JSON.stringify([row.id, row.type, row.section, row.label, row.cluster ?? null, row.clusterIndex ?? null, row.hint ?? null, row.min ?? null, row.max ?? null, row.step ?? null, row.unit ?? null, row.options ?? null, row.maxLength ?? null, row.defaultValue ?? null, row.slider ? [row.slider.min, row.slider.max, row.slider.step] : null]);
+  return JSON.stringify([row.id, row.type, row.section, row.label, row.cluster ?? null, row.clusterIndex ?? null, row.hint ?? null, row.min ?? null, row.max ?? null, row.step ?? null, row.unit ?? null, row.options ?? null, row.maxLength ?? null, row.defaultValue ?? null, row.slider ? [row.slider.min, row.slider.max, row.slider.step] : null,
+    // Package B: what only a whole context carries: a table's cells, font samples, a sheet, a heading, a note's tone.
+    row.table ?? null, row.samples ? Object.keys(row.samples) : null, row.sheet ?? null, row.sectionTitle ?? null, row.tone ?? null, row.confirm ?? null, row.type === "multiline" || row.type === "note" ? row.value : null]);
 }
 
 /** The volatile part of a row: what a values message carries. */
