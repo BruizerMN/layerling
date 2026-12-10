@@ -387,6 +387,7 @@ import type { BentTubeInnerProfile, BentTubeProfile, CustomSnapGrid, GearType, G
 import { selectWholeValue } from "@/lib/numberField";
 import { placementRows } from "@/lib/inspector/placementRows";
 import { interpretNumericEntry, numericRow, ROTATION_PROPERTY_IDS, SCRUB_START_PX, scrubNumericEntry, stepNumericEntry, steppedFrom } from "@/lib/inspector/numeric";
+import { sliderEntry } from "@/lib/inspector/slider";
 import { formulaMatchesValue, formulaToRemember, withFieldFormula, type FieldFormulas } from "@/lib/fieldFormulas";
 import { useKeptColors, useRecentColors } from "@/lib/recentColors";
 import { ColorKeepRows } from "@/components/workplane/ColorKeepRows";
@@ -8650,7 +8651,7 @@ function RangeProperty({
   };
   // Build 0142: the numeric interpretation is shared with the native bridge (lib/inspector/numeric.ts); this component only holds the field's state.
   const numeric = numericRow({ id, value, min, max, step, gap, workspace, formula, isLength: propertyUsesLengthUnit(id) });
-  const { isLength, accuracy, freePosition, controlValue, controlMin, controlMax, controlStep, sliderValue, unit, formatShown, toModelValue, acrossGap, shownFormula } = numeric;
+  const { accuracy, freePosition, controlValue, controlMin, controlMax, controlStep, sliderValue, unit, formatShown, shownFormula } = numeric;
   const position = ((sliderValue - controlMin) / Math.max(Number.EPSILON, controlMax - controlMin)) * 100;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(ROTATION_PROPERTY_IDS.has(id) ? String(Number(controlValue.toFixed(2))) : formatPropertyNumber(controlValue, accuracy, controlStep));
@@ -8768,15 +8769,11 @@ function RangeProperty({
     return () => input.removeEventListener("wheel", onWheel);
   }, []);
   const handleSliderChange = (nextValue: number) => {
-    let next = clamp(Number.isFinite(nextValue) ? nextValue : controlMin, controlMin, controlMax);
-    // Dragged with the mouse on a long slider: onto the snap grid (not for a short one, which the grid would only make coarse).
-    if (draggingSliderRef.current && isLength && snapStepMm > 0 && max - min >= snapStepMm * 20) {
-      const snappedMm = Math.round(toModelValue(next) / snapStepMm) * snapStepMm;
-      next = clamp(millimetersToDisplay(clamp(snappedMm, min, max), workspace), controlMin, controlMax);
-    }
-    next = acrossGap(next, draggingSliderRef.current ? sliderFromRef.current : controlValue);
-    onChange(clamp(toModelValue(next), min, max));
-    setDraft(formatShown(next));
+    // Package A: the arithmetic is shared with the native slider (lib/inspector/slider.ts).
+    const dragging = draggingSliderRef.current;
+    const entry = sliderEntry(numeric, { min, max }, nextValue, dragging ? sliderFromRef.current : controlValue, dragging, snapStepMm, workspace);
+    onChange(entry.modelValue);
+    setDraft(entry.shown);
   };
   const row = (
     <label className="range-property" style={{ "--slider-pos": `${position}%` } as CSSProperties}>

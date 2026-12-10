@@ -63,12 +63,12 @@ const COALESCE_MS = 16;
 
 /** The structure of a row, without what changes while editing: a different signature means a new context, not a values message. */
 export function rowStructure(row: RowDescriptor): string {
-  return JSON.stringify([row.id, row.type, row.section, row.label, row.cluster ?? null, row.clusterIndex ?? null, row.hint ?? null, row.min ?? null, row.max ?? null, row.step ?? null, row.unit ?? null, row.options ?? null, row.maxLength ?? null, row.defaultValue ?? null]);
+  return JSON.stringify([row.id, row.type, row.section, row.label, row.cluster ?? null, row.clusterIndex ?? null, row.hint ?? null, row.min ?? null, row.max ?? null, row.step ?? null, row.unit ?? null, row.options ?? null, row.maxLength ?? null, row.defaultValue ?? null, row.slider ? [row.slider.min, row.slider.max, row.slider.step] : null]);
 }
 
 /** The volatile part of a row: what a values message carries. */
 export function rowVolatile(row: RowDescriptor): string {
-  return JSON.stringify([row.value, row.enabled, row.shown ?? null, row.editText ?? null, row.resettable ?? null, row.formula ?? null]);
+  return JSON.stringify([row.value, row.enabled, row.shown ?? null, row.editText ?? null, row.resettable ?? null, row.formula ?? null, row.slider?.value ?? null]);
 }
 
 export class NativeInspector {
@@ -186,7 +186,7 @@ export class NativeInspector {
       ...(payload.text !== undefined ? { text: payload.text } : {}), ...(payload.value !== undefined ? { value: payload.value } : {}),
       ...(payload.dir !== undefined ? { dir: payload.dir } : {}), ...(payload.modifiers ? { modifiers: payload.modifiers } : {}),
       ...(payload.openedWith !== undefined ? { openedWith: payload.openedWith } : {}), ...(payload.baseline !== undefined ? { baseline: payload.baseline } : {}),
-      ...(payload.gesture ? { gesture: payload.gesture } : {}), ...(payload.pixels !== undefined ? { pixels: payload.pixels } : {}), ...(payload.follows !== undefined ? { follows: payload.follows } : {}),
+      ...(payload.gesture ? { gesture: payload.gesture } : {}), ...(payload.pixels !== undefined ? { pixels: payload.pixels } : {}), ...(payload.position !== undefined ? { position: payload.position } : {}), ...(payload.follows !== undefined ? { follows: payload.follows } : {}),
     };
     return this.engine.invoke(request).then((ack) => {
       this.sendAck(ack);
@@ -237,7 +237,7 @@ export class NativeInspector {
     const changed = rows.filter((row) => this.volatile.get(row.id) !== rowVolatile(row));
     if (changed.length === 0) return;
     for (const row of changed) this.volatile.set(row.id, rowVolatile(row));
-    this.send("inspector.values", { ctxId: this.ctxId, rev: this.rev, rows: changed.map((row) => ({ id: row.id, value: row.value, enabled: row.enabled, ...(row.shown !== undefined ? { shown: row.shown } : {}), ...(row.editText !== undefined ? { editText: row.editText } : {}), ...(row.resettable !== undefined ? { resettable: row.resettable } : {}), ...(row.formula !== undefined ? { formula: row.formula } : {}) })) });
+    this.send("inspector.values", { ctxId: this.ctxId, rev: this.rev, rows: changed.map((row) => ({ id: row.id, value: row.value, enabled: row.enabled, ...(row.shown !== undefined ? { shown: row.shown } : {}), ...(row.editText !== undefined ? { editText: row.editText } : {}), ...(row.resettable !== undefined ? { resettable: row.resettable } : {}), ...(row.formula !== undefined ? { formula: row.formula } : {}), ...(row.slider ? { slider: row.slider } : {}) })) });
   }
 
   private lastIds: string[] = [];

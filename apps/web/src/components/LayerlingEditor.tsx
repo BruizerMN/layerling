@@ -8114,9 +8114,16 @@ export function LayerlingEditor({
     if (!inspectorDragRef.current || !projectInteractionActiveRef.current) return false;
     const index = shapesRef.current.findIndex((candidate) => candidate.id === shape.id);
     if (index < 0) return false;
-    const next = shapesRef.current.slice();
-    next[index] = shape;
-    return writeHeld(next);
+    // Package A (P31): a drag's value is judged by the SAME command review as every other change (history view, editing context, Lock Properties, Lock
+    // Object), composed from the document as it is now, and written into the drag's session (one history step; no write of its own outside it).
+    const outcome = editHeld((current) => {
+      const at = current.findIndex((candidate) => candidate.id === shape.id);
+      if (at < 0) return null;
+      const next = current.slice();
+      next[at] = shape;
+      return { shapes: next };
+    }, () => editSessions.begin("interaction", { finish: finishInteractionStep }));
+    return outcome !== "refused";
   };
   const updateShape = useCallback(
     (id: string, patch: ShapeUpdatePatch) => {

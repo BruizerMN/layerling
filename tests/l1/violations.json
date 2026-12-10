@@ -16,14 +16,12 @@
       "components/LayerlingEditor.tsx: run -> commitShapes (3)",
       "components/LayerlingEditor.tsx: run -> commitShapes (4)",
       "components/LayerlingEditor.tsx: writeHeld -> writeSessionRef.current",
-      "components/LayerlingEditor.tsx: writeHeldShapeRef.current -> writeHeld",
       "components/LayerlingEditor.tsx: writeSessionRef.current -> setShapes",
       "lib/document/editSessions.ts: cancel -> set(\"shapes\")"
     ],
     "_wholeSceneWriters": "Every use of commitShapes, setShapes or set(\"shapes\") in the application source at the accepted 0153 code. Shrinks only. A necessary transitional exception is added by name here, with its reason in wholeSceneWriterExceptions. L1-6a: undo, redo and replaceRebuiltShape removed; restoreHistoryEntry (the history restoration boundary) added by name. L1-6b: commitOpenGroupTransition, endGroupSession (2) and finishLiveRun removed (17 -> 13): the session transitions go through editTransition (the command boundary, or the history restoration boundary for a session that restores the document).",
     "wholeSceneWriterExceptions": {
       "components/LayerlingEditor.tsx: applyShapeUpdate -> writeHeld": "the same write as before (was setShapes), now through the session boundary",
-      "components/LayerlingEditor.tsx: writeHeldShapeRef.current -> writeHeld": "the same write as before (was setShapes), now through the session boundary",
       "components/LayerlingEditor.tsx: writeHeld -> writeSessionRef.current": "the boundary's own entry for drags, fields and gestures",
       "components/LayerlingEditor.tsx: writeSessionRef.current -> setShapes": "THE one write a session makes, behind the history-view, editing-context and shape-lock checks",
       "lib/document/editSessions.ts: cancel -> set(\"shapes\")": "composes from the store at that instant and puts back only the session's own objects",
@@ -109,7 +107,6 @@
       "components/LayerlingEditor.tsx: editHeld -> writeSessionRef.current": "the boundary itself",
       "components/LayerlingEditor.tsx: applyShapeUpdate -> writeHeld": "editing-session plumbing (L1-3): a session's own write, judged by the session boundary",
       "components/LayerlingEditor.tsx: writeHeld -> writeSessionRef.current": "editing-session plumbing (L1-3): a session's own write, judged by the session boundary",
-      "components/LayerlingEditor.tsx: writeHeldShapeRef.current -> writeHeld": "editing-session plumbing (L1-3): a session's own write, judged by the session boundary",
       "components/LayerlingEditor.tsx: writeSessionRef.current -> setShapes": "editing-session plumbing (L1-3): a session's own write, judged by the session boundary",
       "lib/document/editSessions.ts: cancel -> set(\"shapes\")": "editing-session plumbing (L1-3): a session's own write, judged by the session boundary",
       "components/LayerlingEditor.tsx: run -> commitShapes": "development-only Boolean automation (NODE_ENV and localhost gate, never in the product): replaces the whole scene with a test case by design",

@@ -4,6 +4,7 @@ import { t } from "@/lib/i18n";
 import { interpretNumericEntry, numericRow, scrubNumericEntry, stepNumericEntry, type NumericRow, type StepModifiers } from "@/lib/inspector/numeric";
 import { placementRows } from "@/lib/inspector/placementRows";
 import { deformationRows } from "@/lib/inspector/deformationRows";
+import { NUMERIC_ENTRY_ONLY_IDS, sliderEntry, sliderStepped } from "@/lib/inspector/slider";
 import { generalRows, type ActionRowConfig } from "@/lib/inspector/generalRows";
 import { inspectorPatchFor, type InspectorUpdateContext } from "@/lib/inspector/updatePatch";
 import { displayShapeName, renamedShapeName } from "@/lib/shapeCatalog";
@@ -104,9 +105,13 @@ export interface RowDescriptor {
   // number | select | toggle with a default of its own
   defaultValue?: number | boolean | string;
   resettable?: boolean;
+  /** Package A: the number row has a slider, in the field units: its range, step and where the knob is (inside the range even when a larger number was typed). */
+  slider?: SliderState;
 }
 
-export type RowState = Pick<RowDescriptor, "value" | "enabled" | "shown" | "editText" | "resettable" | "formula">;
+export interface SliderState { min: number; max: number; step: number; value: number }
+
+export type RowState = Pick<RowDescriptor, "value" | "enabled" | "shown" | "editText" | "resettable" | "formula" | "slider">;
 
 export type InvokeOp = "setValue" | "step" | "choose" | "toggle" | "reset" | "action" | "gesture";
 export type GesturePhase = "begin" | "change" | "end" | "cancel";
@@ -132,6 +137,8 @@ export interface InvokeRequest {
   gesture?: { id: string; phase: GesturePhase };
   /** A drag of a field's name, as the host measured it (points sideways from where it began); the page turns it into a value. */
   pixels?: number;
+  /** Package A: where a slider knob is, in the field units (a gesture change); the page applies the slider's grid, snap and gap. */
+  position?: number;
   /** A step: the seq of the host's previous edit of this row that it was made on top of, sent while that edit is unanswered. */
   follows?: number;
 }
@@ -193,12 +200,14 @@ interface Gesture {
   context: string;
   /** The row's number in the field's units when the drag began. */
   start: number;
+  /** Where the slider knob was when the drag began (inside the slider's range). */
+  startPosition: number;
 }
 
 /** A drag value that may be replaced by a newer one while it waits: an absolute input (pointer distance or value), never a step. */
 function replaceable(request: InvokeRequest): boolean {
   return request.op === "gesture" && request.gesture?.phase === "change" && request.dir === undefined && request.text === undefined
-    && ((typeof request.pixels === "number" && Number.isFinite(request.pixels)) || (typeof request.value === "number" && Number.isFinite(request.value)));
+    && ((typeof request.pixels === "number" && Number.isFinite(request.pixels)) || (typeof request.position === "number" && Number.isFinite(request.position)) || (typeof request.value === "number" && Number.isFinite(request.value)));
 }
 
 function sameDrag(a: InvokeRequest, b: InvokeRequest): boolean {
@@ -207,7 +216,6 @@ function sameDrag(a: InvokeRequest, b: InvokeRequest): boolean {
 /** Rows that are axes of one measure (Build 0147). Size is the Properties section's length, width and height. */
 const CLUSTERS: Record<string, [string, number]> = {
   positionX: ["position", 0], positionY: ["position", 1], positionZ: ["position", 2],
-  rotateX: ["rotation", 0], rotateY: ["rotation", 1], rotateZ: ["rotation", 2],
   pivotX: ["pivot", 0], pivotY: ["pivot", 1], pivotZ: ["pivot", 2],
   length: ["size", 0], width: ["size", 1], height: ["size", 2],
 };
@@ -396,6 +404,7 @@ export class InspectorEngine {
       const numeric = row.numeric as NumericRow;
       const differs = typeof row.defaultValue === "number" && Math.abs(row.defaultValue - range.value) > Math.max(1e-6, (range.step ?? 0.01) / 10);
       return { ...base, value: range.value, shown: numeric.formatShown(numeric.controlValue), editText: numeric.openingDraft(), unit: numeric.unit, min: range.min, max: range.max, step: range.step, formula: numeric.shownFormula,
+        ...(NUMERIC_ENTRY_ONLY_IDS.has(row.id) ? {} : { slider: { min: numeric.controlMin, max: numeric.controlMax, step: numeric.controlStep, value: numeric.sliderValue } }),
         ...(typeof row.defaultValue === "number" ? { defaultValue: row.defaultValue, resettable: differs && row.enabled } : {}) };
     }
     if (row.type === "toggle") {
@@ -420,7 +429,7 @@ export class InspectorEngine {
     const row = this.rows(shape, undefined).find((entry) => entry.id === rowId);
     if (!row) return undefined;
     const d = this.descriptor(shape, row);
-    return { value: d.value, enabled: d.enabled, shown: d.shown, editText: d.editText, ...(d.resettable !== undefined ? { resettable: d.resettable } : {}), ...(d.formula !== undefined ? { formula: d.formula } : {}) };
+    return { value: d.value, enabled: d.enabled, shown: d.shown, editText: d.editText, ...(d.resettable !== undefined ? { resettable: d.resettable } : {}), ...(d.formula !== undefined ? { formula: d.formula } : {}), ...(d.slider ? { slider: d.slider } : {}) };
   }
 
   private ack(request: InvokeRequest, objectId: string, status: AckStatus, extra: { message?: string; row?: RowState } = {}): InvokeAck {
@@ -585,7 +594,7 @@ export class InspectorEngine {
     this.interrupt("edit");   // one drag at a time
     this.env.holdInteraction(true);
     const base = this.shape(objectId) ?? shape;
-    const open: Gesture = { id, objectId, rowId: request.rowId, timer: null, base, last: base, own: new WeakSet([base]), context: this.env.gestureContext?.() ?? "", start: row.numeric.controlValue };
+    const open: Gesture = { id, objectId, rowId: request.rowId, timer: null, base, last: base, own: new WeakSet([base]), context: this.env.gestureContext?.() ?? "", start: row.numeric.controlValue, startPosition: row.numeric.sliderValue };
     this.gesture = open;
     this.arm(open);
     return this.ack(request, objectId, "applied", { row: this.state(base, request.rowId) });
@@ -616,7 +625,7 @@ export class InspectorEngine {
   private changeGesture(open: Gesture, request: InvokeRequest): InvokeAck {
     const objectId = open.objectId;
     const current = this.shape(objectId) as WorkplaneShape;
-    const relative = request.dir !== undefined && request.text === undefined && request.value === undefined && request.pixels === undefined;
+    const relative = request.dir !== undefined && request.text === undefined && request.value === undefined && request.pixels === undefined && request.position === undefined;
     const source = relative ? current : open.base;
     let working = source;
     let refusal: string | null = null;
@@ -635,7 +644,14 @@ export class InspectorEngine {
     const numeric = row.numeric;
     const modifiers = { shift: false, ctrl: false, alt: false, ...request.modifiers };
     let model: number;
-    if (typeof request.pixels === "number") {
+    let atStart = false;
+    if (typeof request.position === "number") {
+      if (!Number.isFinite(request.position) || NUMERIC_ENTRY_ONLY_IDS.has(row.id)) return this.ack(request, objectId, "refused", { message: "not a slider", row: this.state(current, request.rowId) });
+      const position = sliderStepped(numeric, request.position);
+      // Back where the knob began: the object exactly as it was (BD1), even when its value lies off the grid or beyond the slider.
+      atStart = Math.abs(position - sliderStepped(numeric, open.startPosition)) <= numeric.controlStep / 2 || Math.abs(request.position - open.startPosition) <= 1e-9;
+      model = sliderEntry(numeric, range, position, open.startPosition, true, this.env.snapStepMm(), this.env.getWorkspace()).modelValue;
+    } else if (typeof request.pixels === "number") {
       if (!Number.isFinite(request.pixels)) return this.ack(request, objectId, "refused", { message: "not a draggable field" });
       model = scrubNumericEntry(numeric, open.start, request.pixels, modifiers, this.env.snapStepMm(), this.env.getWorkspace()).modelValue;
     } else if (relative) {
@@ -649,10 +665,10 @@ export class InspectorEngine {
       }
     } else if (typeof request.value === "number" && Number.isFinite(request.value)) model = numeric.clampModel(request.value);
     else return this.ack(request, objectId, "refused", { message: "no value" });
-    range.onChange(model);
+    if (!atStart) range.onChange(model);
     if (refusal !== null) return this.ack(request, objectId, "refused", { message: refusal, row: this.state(current, request.rowId) });
     // Back at the value the drag started from: the object exactly as it was, dependent values included.
-    const back = !relative && Math.abs(model - range.value) <= Math.max(5e-5, Math.abs(range.value) * 1e-9);
+    const back = atStart || (!relative && Math.abs(model - range.value) <= Math.max(5e-5, Math.abs(range.value) * 1e-9));
     const next = back || sameData(working, open.base) ? open.base : working;
     if (sameData(next, current)) return this.ack(request, objectId, "unchanged", { row: this.state(current, request.rowId) });
     if (!this.env.writeShape(next)) {
