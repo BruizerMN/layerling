@@ -284,6 +284,7 @@ export function cardRows(c: CardContext): CardRow[] {
     const title = t("referenceImage.title");
     const done = (result: unknown): UpdateOutcome => (result === "refused" ? { status: "refused" } : { status: "applied" });
     add("image", { id: "image.seeThrough", label: t("referenceImage.seeThrough"), value: image.seeThrough, min: 0, max: 90, step: 1, onChange: (value: number) => done(image.onSeeThrough(Math.round(Math.min(90, Math.max(0, value)))) as unknown) as never }, { title, onRelease: true });
+    note("image", "image.about", t(locked ? "referenceImage.lockedHint" : "referenceImage.cardHint"), { title });
     const step = image.calibration;
     if (!step) action("image", "image.calibrate", t("referenceImage.calibrate"), () => { image.onCalibrate(); return { status: "unchanged" }; }, { title });
     else {
