@@ -18,7 +18,7 @@ Outside these: the lookup and one pin in `viewportShapeObjects.ts`, and one unpi
 
 - **Ties go to the first part in tree (list) order.** Ids play no part. `PART_COLOUR_ALGORITHM` is 2.
 - **Colouring is display only.** It reads shapes and never writes the document, a transaction or the history.
-- **A hit needs equal input.** Every field of the mesh and the parts is in the key except ids, names, locks and storage references. Large arrays appear by the serial of their exact content; a hash only narrows the comparison. `-0` and `0` are different, `NaN` equals `NaN`.
+- **A hit needs equal input.** Every field of the mesh and the parts is in the key except ids, names, locks and storage references. Large arrays appear by the serial of their exact content; a hash only narrows the comparison. No tolerance; `NaN` equals `NaN`; `-0` equals `0` (the cache only: no array is modified, and no geometry rule elsewhere changes).
 - **Also in the key:** the geometry kernel being loaded, the built-in fonts being loaded, font letter revisions, the ruler unit, and for each plain group among the sources whether its merged display body is ready.
 - **Arrays held by shapes are taken to be immutable**, as the per-object cache already takes them to be.
 - Nothing is persisted. One cache per page, so per document window.
@@ -37,16 +37,16 @@ On eviction only the attributes the entry owns are released on the graphics card
 - `fidelity`: equivalent inputs reuse, mutated ones do not, every answer equals a fresh computation; negative controls for a faulty key. `PART_COLOR_RANDOM` sets the number of random groups.
 - `cache`: exact array identity, budget, pins, eviction, shared buffers.
 - `viewport`: reuse for copies, pin and unpin, no writes to the document, late-loading inputs.
+- `signedZero`: the premise of the `-0` rule: with every zero of an input negated, the colouring is numerically the same.
 - `corpus`: the harness over design files named in `PART_COLOR_CORPUS` (skipped otherwise).
 - `exportAgreement`: diagnostic only; compares screen and export colours.
 
 ## Known limits
 
 1. **A late display merge can change colours.** A plain group with Multicolor off inside a cut Multicolor group is probed as separate parts until its merged display body exists, and as one body after. This predates MC-1; the key keeps the two states apart.
-2. **A copy that went through JSON may be computed once more** when the original arrays hold `-0` (JSON writes `0`).
-3. Paint strokes still do not appear in Multicolor groups (unchanged).
-4. Export colours are decided by a separate algorithm (unchanged).
-5. Verified headlessly in Node only; WebKit, the real renderer and in-app timing are not yet verified.
+2. Paint strokes still do not appear in Multicolor groups (unchanged).
+3. Export colours are decided by a separate algorithm (unchanged).
+4. Verified headlessly in Node only; WebKit, the real renderer and in-app timing are not yet verified.
 
 ## For the colour worker
 
