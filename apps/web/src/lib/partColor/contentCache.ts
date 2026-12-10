@@ -115,16 +115,54 @@ export class PartColorCache {
     return geometry;
   }
 
+  /** Told when a mesh lets go, whether or not it held an entry: the one signal that a view object is gone. */
+  onRelease: ((holder: object) => void) | null = null;
+
+  /** The result for this key, or undefined when it is not here (null is a result: nothing to colour). */
+  get(text: string): THREE.BufferGeometry | null | undefined {
+    const found = this.entries.get(text);
+    if (!found) return undefined;
+    this.counts.hits += 1;
+    this.entries.delete(text);
+    this.entries.set(text, found);
+    return found.geometry;
+  }
+
+  /** Keeps a key's source arrays identified while its result is still being worked out; undone by `unhold`. */
+  hold(key: PartColorKey) {
+    for (const record of key.arrays) this.contents.retain(record);
+  }
+
+  unhold(key: PartColorKey) {
+    for (const record of key.arrays) this.contents.release(record);
+  }
+
+  /** Stores a result worked out elsewhere. */
+  put(key: PartColorKey, geometry: THREE.BufferGeometry | null) {
+    if (this.entries.has(key.text)) return;
+    this.counts.misses += 1;
+    this.hold(key);
+    const entry: Entry = { text: key.text, arrays: key.arrays, geometry, pins: 0 };
+    this.entries.set(key.text, entry);
+    if (geometry) this.byGeometry.set(geometry, entry);
+    this.trim();
+  }
+
   /** A mesh in a viewport took this geometry: the entry is not evicted until every such mesh has let go. */
   pin(holder: object, geometry: THREE.BufferGeometry) {
     const entry = this.byGeometry.get(geometry);
     if (!entry || this.holders.get(holder) === entry) return;
-    this.unpin(holder);
+    this.drop(holder);
     entry.pins += 1;
     this.holders.set(holder, entry);
   }
 
   unpin(holder: object) {
+    this.onRelease?.(holder);
+    this.drop(holder);
+  }
+
+  private drop(holder: object) {
     const entry = this.holders.get(holder);
     if (!entry) return;
     this.holders.delete(holder);

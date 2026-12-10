@@ -23,11 +23,26 @@ export function partColorProbe(geometry: THREE.BufferGeometry, color: THREE.Colo
   return { probe, box: geometry.boundingBox ?? new THREE.Box3(), color, order, mirrored };
 }
 
+/** Triangles worked out between two pauses of `ownershipSteps`. */
+const TRIANGLES_PER_STEP = 64;
+
 /**
  * The merged body with a colour per corner. `solids` must not be empty; their probe geometries are released here.
  * Where no triangle had to be cut, the result shares `base`'s position and normal attributes and owns only its colours.
  */
 export function colorByOwnership(base: THREE.BufferGeometry, offsetY: number, solids: PartColorSolid[]): THREE.BufferGeometry {
+  const steps = ownershipSteps(base, offsetY, solids);
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
+/**
+ * The same computation with pauses, for a caller that has to stay responsive or may give up: it yields every few
+ * triangles, and releases the probes also when it is abandoned (`return()`).
+ */
+export function* ownershipSteps(base: THREE.BufferGeometry, offsetY: number, solids: PartColorSolid[]): Generator<void, THREE.BufferGeometry> {
   const positions = base.getAttribute("position");
   const triangleCount = Math.floor(positions.count / 3);
   const colors = new Float32Array(positions.count * 3);
@@ -88,55 +103,59 @@ export function colorByOwnership(base: THREE.BufferGeometry, offsetY: number, so
   const triangleBox = new THREE.Box3();
   // Triangles whose face is shared by parts of different colours, cut along the edges of those parts' own faces.
   const splitPieces = new Map<number, Array<{ corners: number[]; normals: number[]; color: THREE.Color }>>();
-  for (let triangle = 0; triangle < triangleCount; triangle += 1) {
-    const offset = triangle * 3;
-    a.fromBufferAttribute(positions, offset);
-    b.fromBufferAttribute(positions, offset + 1);
-    c.fromBufferAttribute(positions, offset + 2);
-    // Outward normal, then a step back from the face into the material.
-    normal.subVectors(b, a).cross(edge.subVectors(c, a)).normalize();
-    probePoint.addVectors(a, b).add(c).multiplyScalar(1 / 3);
-    probePoint.y += offsetY;
-    // Where two parts have faces in the same plane, the kernel merges them and re-triangulates the joint face, so one
-    // triangle can cover ground that belongs to one part and ground that belongs to another. A single colour per
-    // triangle cannot be right there: cut it along the edges of those faces first.
-    aP.copy(a); aP.y += offsetY;
-    bP.copy(b); bP.y += offsetY;
-    cP.copy(c); cP.y += offsetY;
-    let solid: PartColorSolid | null = null;
-    if (solids.length > 1) {
-      const pieces = splitTriangleByPartFaces(solids, aP, bP, cP, normal, planeTolerance, triangleBox, e1, e2, rel, stablePartOrder, (point) => surfaceOwnerOf(point, normal));
-      if (pieces?.uniform) solid = pieces.uniform;
-      else if (pieces) {
-        const pieceNormals = (point: THREE.Vector3) => {
-          if (!baseNormals) return [normal.x, normal.y, normal.z];
-          const [la, lb, lc] = barycentricWeights(point, aP, bP, cP);
-          const x = baseNormals.getX(offset) * la + baseNormals.getX(offset + 1) * lb + baseNormals.getX(offset + 2) * lc;
-          const y = baseNormals.getY(offset) * la + baseNormals.getY(offset + 1) * lb + baseNormals.getY(offset + 2) * lc;
-          const z = baseNormals.getZ(offset) * la + baseNormals.getZ(offset + 1) * lb + baseNormals.getZ(offset + 2) * lc;
-          const length = Math.hypot(x, y, z) || 1;
-          return [x / length, y / length, z / length];
-        };
-        splitPieces.set(triangle, pieces.cells.map((cell) => ({
-          corners: cell.corners.flatMap((corner) => [corner.x, corner.y - offsetY, corner.z]),
-          normals: cell.corners.flatMap((corner) => pieceNormals(corner)),
-          color: cell.solid.color,
-        })));
-        solid = pieces.cells[0].solid;
+  try {
+    for (let triangle = 0; triangle < triangleCount; triangle += 1) {
+      if (triangle % TRIANGLES_PER_STEP === TRIANGLES_PER_STEP - 1) yield;
+      const offset = triangle * 3;
+      a.fromBufferAttribute(positions, offset);
+      b.fromBufferAttribute(positions, offset + 1);
+      c.fromBufferAttribute(positions, offset + 2);
+      // Outward normal, then a step back from the face into the material.
+      normal.subVectors(b, a).cross(edge.subVectors(c, a)).normalize();
+      probePoint.addVectors(a, b).add(c).multiplyScalar(1 / 3);
+      probePoint.y += offsetY;
+      // Where two parts have faces in the same plane, the kernel merges them and re-triangulates the joint face, so one
+      // triangle can cover ground that belongs to one part and ground that belongs to another. A single colour per
+      // triangle cannot be right there: cut it along the edges of those faces first.
+      aP.copy(a); aP.y += offsetY;
+      bP.copy(b); bP.y += offsetY;
+      cP.copy(c); cP.y += offsetY;
+      let solid: PartColorSolid | null = null;
+      if (solids.length > 1) {
+        const pieces = splitTriangleByPartFaces(solids, aP, bP, cP, normal, planeTolerance, triangleBox, e1, e2, rel, stablePartOrder, (point) => surfaceOwnerOf(point, normal));
+        if (pieces?.uniform) solid = pieces.uniform;
+        else if (pieces) {
+          const pieceNormals = (point: THREE.Vector3) => {
+            if (!baseNormals) return [normal.x, normal.y, normal.z];
+            const [la, lb, lc] = barycentricWeights(point, aP, bP, cP);
+            const x = baseNormals.getX(offset) * la + baseNormals.getX(offset + 1) * lb + baseNormals.getX(offset + 2) * lc;
+            const y = baseNormals.getY(offset) * la + baseNormals.getY(offset + 1) * lb + baseNormals.getY(offset + 2) * lc;
+            const z = baseNormals.getZ(offset) * la + baseNormals.getZ(offset + 1) * lb + baseNormals.getZ(offset + 2) * lc;
+            const length = Math.hypot(x, y, z) || 1;
+            return [x / length, y / length, z / length];
+          };
+          splitPieces.set(triangle, pieces.cells.map((cell) => ({
+            corners: cell.corners.flatMap((corner) => [corner.x, corner.y - offsetY, corner.z]),
+            normals: cell.corners.flatMap((corner) => pieceNormals(corner)),
+            color: cell.solid.color,
+          })));
+          solid = pieces.cells[0].solid;
+        }
+      }
+      solid ??= surfaceOwnerOf(probePoint, normal);
+      for (let corner = 0; corner < 3; corner += 1) {
+        colors[(offset + corner) * 3] = solid.color.r;
+        colors[(offset + corner) * 3 + 1] = solid.color.g;
+        colors[(offset + corner) * 3 + 2] = solid.color.b;
       }
     }
-    solid ??= surfaceOwnerOf(probePoint, normal);
-    for (let corner = 0; corner < 3; corner += 1) {
-      colors[(offset + corner) * 3] = solid.color.r;
-      colors[(offset + corner) * 3 + 1] = solid.color.g;
-      colors[(offset + corner) * 3 + 2] = solid.color.b;
-    }
+  } finally {
+    solids.forEach(({ probe }) => {
+      disposeBoundsTree.call(probe.geometry);
+      probe.geometry.dispose();
+      (probe.material as THREE.Material).dispose();
+    });
   }
-  solids.forEach(({ probe }) => {
-    disposeBoundsTree.call(probe.geometry);
-    probe.geometry.dispose();
-    (probe.material as THREE.Material).dispose();
-  });
 
   const geometry = new THREE.BufferGeometry();
   const normals = base.getAttribute("normal");

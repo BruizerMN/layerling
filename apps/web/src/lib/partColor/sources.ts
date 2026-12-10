@@ -23,32 +23,44 @@ function withOwnPartColors(parts: WorkplaneShape[]): WorkplaneShape[] {
   ));
 }
 
-/** One probe solid per source surface, in the frame of the merged body. */
-export function partColorSolids(parts: WorkplaneShape[], objects: PartObjects): PartColorSolid[] {
-  const solids: PartColorSolid[] = [];
-  // The flattened list is in tree order: a nested group's parts stand where the group stood.
-  withOwnPartColors(parts).forEach((part, order) => {
-    if (part.hole || part.hidden) return;
-    const object = objects.create(part);
-    object.updateMatrixWorld(true);
-    object.traverse((node) => {
-      if (!(node instanceof THREE.Mesh) || !node.visible) return;
-      const source = node.geometry as THREE.BufferGeometry;
-      if (!source.getAttribute("position")) return;
-      // A bin's letters in a colour of their own (#1308) are the faces of its mesh's second group: each colour's faces
-      // are a surface of their own, so a face of the merged body matches the letters' or the bin's, never both.
-      const ranges = part.kind === "gridfinity" && Array.isArray(node.material) ? source.groups : [null];
-      ranges.forEach((range) => {
-        const material = Array.isArray(node.material) ? node.material[range?.materialIndex ?? 0] : node.material;
-        const geometry = range
-          ? new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(source.getAttribute("position").array.slice(range.start * 3, (range.start + range.count) * 3), 3))
-          : source.index ? source.toNonIndexed() : source.clone();
-        geometry.applyMatrix4(node.matrixWorld);
-        const color = material instanceof THREE.MeshStandardMaterial ? material.color.clone() : new THREE.Color(part.color);
-        solids.push(partColorProbe(geometry, color, order, node.matrixWorld.determinant() < 0));
-      });
+/** A source surface in the frame of the merged body. The geometry belongs to whoever receives it. */
+export type SourceSurface = { geometry: THREE.BufferGeometry; color: THREE.Color; order: number; mirrored: boolean };
+
+/** The parts that give colours, in tree order: a nested group's parts stand where the group stood. */
+export function colourSourceParts(parts: WorkplaneShape[]): { part: WorkplaneShape; order: number }[] {
+  return withOwnPartColors(parts).map((part, order) => ({ part, order }));
+}
+
+/** The surfaces one source part contributes. */
+export function sourceSurfaces({ part, order }: { part: WorkplaneShape; order: number }, objects: PartObjects): SourceSurface[] {
+  const surfaces: SourceSurface[] = [];
+  if (part.hole || part.hidden) return surfaces;
+  const object = objects.create(part);
+  object.updateMatrixWorld(true);
+  object.traverse((node) => {
+    if (!(node instanceof THREE.Mesh) || !node.visible) return;
+    const source = node.geometry as THREE.BufferGeometry;
+    if (!source.getAttribute("position")) return;
+    // A bin's letters in a colour of their own (#1308) are the faces of its mesh's second group: each colour's faces
+    // are a surface of their own, so a face of the merged body matches the letters' or the bin's, never both.
+    const ranges = part.kind === "gridfinity" && Array.isArray(node.material) ? source.groups : [null];
+    ranges.forEach((range) => {
+      const material = Array.isArray(node.material) ? node.material[range?.materialIndex ?? 0] : node.material;
+      const geometry = range
+        ? new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(source.getAttribute("position").array.slice(range.start * 3, (range.start + range.count) * 3), 3))
+        : source.index ? source.toNonIndexed() : source.clone();
+      geometry.applyMatrix4(node.matrixWorld);
+      const color = material instanceof THREE.MeshStandardMaterial ? material.color.clone() : new THREE.Color(part.color);
+      surfaces.push({ geometry, color, order, mirrored: node.matrixWorld.determinant() < 0 });
     });
-    objects.dispose(object);
   });
-  return solids;
+  objects.dispose(object);
+  return surfaces;
+}
+
+/** One probe solid per source surface. */
+export function partColorSolids(parts: WorkplaneShape[], objects: PartObjects): PartColorSolid[] {
+  return colourSourceParts(parts)
+    .flatMap((entry) => sourceSurfaces(entry, objects))
+    .map((surface) => partColorProbe(surface.geometry, surface.color, surface.order, surface.mirrored));
 }
