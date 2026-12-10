@@ -7,7 +7,7 @@ import * as THREE from "three";
 import { acceleratedRaycast, computeBoundsTree, disposeBoundsTree } from "three-mesh-bvh";
 
 /** Raise whenever the same input could give different colours or triangles: this file, the choice of sources, or a library under them. */
-export const PART_COLOUR_ALGORITHM = 2;
+export const PART_COLOUR_ALGORITHM = 3;
 
 export const PART_COLOR_PROBE_DIRECTION = new THREE.Vector3(0.5774, 0.5773, 0.5775).normalize();
 

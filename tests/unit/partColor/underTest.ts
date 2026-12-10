@@ -13,7 +13,7 @@ import { PartColorCache } from "@/lib/partColor/contentCache";
 import { partColorKey, type PartColorEnvironment } from "@/lib/partColor/contentKey";
 import { compute, difference, snapshot, type Input } from "./harness";
 
-export const environment: PartColorEnvironment = { rulerInch: null, displayMeshReady: () => false };
+export const environment: PartColorEnvironment = { rulerInch: null };
 
 /** How a configuration under test takes its key: the product's way, or doctored for a negative control. */
 export type Configuration = { doctor?: (input: Input) => Input; contents?: () => ArrayContents };

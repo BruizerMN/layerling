@@ -171,7 +171,42 @@ export function flushGroupDisplayMerges() {
   while (mergeNextGroup()) { /* next group */ }
 }
 
+/** Set while the colouring builds its sources: what a source looks like must not depend on what the view has ready. */
+let buildingColourSources = false;
+const colourSourceMeshes = new WeakMap<WorkplaneShape, GroupDisplayMesh | null>();
+
+const unlocked = (group: WorkplaneShape): WorkplaneShape => ({ ...group, groupedShapes: group.groupedShapes?.map((part) => ({ ...part, locked: undefined })) });
+/** A plain group in one colour, which as a colour source is the one solid its parts make. A lock changes no geometry. */
+const isUnionSource = (group: WorkplaneShape) => !groupShowsPartColors(group) && groupDisplayMergeable(unlocked(group));
+
+/**
+ * Build 0135 left a plain group among the sources drawn from its separate parts until its display merge happened to be
+ * ready, and from the merged body afterwards. The group is one solid: it is probed as the union of its parts, made
+ * here and now, with the operands in list order (ids play no part). Where the union cannot be made, the separate parts
+ * stay, as in the view.
+ */
+function colourSourceMesh(group: WorkplaneShape): GroupDisplayMesh | null {
+  if (!loadedManifoldRuntime() || !isUnionSource(group)) return null;
+  let mesh = colourSourceMeshes.get(group);
+  if (mesh === undefined) {
+    const inListOrder = unlocked(group);
+    inListOrder.groupedShapes = inListOrder.groupedShapes!.map((part, index) => ({ ...part, id: String(index).padStart(6, "0") }));
+    mesh = buildGroupDisplayMesh(inListOrder);
+    colourSourceMeshes.set(group, mesh);
+  }
+  return mesh;
+}
+
+/** Whether a source of these parts looks different before the geometry kernel is there. */
+function partsNeedKernel(parts: WorkplaneShape[]): boolean {
+  return parts.some((part) => (
+    part.kind === "text" || part.kind === "gridfinity" || Boolean(part.paint?.length)
+    || Boolean(part.groupedShapes?.length && (isUnionSource(part) || partsNeedKernel(part.groupedShapes)))
+  ));
+}
+
 function displayMeshForGroup(shape: WorkplaneShape): GroupDisplayMesh | null {
+  if (buildingColourSources) return colourSourceMesh(shape);
   if (!loadedManifoldRuntime()) {
     // Asking for the kernel can throw where it cannot be fetched (no window, as in a unit test): the group stays drawn
     // as separate parts, as it is until the kernel arrives.
@@ -725,6 +760,7 @@ export function shapeGeometrySignature(shape: WorkplaneShape): string {
       mesh: shapeResourceId(shape.importedMesh),
       // A cut group in its parts' colours carries them in the geometry.
       partColors: !shape.hole && groupShowsPartColors(shape) ? shapeResourceId(shape.groupedShapes) : 0,
+      partColorKernel: !shape.hole && groupShowsPartColors(shape) && partsNeedKernel(shape.groupedShapes ?? []) ? manifoldRevision() : undefined,
       taper,
       deform,
       preserve: preservesEdgeTreatmentSize(shape)
@@ -3241,10 +3277,6 @@ const partColorEnvironment: PartColorEnvironment = {
   get rulerInch() {
     return rulerInchScale;
   },
-  displayMeshReady(group) {
-    const known = displayGroupMeshes.get(group.id);
-    return Boolean(loadedManifoldRuntime() && known?.mesh && known.key === groupDisplayKey(group));
-  },
 };
 
 /**
@@ -3262,6 +3294,11 @@ export function getPartColoredMeshGeometry(shape: WorkplaneShape): THREE.BufferG
     partColoredGeometryCache.set(mesh, byParts);
   }
   if (byParts.has(parts)) return byParts.get(parts) ?? null;
+  // Colours wait for the kernel where a source needs it; nothing is kept meanwhile, and the signature changes when it comes.
+  if (!loadedManifoldRuntime() && partsNeedKernel(parts)) {
+    try { requestManifoldRuntime(); } catch { /* no way to load it here */ }
+    return null;
+  }
   // These objects are new here; their content may not be (a copy, a pasted object, a state come back to).
   const key = partColorKey(mesh, parts, partColorCache.contents, partColorEnvironment);
   const geometry = partColorCache.getOrCompute(key, () => buildPartColoredMeshGeometry(mesh, parts));
@@ -3282,7 +3319,18 @@ export function buildPartColoredMeshGeometry(
   return colorByOwnership(getImportedMeshGeometry(mesh), lowestY(mesh.positions), solids);
 }
 
-const partObjects: PartObjects = { create: (part) => createShapeObject(part, false, undefined, false), dispose: (object) => disposeObject(object) };
+const partObjects: PartObjects = {
+  create: (part) => {
+    const outer = buildingColourSources;
+    buildingColourSources = true;
+    try {
+      return createShapeObject(part, false, undefined, false);
+    } finally {
+      buildingColourSources = outer;
+    }
+  },
+  dispose: (object) => disposeObject(object),
+};
 
 export function lowestY(positions: ArrayLike<number>) {
   let lowest = Number.POSITIVE_INFINITY;

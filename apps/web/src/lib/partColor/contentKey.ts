@@ -6,11 +6,10 @@
  * the few shown not to reach the colouring. Taking in too much only costs a second computation; leaving something out
  * would show one object's colours on another.
  *
- * Beyond the shapes, three things outside them change what a source looks like, and all are part of the key:
- * the geometry kernel arriving (filled and outlined texts, bins with labels or compartments, painted bodies), fonts
- * and their letters arriving, and whether a plain group among the sources has its merged display body yet.
+ * Beyond the shapes, two things outside them change what a source looks like, and both are part of the key: the
+ * geometry kernel arriving, and fonts and their letters arriving. What the view happens to have ready does not (a
+ * plain group among the sources is always probed as the union of its parts).
  */
-import { groupDisplayMergeable } from "@/lib/groupColors";
 import { manifoldRevision } from "@/lib/manifoldHandle";
 import type { ArrayContents, ArrayRecord } from "@/lib/partColor/arrayContents";
 import { PART_COLOUR_ALGORITHM } from "@/lib/partColor/ownership";
@@ -28,8 +27,6 @@ const INLINE_NUMBERS = 32;
 export type PartColorEnvironment = {
   /** How the viewport draws ruler lengths. */
   rulerInch: unknown;
-  /** Whether this group would be drawn from its merged display body now (and not from its separate parts). */
-  displayMeshReady: (group: WorkplaneShape) => boolean;
 };
 
 export type PartColorKey = { text: string; arrays: ArrayRecord[] };
@@ -39,7 +36,6 @@ type Mesh = NonNullable<WorkplaneShape["importedMesh"]>;
 export function partColorKey(mesh: Mesh, parts: WorkplaneShape[], contents: ArrayContents, environment: PartColorEnvironment): PartColorKey {
   const arrays: ArrayRecord[] = [];
   const fonts = new Set<string>();
-  const merged: boolean[] = [];
 
   const write = (value: unknown): string => {
     if (typeof value === "number") return String(value); // writes -0 as "0": one value here, as in arrayContents.ts
@@ -69,15 +65,6 @@ export function partColorKey(mesh: Mesh, parts: WorkplaneShape[], contents: Arra
     return writeObject(part as unknown as Record<string, unknown>, UNREAD_PART_FIELDS);
   };
 
-  // Asked of the objects as they are, which is what the colouring draws, not of their canonical form.
-  const askMerges = (list: WorkplaneShape[]) => {
-    for (const part of list) {
-      if (groupDisplayMergeable(part)) merged.push(environment.displayMeshReady(part));
-      if (part.groupedShapes) askMerges(part.groupedShapes);
-    }
-  };
-  askMerges(parts);
-
   // Over the canonical form: the same content written two ways (a rotation of 0 or none) is one input.
   const body = `${writeObject(mesh as unknown as Record<string, unknown>, UNREAD_MESH_FIELDS)}|[${parts.map((part) => writePart(canonicalizeShape(part))).join(",")}]`;
   const outside = write({
@@ -87,7 +74,6 @@ export function partColorKey(mesh: Mesh, parts: WorkplaneShape[], contents: Arra
     lentLetters: customFontRevision(undefined),
     fonts: [...fonts].sort().map((font) => [font, customFontRevision(font)]),
     rulerInch: environment.rulerInch,
-    merged,
   });
   return { text: `${outside}|${body}`, arrays };
 }
