@@ -3313,7 +3313,7 @@ let asyncPartColors = (() => {
     return false;
   }
 })();
-let colourRunners: { runner: RunnerFactory; fallback: RunnerFactory; timeoutMs?: number } = { runner: workerRunner(pageColourWorker), fallback: slicedRunner() };
+let colourRunners: { runner: RunnerFactory; fallback: RunnerFactory; timeoutMs?: number; onTiming?: ColourScheduler["onTiming"] } = { runner: workerRunner(pageColourWorker), fallback: slicedRunner() };
 let colourScheduler: ColourScheduler | null = null;
 /** Set while the view builds the objects it shows. */
 let drawingForView = false;
@@ -3328,19 +3328,20 @@ const awaitingDisplayColours = new WeakMap<object, WeakSet<object>>();
 function scheduler() {
   if (!colourScheduler) {
     colourScheduler = new ColourScheduler({ cache: partColorCache, ...colourRunners });
+    colourScheduler.onTiming = colourRunners.onTiming ?? null;
     partColorCache.onRelease = (holder) => colourScheduler?.release(holder);
   }
   return colourScheduler;
 }
 
 /** The development switch, and in tests the runners to use. Turning it off gives up whatever is waiting. */
-export function configureAsyncPartColors(options: { enabled: boolean; runner?: RunnerFactory; fallback?: RunnerFactory; timeoutMs?: number }) {
+export function configureAsyncPartColors(options: { enabled: boolean; runner?: RunnerFactory; fallback?: RunnerFactory; timeoutMs?: number; onTiming?: ColourScheduler["onTiming"] }) {
   colourScheduler?.dispose();
   colourScheduler = null;
   partColorCache.onRelease = null;
   displayColourHolders.clear();
   asyncPartColors = options.enabled;
-  colourRunners = { runner: options.runner ?? workerRunner(pageColourWorker), fallback: options.fallback ?? slicedRunner(), timeoutMs: options.timeoutMs };
+  colourRunners = { runner: options.runner ?? workerRunner(pageColourWorker), fallback: options.fallback ?? slicedRunner(), timeoutMs: options.timeoutMs, onTiming: options.onTiming };
 }
 
 /** Names the document on show, so that a result asked for under another one is not delivered. */

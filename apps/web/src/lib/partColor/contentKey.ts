@@ -33,7 +33,33 @@ export type PartColorKey = { text: string; arrays: ArrayRecord[] };
 
 type Mesh = NonNullable<WorkplaneShape["importedMesh"]>;
 
+/** The part of a key that the shapes alone decide. */
+type Body = { text: string; arrays: ArrayRecord[]; fonts: string[] };
+/**
+ * Remembered per merged mesh and parts array, which are never changed in place: a key is asked for several times over
+ * one colouring (to look up, to queue, to start, to publish). What lies outside the shapes is read afresh every time.
+ */
+const bodies = new WeakMap<ArrayContents, WeakMap<object, WeakMap<object, Body>>>();
+
 export function partColorKey(mesh: Mesh, parts: WorkplaneShape[], contents: ArrayContents, environment: PartColorEnvironment): PartColorKey {
+  let byMesh = bodies.get(contents);
+  if (!byMesh) bodies.set(contents, (byMesh = new WeakMap()));
+  let byParts = byMesh.get(mesh);
+  if (!byParts) byMesh.set(mesh, (byParts = new WeakMap()));
+  let body = byParts.get(parts);
+  if (!body || !body.arrays.every((record) => contents.has(record))) byParts.set(parts, (body = writeBody(mesh, parts, contents)));
+  const outside = [
+    PART_COLOUR_ALGORITHM,
+    manifoldRevision(),
+    textFontsLoaded(),
+    customFontRevision(undefined),
+    body.fonts.map((font) => [font, customFontRevision(font)]),
+    environment.rulerInch,
+  ];
+  return { text: `${JSON.stringify(outside)}|${body.text}`, arrays: body.arrays };
+}
+
+function writeBody(mesh: Mesh, parts: WorkplaneShape[], contents: ArrayContents): Body {
   const arrays: ArrayRecord[] = [];
   const fonts = new Set<string>();
 
@@ -66,14 +92,6 @@ export function partColorKey(mesh: Mesh, parts: WorkplaneShape[], contents: Arra
   };
 
   // Over the canonical form: the same content written two ways (a rotation of 0 or none) is one input.
-  const body = `${writeObject(mesh as unknown as Record<string, unknown>, UNREAD_MESH_FIELDS)}|[${parts.map((part) => writePart(canonicalizeShape(part))).join(",")}]`;
-  const outside = write({
-    algorithm: PART_COLOUR_ALGORITHM,
-    kernel: manifoldRevision(),
-    fontsLoaded: textFontsLoaded(),
-    lentLetters: customFontRevision(undefined),
-    fonts: [...fonts].sort().map((font) => [font, customFontRevision(font)]),
-    rulerInch: environment.rulerInch,
-  });
-  return { text: `${outside}|${body}`, arrays };
+  const text = `${writeObject(mesh as unknown as Record<string, unknown>, UNREAD_MESH_FIELDS)}|[${parts.map((part) => writePart(canonicalizeShape(part))).join(",")}]`;
+  return { text, arrays, fonts: [...fonts].sort() };
 }

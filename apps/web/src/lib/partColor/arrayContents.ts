@@ -81,6 +81,11 @@ export class ArrayContents {
     return record;
   }
 
+  /** Whether the record still stands for its content (one that was dropped gets a new serial next time). */
+  has(record: ArrayRecord) {
+    return this.live.has(record);
+  }
+
   retain(record: ArrayRecord) {
     record.holders += 1;
   }
