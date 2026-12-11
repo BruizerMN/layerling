@@ -29,7 +29,7 @@ Switch: `localStorage["layerling.dev.asyncPartColors"] = "1"` before the page lo
 
 ## The host of the view and its document
 
-`setPartColorDocumentStore(store)` lets a result be refused across a document replacement. **Nothing calls it yet** (it needs a two-line change in the editor, which is not this package's file). Without it, publication still requires the same live object and the same input.
+`setPartColorDocumentStore(store)` lets a result be refused across a document replacement. The editor calls it with its document store (added after this package, once reviewed). Publication also requires the same live object and the same input.
 
 ## Known limits
 
@@ -42,9 +42,9 @@ Switch: `localStorage["layerling.dev.asyncPartColors"] = "1"` before the page lo
 
 ## Tests
 
-`tests/unit/partColor/`: `nestedPlainGroup` and `kernelWait` (D3, with `oracle.ts`, an independent judge), `worker` (the worker route bit for bit across a real transfer boundary), `scheduler`, `asyncView` (interleavings through the viewport). `tests/l1/multicolorAsync.l1.ts` (the document and the Inspector with colours on the way). `tests/browser/partColor/run.mjs` (headless Chrome):
+`tests/unit/partColor/`: `nestedPlainGroup` and `kernelWait` (D3, with `oracle.ts`, an independent judge), `worker` (the worker route bit for bit across a real transfer boundary), `scheduler`, `asyncView` (interleavings through the viewport). `tests/l1/multicolorAsync.l1.ts` (the document and the Inspector with colours on the way). `tests/browser/partColor/run.mjs` (headless Chrome; the first command measures a design, the second only checks the worker of a built export):
 
 ```
 node tests/browser/partColor/run.mjs --design=<file.lyl>
-node tests/browser/partColor/run.mjs --design=<file.lyl> --export=apps/web/.next-export --chunk=/_next/static/chunks/<colour worker chunk>.js
+node tests/browser/partColor/run.mjs --export=apps/web/.next-export --chunk=/_next/static/chunks/<colour worker chunk>.js
 ```

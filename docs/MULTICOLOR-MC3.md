@@ -1,6 +1,6 @@
 # Multicolor MC-3: hardening of the colour worker
 
-Branch `feature/mc-3-hardening`, from the MC-2 state (`251695ab3`). Not integrated. The development switch is still off. No waiting appearance is part of this.
+Branch `feature/mc-3-hardening`, from the MC-2 state (`251695ab3`), with `HundchenLayerling` at `aeff4a5b9` (Build 0177) merged forward. Not integrated into it. The development switch is still off. No waiting appearance is part of this.
 
 ## Failure and liveness (replaces the "Failure" paragraph of `MULTICOLOR-MC2.md`)
 
@@ -33,6 +33,14 @@ All uncached work goes to the queue. A synchronous shortcut would need an estima
 ## Tests
 
 `tests/unit/partColor/scheduler.test.ts`: load failure after creation (with a negative control: treated as an ordinary crash it costs an object its colours), a silent worker, a slow worker that keeps reporting, a suspended page, the fallback without a limit, turns on a visible and a hidden page, cancellation of the hidden-page fallback, the idle stop.
+
+## With Build 0177
+
+The merge had no conflicts and changed none of the colouring sources. Undo and Redo select the same objects with colours pending as with the switch off, and colours arriving write neither selection nor history (`tests/l1/multicolorAsync.l1.ts`). The editor names its document store to the colouring (`setPartColorDocumentStore`), so a result is not delivered across a document replacement.
+
+## Verified outside the application
+
+Offscreen WebKit on macOS 26 and headless Chrome, with a production export: the worker and its chunks load, its results equal synchronous colouring bit for bit, a missing worker file ends in the fallback with nothing lost, and the fallback finishes in a hidden page.
 
 ## Not verified
 
