@@ -400,7 +400,7 @@ export function cardRows(c: CardContext): CardRow[] {
     add("tag", { id: "icon.count", label: t("iconTag.count"), hint: t("iconTag.countHint"), value: count, min: 1, max: MAX_ICON_TAGS, step: 1, onChange: (value: number) => { c.setDraft("icon.fitsNone", false); c.setDraft("icon.count", normalizeIconTagCount(value)); } }, { title });
     action("tag", "icon.fill", t("iconTag.fill"), () => { const fits = iconTagFitCount(icon.footprint, icon.plate); c.setDraft("icon.fitsNone", fits === 0); c.setDraft("icon.count", normalizeIconTagCount(Math.max(1, fits))); return { status: "unchanged" }; }, { title });
     if (c.draft("icon.fitsNone", false)) note("tag", "icon.fitsNone", t("iconTag.fitsNone"), { title }, "warning");
-    action("tag", "icon.make", t("iconTag.makeTags", { count }), () => command("iconCopies", { count }), { title });
+    action("tag", "icon.make", count === 1 ? t("iconTag.makeTagsOne") : t("iconTag.makeTags", { count }), () => command("iconCopies", { count }), { title });
   }
 
   // ---- Wrap around a cylinder ----

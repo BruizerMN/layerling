@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { rememberBugReportEvent, type BugReportEvent } from "@/lib/bugReport";
 import { NOTICE_AFTER_HOVER_MS, noticeDurationMs } from "@/lib/noticeTiming";
-import { noticeIsError } from "@/lib/noticeKind";
+import { noticeIsDone, noticeIsError } from "@/lib/noticeKind";
 import { reportNativeError } from "@/lib/host/nativeErrors";
 
 export type NoticeAction = { label: string; run: () => void };
@@ -43,9 +43,10 @@ export function useEditorNotice(options: { errorsOnly?: boolean } = {}) {
   const setNotice = useCallback((message: string, patient: boolean | "stay" = false, action: NoticeAction | null = null, showInNative = false) => {
     reportNoticesRef.current = rememberBugReportEvent(reportNoticesRef.current, message);
     if (errorsOnly && message !== "" && !showInNative) {
-      // Native app: nothing is a toast. An error goes to the host, which shows it as a sheet on this document's window; anything else is not raised at all.
-      // Without a host to take it (not expected in the app), the error is shown here as before rather than lost.
-      if (!noticeIsError(message) || reportNativeError(message)) return;
+      // Native app: the page shows nothing itself. What the person should know goes to the host, which shows it as a banner over this document's Workspace
+      // (a refusal, or a result); routine confirmations and guidance are not raised at all. Without a host to take it (not expected in the app), the
+      // message is shown here as before rather than lost.
+      if (!noticeIsError(message) || reportNativeError(message, noticeIsDone(message) ? "done" : "error")) return;
     }
     setNoticeText(message);
     setNoticeAction(action);

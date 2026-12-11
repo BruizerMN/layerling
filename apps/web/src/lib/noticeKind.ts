@@ -12,8 +12,29 @@ const MAX_RECENT = 400;
 /** Rendered sentence -> its class, the most recent last. */
 const recent = new Map<string, "error" | "info">();
 
+/*
+ * Results that reach the person natively and report that something WAS done. They are in neither class above (so they have always been shown); the host
+ * gives them the look of a result, which leaves by itself, instead of a warning.
+ */
+export const NOTICE_DONE_KEYS: readonly string[] = [
+  "status.iconReplaced", "status.iconTagAdded", "status.keyringTabMade", "status.myShapeDeleted", "status.myShapeFolderCreated", "status.myShapeFolderDeleted",
+  "status.myShapeInserted", "status.myShapeMovedOutOfFolder", "status.myShapeMovedToFolder", "status.myShapeMovedToServer", "status.myShapeSaved",
+  "status.myShapeSavedServer", "notice.createdFromHistory",
+];
+const DONE: ReadonlySet<string> = new Set(NOTICE_DONE_KEYS);
+const doneTexts = new Set<string>();
+
+/** Whether a message that is shown natively reports a result rather than a problem. */
+export function noticeIsDone(message: string): boolean {
+  return doneTexts.has(message);
+}
+
 /** Called by `t()` with every key it renders; cheap for the (many) keys that are not notices. */
 export function noteNoticeText(key: string, text: string) {
+  if (DONE.has(key)) {
+    doneTexts.add(text);
+    if (doneTexts.size > MAX_RECENT) doneTexts.delete(doneTexts.values().next().value as string);
+  }
   const kind = ERRORS.has(key) ? "error" : INFO.has(key) ? "info" : null;
   if (!kind || text.length < 6) return;
   recent.delete(text);
