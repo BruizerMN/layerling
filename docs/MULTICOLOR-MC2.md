@@ -23,7 +23,7 @@ Switch: `localStorage["layerling.dev.asyncPartColors"] = "1"` before the page lo
 
 **Queue.** One job at a time. Priority: selected, then in view, then the rest; asked when a job is chosen. Equal content is one job. Disposing a body withdraws its request; a job with no one waiting is dropped or cancelled. Waiting jobs hold no buffers.
 
-**Failure.** A job is retried once, then its input is marked unavailable for the session. A crash or a 60 s silence replaces the worker; after three, or where no worker can be made or it is of another build, the fallback is used.
+**Failure.** Revised in MC-3: see `MULTICOLOR-MC3.md`.
 
 **Transfers** are copies made for the job. No array of the document or the renderer is ever transferred.
 
