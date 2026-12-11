@@ -4696,7 +4696,7 @@ export const MESSAGES_EN = {
   "import.referenceImage": "Reference image",
   "import.referenceImageHint": "A picture to line parts up on, laid on the plate or on the face the workplane stands on. It is never printed or exported.",
   "referenceImage.title": "Reference image",
-  "referenceImage.cardHint": "A picture to line parts up on. It is never printed, exported or grouped. Lock it in the header so it stays put; a locked picture lets clicks through.",
+  "referenceImage.cardHint": "A picture to line parts up on. It is never printed, exported or grouped. Turn on Lock Object, under General, so it stays put; a locked picture lets clicks through.",
   "referenceImage.lockedHint": "Locked: clicks go through to the plate. Turn off Lock Object, under General, to move, fade or calibrate it.",
   "referenceImage.seeThrough": "See-through (%)",
   "referenceImage.calibrate": "Calibrate",
