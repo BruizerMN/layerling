@@ -46,18 +46,39 @@ const chrome = spawn(process.env.CHROME ?? "/Applications/Google Chrome.app/Cont
   "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check",
   "--disable-background-networking", "--disable-component-update", "--disable-sync", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "about:blank",
 ]);
-const endpoint = await new Promise((resolve, reject) => {
-  let text = "";
-  chrome.stderr.on("data", (data) => {
-    text += data;
-    const found = text.match(/DevTools listening on (ws:\/\/\S+)/);
-    if (found) resolve(found[1]);
-  });
-  setTimeout(() => reject(new Error(`no DevTools address: ${text.slice(0, 500)}`)), 30_000);
-});
+/** Chrome's crash handler detaches and can hold these pipes open after Chrome is gone, which would keep this process alive for ever. */
+async function shutDown() {
+  chrome.kill();
+  chrome.stdout.destroy();
+  chrome.stderr.destroy();
+  server.close();
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  rmSync(profile, { recursive: true, force: true });
+  rmSync(out, { recursive: true, force: true });
+}
 
-const socket = new WebSocket(endpoint);
-await new Promise((resolve) => (socket.onopen = resolve));
+let socket;
+try {
+  const endpoint = await new Promise((resolve, reject) => {
+    let text = "";
+    // A first launch on a busy machine has taken more than half a minute.
+    const late = setTimeout(() => reject(new Error(`no DevTools address: ${text.slice(0, 500)}`)), 120_000);
+    chrome.stderr.on("data", (data) => {
+      text += data;
+      const found = text.match(/DevTools listening on (ws:\/\/\S+)/);
+      if (found) {
+        clearTimeout(late);
+        resolve(found[1]);
+      }
+    });
+  });
+  socket = new WebSocket(endpoint);
+  await new Promise((resolve) => (socket.onopen = resolve));
+} catch (error) {
+  await shutDown();
+  throw error;
+}
+
 let sequence = 0;
 const waiting = new Map();
 const log = [];
@@ -117,9 +138,5 @@ try {
   console.log(JSON.stringify({ consoleErrorsAndWarnings: log.slice(0, 8) }));
 } finally {
   socket.close();
-  chrome.kill();
-  server.close();
-  await new Promise((resolve) => setTimeout(resolve, 500));
-  rmSync(profile, { recursive: true, force: true });
-  rmSync(out, { recursive: true, force: true });
+  await shutDown();
 }
