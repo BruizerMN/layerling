@@ -120,6 +120,40 @@ describe("Multicolor colouring and the document", () => {
     expect([after.revision, after.signature]).toEqual([before.saved.revision, before.saved.signature]);
   });
 
+  it("Undo and Redo give back the same selection while colours are pending, and colours arriving leave it alone (Build 0177)", async () => {
+    const selected = () => (([...app.posts].reverse().find((p) => p.type === "objects.selection")?.payload as { ids?: string[] })?.ids) ?? [];
+    const names = () => selected().map((id) => state().shapes.find((shape) => shape.id === id)?.name ?? "?").sort();
+    const walk = async () => {
+      app.send("objects.watch", { watching: true });
+      app.send("ribbon.native", { enabled: true });
+      await app.settle(300);
+      await draw();
+      const seen: Array<[number, string[]]> = [];
+      for (const step of [() => app.select(byName("A").id), () => app.command("edit.duplicate"), () => app.command("edit.undo"), () => app.command("edit.redo"), () => app.command("edit.undo")]) {
+        step();
+        await app.settle(1500);
+        await draw();
+        seen.push([state().shapes.length, names()]);
+      }
+      return seen;
+    };
+    await open(false);
+    const plain = await walk();
+    app.close();
+    await open(true);
+    const waiting = await walk();
+    expect(asyncPartColorStats()!.delivered).toBe(0);
+    expect(waiting).toEqual(plain);
+    expect(plain[2]).toEqual([2, ["A"]]); // Undo of the duplicate selects the original again
+    expect(plain[3][0]).toBe(3);
+    const before = { history: state().history, selection: selected() };
+    while (worker.answer()) await turns();
+    await app.settle(400);
+    expect(asyncPartColorStats()!.delivered).toBeGreaterThan(0);
+    expect(state().history).toBe(before.history);
+    expect(selected()).toEqual(before.selection);
+  });
+
   it("an Inspector answer does not wait for a colour job in hand", async () => {
     await open(true);
     await draw();
