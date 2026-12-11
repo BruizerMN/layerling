@@ -253577,7 +253577,7 @@
      "title": null
     },
     {
-     "key": "General|Multicolor (Shift+M)",
+     "key": "General|Multicolour (Shift+M)",
      "type": "toggle",
      "value": true,
      "disabled": false,
@@ -257939,7 +257939,7 @@
      "shownAfter": false
     },
     {
-     "control": "General|Multicolor (Shift+M)",
+     "control": "General|Multicolour (Shift+M)",
      "type": "toggle",
      "input": "click",
      "calls": [
@@ -258282,7 +258282,7 @@
      "title": null
     },
     {
-     "key": "General|Multicolor (Shift+M)",
+     "key": "General|Multicolour (Shift+M)",
      "type": "toggle",
      "value": true,
      "disabled": false,
@@ -262644,7 +262644,7 @@
      "shownAfter": false
     },
     {
-     "control": "General|Multicolor (Shift+M)",
+     "control": "General|Multicolour (Shift+M)",
      "type": "toggle",
      "input": "click",
      "calls": [
