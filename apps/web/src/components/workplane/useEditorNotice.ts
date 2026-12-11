@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { rememberBugReportEvent, type BugReportEvent } from "@/lib/bugReport";
 import { NOTICE_AFTER_HOVER_MS, noticeDurationMs } from "@/lib/noticeTiming";
-import { noticeIsDone, noticeIsError } from "@/lib/noticeKind";
+import { noticeIsDone, noticeIsError, noticeIsSheet } from "@/lib/noticeKind";
 import { reportNativeError } from "@/lib/host/nativeErrors";
 
 export type NoticeAction = { label: string; run: () => void };
@@ -46,7 +46,7 @@ export function useEditorNotice(options: { errorsOnly?: boolean } = {}) {
       // Native app: the page shows nothing itself. What the person should know goes to the host, which shows it as a banner over this document's Workspace
       // (a refusal, or a result); routine confirmations and guidance are not raised at all. Without a host to take it (not expected in the app), the
       // message is shown here as before rather than lost.
-      if (!noticeIsError(message) || reportNativeError(message, noticeIsDone(message) ? "done" : "error")) return;
+      if (!noticeIsError(message) || reportNativeError(message, noticeIsDone(message) ? "done" : noticeIsSheet(message) ? "failure" : "error")) return;
     }
     setNoticeText(message);
     setNoticeAction(action);

@@ -1,7 +1,7 @@
 /**
  * Native app: messages are shown by the host (Build 0019). The page sends each to the host's `layerlingErrors` message handler (injected by the host into
- * document pages only) and shows nothing itself. The host decides the presentation by the kind: an unexpected exception is a sheet; a refusal ("error")
- * and a result ("done") are banners over the Workspace; an instruction stays up while an operation waits for the person. In a browser, or without the
+ * document pages only) and shows nothing itself. The host decides the presentation by the kind: an unexpected exception and a failure that must be
+ * acknowledged ("failure": a file not written, a design not saved) are sheets; a refusal ("error") and a result ("done") are banners over the Workspace; an instruction stays up while an operation waits for the person. In a browser, or without the
  * handler, nothing is sent and the editor's own notice stays what it was.
  */
 interface ErrorHandler {
@@ -40,7 +40,7 @@ export function endNativeInstruction(): void {
 }
 
 /** Hands a message to the host; false when there is no host to show it (the caller then shows it itself). */
-export function reportNativeError(message: string, kind: "error" | "exception" | "done" = "error"): boolean {
+export function reportNativeError(message: string, kind: "error" | "exception" | "done" | "failure" = "error"): boolean {
   const target = handler();
   if (!target || !message.trim()) return false;
   try {
