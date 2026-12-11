@@ -313,6 +313,7 @@ import { ToolSessionStore, type ToolSessionUpdate } from "@/lib/document/toolSes
 import { canonicalizeChanged } from "@/lib/document/canonicalOnce";
 import { colorPlan, holeModePlan, multicolorPlan, propertyPatchChangesNothing, selectionHoldRefusal, transparencyPlan, type PropertyPlan, type PropertyRefusal } from "@/lib/document/propertyCommands";
 import { DOCUMENT_CHANGE_RULES, freezeDocuments, recordSelectionInHistory, useDocumentSetter, useDocumentSnapshot, useDocumentView } from "@/lib/document/useDocumentStore";
+import { endNativeInstruction, showNativeInstruction } from "@/lib/host/nativeErrors";
 import { separatesBySketch, sketchOutlineParts } from "@/lib/sketchOutlineParts";
 import { sketchOutlineBounds } from "@/lib/sketchKeyring";
 import { meshSlicePath, planeCutsMesh } from "@/lib/sketchSlice";
@@ -15471,7 +15472,8 @@ export function LayerlingEditor({
       calibration: !calibrating ? null : second ? { step: "distance", measured: Math.hypot(second.x - first.x, second.y - first.y, second.z - first.z) } : { step: first ? "second" : "first" },
       onCalibrate: () => {
         setImageCalibration({ id: image.id, points: [] });
-        setNotice(t("status.referenceImageFirstPoint"));
+        // natively the instruction follows the calibration itself (below)
+        if (!nativeDocument) setNotice(t("status.referenceImageFirstPoint"));
       },
       onCalibrateDistance: (distance) => {
         if (!first || !second) return;
@@ -15499,6 +15501,14 @@ export function LayerlingEditor({
       },
     };
   }, [editShapes, historyViewState, imageCalibration, selectedReferenceImage]);
+
+  // Package C: natively, what the calibration is waiting for stays on screen until it advances, completes or is cancelled.
+  useEffect(() => {
+    if (!nativeDocument || !imageCalibration) return;
+    const step = imageCalibration.points.length;
+    showNativeInstruction(t(step === 0 ? "status.referenceImageFirstPoint" : step === 1 ? "status.referenceImageSecondPoint" : "status.referenceImageDistance"), () => setImageCalibration(null));
+    return () => endNativeInstruction();
+  }, [imageCalibration, nativeDocument]);
 
   // Package B: the native Inspector reads the same card wiring the page's cards get, and is told when a calibration or a pick in the Workspace moves on.
   const offersTexture = selectedShapes.length === 1 && offersSurfaceTexture(selectedShape) && !historyViewState;

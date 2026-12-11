@@ -153,7 +153,7 @@ export function nestedModel(card: NestedFocusCardData, canRename: boolean, canEd
     { label: "Type", value: card.isGroup ? (card.hole ? "Group (hole)" : "Group") : card.hole ? "Hole" : "Solid" },
     { label: "Shape", value: card.kind },
   ];
-  if (card.color) facts.push({ label: "Color", value: card.color, swatch: card.color });
+  if (card.color) facts.push({ label: "Colour", value: card.color, swatch: card.color });
   facts.push({ label: "Size", value: card.size.map(format).join(" × ") }, { label: "Hidden", value: card.hidden ? "Yes" : "No" }, { label: "Shape lock", value: card.shapeLocked ? "On" : "Off" });
   const notes = [`This ${card.isGroup ? "group" : "object"} is inside a closed group, so only its name can be changed here. Use Edit Group to select and change the rest.`];
   if (card.placement === "none") notes.push(card.hidden ? "It is hidden, so nothing is marked in the Workspace." : "Its place is not marked in the Workspace: the group around it is mirrored, deformed or built from its own settings.");

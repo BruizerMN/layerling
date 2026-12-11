@@ -194,3 +194,47 @@ describe("D. Insert Design: the notes and the bodies are one transaction", () =>
     expect(await scene()).toBe("A2 P");
   });
 });
+
+describe("Package C: the calibration instruction the host keeps on screen", () => {
+  const said: any[] = [];
+  const listen = () => { said.length = 0; (window as any).webkit = { messageHandlers: { layerlingErrors: { postMessage: (message: any) => said.push(message) } } }; };
+  afterEach(() => { delete (window as any).webkit; });
+  const shown = () => said.filter((m) => m.type === "instruction").map((m) => m.message);
+  const last = () => said.filter((m) => m.type.startsWith("instruction")).at(-1)?.type;
+
+  it("follows each step, ends when the distance is given, and is not also a warning", async () => {
+    await opened([image("I"), box("B", { x: 90 })], ["I"]);
+    listen();
+    h().referenceImage.onCalibrate();
+    await app.settle(300);
+    expect(shown()).toEqual(["Calibrate: click the first point on the picture."]);
+    h().calibrationPoint({ x: 0, y: 0, z: 0 });
+    await app.settle(300);
+    h().calibrationPoint({ x: 10, y: 0, z: 0 });
+    await app.settle(300);
+    expect(shown()).toHaveLength(3);
+    expect(last()).toBe("instruction");
+    h().referenceImage.onCalibrateDistance(20);
+    await app.settle(600);
+    expect(last()).toBe("instruction.end");
+    expect(said.filter((m) => m.type === "error")).toEqual([]);
+  });
+
+  it("is cancelled by the host's Cancel button, and by selecting something else", async () => {
+    await opened([image("I"), box("B", { x: 90 })], ["I"]);
+    listen();
+    h().referenceImage.onCalibrate();
+    await app.settle(300);
+    (window as any).layerlingCancelInstruction();
+    await app.settle(300);
+    expect(last()).toBe("instruction.end");
+    expect((window as any).layerlingCancelInstruction).toBeUndefined();
+    h().referenceImage.onCalibrate();
+    await app.settle(300);
+    expect(last()).toBe("instruction");
+    app.select("B");
+    await app.settle(400);
+    expect(last()).toBe("instruction.end");
+    expect(await plateOf("I")).toEqual({ width: 100, opacity: 1, locked: false });
+  });
+});

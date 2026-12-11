@@ -919,4 +919,25 @@ export const NOTICE_INFO_KEYS: readonly string[] = [
   "threadInsert.status.pick",
   "threadInsert.status.pickFace",
   "workspace.startViewSaved",
+  // Package C (P38): results that are plain to see (the icon changed, the shape is in the list or gone from it); not raised in the native app
+  "status.iconReplaced",
+  "status.iconTagAdded",
+  "status.myShapeDeleted",
+  "status.myShapeFolderCreated",
+  "status.myShapeFolderDeleted",
+  "status.myShapeInserted",
+  "status.myShapeMovedOutOfFolder",
+  "status.myShapeMovedToFolder",
+];
+
+/*
+ * Package C (P38): failures the person must acknowledge in the native app (a sheet, not a banner): a file that was not written or read, a design that is
+ * not saved. Everything else that fails is an ordinary refusal and is a banner.
+ */
+export const NOTICE_SHEET_KEYS: readonly string[] = [
+  "status.exportFailed", "status.exportFileFailed", "status.exportStepFailed", "status.exportUnionFailed", "status.drawingFailed", "status.drawingHoleCutFailed", "status.sectionSvgFailed",
+  "status.saveFileFailed", "status.saveProjectFailed", "status.fileNotWritable", "status.previousVersionNotKept", "status.backupFolderFailed",
+  "status.importFailedList", "status.importNoneFailed", "status.importUnreadable", "status.importZipUnreadable", "status.importStepTimedOut", "status.importDxfBinary", "status.importSvgSkipped", "status.myShapesLoadFailed",
+  "notice.designNotOpened", "notice.designNotSavedTitle", "notice.designNotSavedDetail", "notice.designNotSavedHint", "notice.designNotSavedHintCopy",
+  "notice.projectShapesSaveFailed", "notice.projectShapesSaveFailedWhy", "notice.projectShapesLoadFailed", "notice.projectListSaveFailed",
 ];

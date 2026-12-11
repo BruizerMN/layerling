@@ -72,7 +72,7 @@ export function useRecentColors(palette: readonly string[]) {
  */
 const KEPT_STORAGE_KEY = "layerling.keptColors";
 const KEPT_CHANGE_EVENT = "layerling-kept-colors";
-export const KEPT_COLOR_LIMIT = 21;
+export const KEPT_COLOR_LIMIT = 36;
 
 /** The list after the pin was pressed for `color`: it is kept, or let go when it was kept already. A full list takes no new one. */
 export function toggledKeptColors(current: readonly string[], color: string) {
