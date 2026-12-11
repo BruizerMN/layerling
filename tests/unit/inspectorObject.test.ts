@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { NativeInspector, type InspectorTransport, type SurfaceEnv } from "@/lib/host/nativeInspector";
 import type { HostEvent } from "@/lib/host/hostProtocol";
 import { getSurfaceHandles, setToolBlocked } from "@/lib/inspector/surfaceStore";
-import { NATIVE_TIER1_KINDS, NATIVE_TIER2_KINDS, nativeObjectSupported, objectNotices } from "@/lib/inspector/nativeCoverage";
+import { NATIVE_TIER1_KINDS, NATIVE_TIER2_KINDS, objectNotices } from "@/lib/inspector/nativeCoverage";
 import { loadTextFonts } from "@/lib/textFonts";
 import { FakeEditor, make } from "./helpers/inspectorFakeEditor";
 
@@ -85,25 +85,7 @@ describe("the object context (Build 0147, the development gate)", () => {
     expect(heard()).toBe(false);
   });
 
-  it("an object whose card is its content (name tag) keeps the page's own Inspector with the gate on: surface fallback, no rows, no notices", async () => {
-    const editor = new FakeEditor([make("box", "T", { layeredText: true })], ["T"]);
-    const transport = new FakeTransport();
-    const env = Object.assign(editor, { getSelectedIds: () => editor.selected, canOpenGroup: () => false, canSeparateParts: () => false });
-    const surface: SurfaceEnv = {
-      getTab: () => "object", setTab: () => undefined, getNested: () => null, getHidden: () => ({ count: 0, unhideAll: () => undefined }),
-      multi: { canUpdateShapes: true, canFitOutline: true, setHole: () => undefined, setColor: () => undefined, updateShapes: () => undefined, fitOutline: () => undefined, toggleLocked: () => undefined, toggleHidden: () => undefined } as any,
-      colors: { palette: ["#d41721"], recent: () => [], kept: () => [], remember: () => undefined, toggleKept: () => undefined },
-    } as any;
-    const inspector = new NativeInspector(env as any, transport, { coalesceMs: 10 }, () => surface);
-    inspector.start();
-    transport.deliver("inspector.watch", { watching: true, handles: ["tabs", "project", "empty", "tool", "nested", "multi", "object"] });
-    expect(transport.of("inspector.surface").at(-1)?.payload).toMatchObject({ kind: "fallback" });
-    const context = transport.of("inspector.context").at(-1)!.payload;
-    expect(context.rows).toEqual([]);
-    expect(context.notices).toBeUndefined();
-    expect(nativeObjectSupported(editor.shapes[0])).toBe(false);
-  });
-  it("with the object handle one object's rows are published with notices, the surface says object, and the page's own panel is told to step aside", async () => {
+  it("with the object handle one object's rows are published, the surface says object, and the page's own panel is told to step aside", async () => {
     const { transport } = rig(["A"]);
     transport.deliver("inspector.watch", { watching: true, handles: ["tabs", "project", "empty", "tool", "nested", "multi", "object"] });
     expect(getSurfaceHandles().has("object")).toBe(true);
@@ -117,8 +99,8 @@ describe("the object context (Build 0147, the development gate)", () => {
     expect(rows.find((r) => r.id === "positionY")).toMatchObject({ cluster: "position", clusterIndex: 1 });
     expect(rows.find((r) => r.id === "width")).toMatchObject({ cluster: "size", clusterIndex: 1 });
     expect(rows.find((r) => r.id === "separateParts")?.type).toBe("action");
-    expect(context.notices).toEqual(objectNotices(make("box", "A")));
-    expect((context.notices as string[])[0]).toMatch(/Surface texture/);
+    expect(context.notices ?? []).toEqual(objectNotices(make("box", "A")));
+    expect(context.notices ?? []).toEqual([]);   // Package B: nothing is left to announce, so the field is omitted
   });
 
   it("without it one object stays with the page (the 0143 behavior): no rows, surface fallback", async () => {
@@ -157,10 +139,10 @@ describe("the object context (Build 0147, the development gate)", () => {
     expect(transport.of("inspector.ack")[2].payload.message).toMatch(/color/i);
   });
 
-  it("the native object context covers the 34 Tier 1 and 12 Tier 2 kinds; a kind's own card is named in a notice (Package A)", () => {
+  it("the native object context covers the 34 Tier 1 and 12 Tier 2 kinds; nothing is announced as not native (Package B)", () => {
     expect(NATIVE_TIER1_KINDS.length).toBe(34);
     expect(NATIVE_TIER2_KINDS.length).toBe(12);
-    expect(objectNotices(make("box", "x")).length).toBe(1);
-    expect(objectNotices(make("gridfinity", "x"))[0]).toContain("Compartments");
+    expect(objectNotices(make("box", "x"))).toEqual([]);
+    expect(objectNotices(make("gridfinity", "x"))).toEqual([]);
   });
 });

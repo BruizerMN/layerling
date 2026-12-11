@@ -4,10 +4,11 @@ import { emptyModel, gearFitChanges, gearKeepChanges, multiModel, nestedModel, p
 import { getDockRect, getToolBlocked, setSurfaceHandles, SURFACE_HANDLES, subscribeSurface, type DockRect, type SurfaceHandle } from "@/lib/inspector/surfaceStore";
 import { t } from "@/lib/i18n";
 import { nativeObjectSupported, objectNotices } from "@/lib/inspector/nativeCoverage";
+import { shapeWithParametricSource } from "@/lib/workplaneShapes";
 import { getSessionSectionOpen, setSessionSectionOpen, subscribeSessionSections } from "@/lib/inspectorCards";
 
 // The one object's own sections use the very names the page's panels use, so opening or closing one is the same session state in both (Build 0149).
-const SECTION_NAMES = ["project.general", "object.general", "object.info", "object.group", "properties", "position", "rotation", "taper", "twist", "slope", "narrow"];
+const SECTION_NAMES = ["project.general", "object.general", "object.info", "object.group", "properties", "position", "rotation", "taper", "twist", "slope", "narrow", "image", "tag", "qr", "sbc", "text", "compartments", "segments", "holes", "wrap", "report", "texture"];
 import type { WorkplaneShape } from "@/types/layerling";
 import type { NestedFocusCardData } from "@/lib/objectsFocus";
 
@@ -63,12 +64,14 @@ const COALESCE_MS = 16;
 
 /** The structure of a row, without what changes while editing: a different signature means a new context, not a values message. */
 export function rowStructure(row: RowDescriptor): string {
-  return JSON.stringify([row.id, row.type, row.section, row.label, row.cluster ?? null, row.clusterIndex ?? null, row.hint ?? null, row.min ?? null, row.max ?? null, row.step ?? null, row.unit ?? null, row.options ?? null, row.maxLength ?? null, row.defaultValue ?? null, row.slider ? [row.slider.min, row.slider.max, row.slider.step] : null]);
+  return JSON.stringify([row.id, row.type, row.section, row.label, row.cluster ?? null, row.clusterIndex ?? null, row.hint ?? null, row.min ?? null, row.max ?? null, row.step ?? null, row.unit ?? null, row.options ?? null, row.maxLength ?? null, row.defaultValue ?? null, row.slider ? [row.slider.min, row.slider.max, row.slider.step] : null,
+    // Package B: what only a whole context carries: a table's cells, font samples, a sheet, a heading, a note's tone.
+    row.table ?? null, row.samples ? Object.keys(row.samples) : null, row.sheet ?? null, row.sectionTitle ?? null, row.tone ?? null, row.confirm ?? null, row.type === "multiline" || row.type === "note" ? row.value : null]);
 }
 
 /** The volatile part of a row: what a values message carries. */
 export function rowVolatile(row: RowDescriptor): string {
-  return JSON.stringify([row.value, row.enabled, row.shown ?? null, row.editText ?? null, row.resettable ?? null, row.formula ?? null, row.slider?.value ?? null]);
+  return JSON.stringify([row.value, row.enabled, row.shown ?? null, row.editText ?? null, row.resettable ?? null, row.formula ?? null, row.slider?.value ?? null, row.busy ?? false]);
 }
 
 export class NativeInspector {
@@ -89,6 +92,7 @@ export class NativeInspector {
   private surfaceRev = 0;
   private surfaceKey = "";
   private offSurface: (() => void) | null = null;
+  private lit = "";
   /** The nested object last shown: a rename typed there must still reach IT when the focus has moved on by the time the act arrives (writes are addressed, not tied to the selection). */
   private lastNested: NonNullable<ReturnType<SurfaceEnv["getNested"]>> | null = null;
 
@@ -97,6 +101,7 @@ export class NativeInspector {
     this.env = env;
     this.transport = transport;
     this.engine = new InspectorEngine(env);
+    this.engine.onPending = () => this.notify();
     this.coalesceMs = options.coalesceMs ?? COALESCE_MS;
   }
 
@@ -186,7 +191,7 @@ export class NativeInspector {
       ...(payload.text !== undefined ? { text: payload.text } : {}), ...(payload.value !== undefined ? { value: payload.value } : {}),
       ...(payload.dir !== undefined ? { dir: payload.dir } : {}), ...(payload.modifiers ? { modifiers: payload.modifiers } : {}),
       ...(payload.openedWith !== undefined ? { openedWith: payload.openedWith } : {}), ...(payload.baseline !== undefined ? { baseline: payload.baseline } : {}),
-      ...(payload.gesture ? { gesture: payload.gesture } : {}), ...(payload.pixels !== undefined ? { pixels: payload.pixels } : {}), ...(payload.position !== undefined ? { position: payload.position } : {}), ...(payload.follows !== undefined ? { follows: payload.follows } : {}),
+      ...(payload.gesture ? { gesture: payload.gesture } : {}), ...(payload.pixels !== undefined ? { pixels: payload.pixels } : {}), ...(payload.position !== undefined ? { position: payload.position } : {}), ...(payload.follows !== undefined ? { follows: payload.follows } : {}), ...(payload.values !== undefined ? { values: payload.values } : {}),
     };
     return this.engine.invoke(request).then((ack) => {
       this.sendAck(ack);
@@ -219,10 +224,19 @@ export class NativeInspector {
     const shape = kind === "single" ? this.env.getShapes().find((s) => s.id === ids[0]) : undefined;
     if (JSON.stringify(ids) !== JSON.stringify(this.lastIds)) this.engine.resetView();
     // With the gate on, only kinds the native Inspector covers publish rows; the others keep the page's own Inspector (kind fallback).
-    const native = !this.handles || nativeObjectSupported(shape);
+    // judged in the form the Inspector shows it (a turned body kept as a mesh is its original)
+    const inspected = shape ? shapeWithParametricSource(shape) : shape;
+    const native = !this.handles || nativeObjectSupported(inspected);
     const palette = this.surface?.colors.palette ?? [];
     const rows = (kind === "single" && !blocked && native ? this.engine.describe(ids[0]) ?? [] : []).map((row) => (row.type === "color" && palette.length ? { ...row, options: palette.map((value) => ({ value, label: value })) } : row));
-    const notices = this.handles && shape && !blocked && native ? objectNotices(shape) : [];
+    // The Workspace lights up the bent tube segment the rows are about, and nothing once they are gone.
+    const segment = rows.length && kind === "single" ? this.engine.segmentOf(ids[0]) : null;
+    const lit = segment === null ? "" : `${ids[0]}\u0000${segment}`;
+    if (lit !== this.lit) {
+      this.env.highlightSegment?.(segment === null ? this.lit.split("\u0000")[0] : ids[0], segment);
+      this.lit = lit;
+    }
+    const notices = this.handles && shape && !blocked && native ? objectNotices(inspected as typeof shape) : [];
     const structureKey = JSON.stringify([kind, ids, rows.map(rowStructure), notices]);
     if (whole || structureKey !== this.structureKey) {
       const objectsChanged = JSON.stringify([kind, ids]) !== JSON.stringify([this.publishedKind, this.lastIds]);
@@ -238,7 +252,7 @@ export class NativeInspector {
     const changed = rows.filter((row) => this.volatile.get(row.id) !== rowVolatile(row));
     if (changed.length === 0) return;
     for (const row of changed) this.volatile.set(row.id, rowVolatile(row));
-    this.send("inspector.values", { ctxId: this.ctxId, rev: this.rev, rows: changed.map((row) => ({ id: row.id, value: row.value, enabled: row.enabled, ...(row.shown !== undefined ? { shown: row.shown } : {}), ...(row.editText !== undefined ? { editText: row.editText } : {}), ...(row.resettable !== undefined ? { resettable: row.resettable } : {}), ...(row.formula !== undefined ? { formula: row.formula } : {}), ...(row.slider ? { slider: row.slider } : {}) })) });
+    this.send("inspector.values", { ctxId: this.ctxId, rev: this.rev, rows: changed.map((row) => ({ id: row.id, value: row.value, enabled: row.enabled, ...(row.shown !== undefined ? { shown: row.shown } : {}), ...(row.editText !== undefined ? { editText: row.editText } : {}), ...(row.resettable !== undefined ? { resettable: row.resettable } : {}), ...(row.formula !== undefined ? { formula: row.formula } : {}), ...(row.slider ? { slider: row.slider } : {}), ...(row.busy ? { busy: true } : {}) })) });
   }
 
   private lastIds: string[] = [];
@@ -261,7 +275,8 @@ export class NativeInspector {
     // One object, and the host presents the object context (the development gate): the native Inspector shows it.
     if (kind !== "fallback" || !this.handles?.has("object")) return kind;
     const id = this.env.getSelectedIds()[0];
-    return nativeObjectSupported(this.env.getShapes().find((s) => s.id === id)) ? "object" : kind;
+    const found = this.env.getShapes().find((s) => s.id === id);
+    return nativeObjectSupported(found ? shapeWithParametricSource(found) : found) ? "object" : kind;
   }
 
   private selectedShapes(): WorkplaneShape[] {

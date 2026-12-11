@@ -446,7 +446,29 @@ export const SOLID_COLORS = [
 ];
 const TEXT_FONT_OPTIONS = ["Multilanguage", "Sans", "Serif", "Script", "Monospace", "Rounded", "Stencil", "Japanese"];
 /** `label` traegt den Katalogschluessel, nicht den fertigen Text. */
-const GEAR_TYPE_OPTIONS: Array<{ value: GearType; label: MessageKey }> = [
+/**
+ * Another gear type. The module stays across the types (#201): a ring gear adds its rim round the same teeth, a rack lays them out straight with a
+ * 3 mm bar, a gear is module x (teeth + 2) again. One definition for the page's Inspector and the native one.
+ */
+export function gearTypePatch(shape: WorkplaneShape, nextType: GearType): Partial<WorkplaneShape> {
+  const profile = gearToothProfile({ gearType: nextType, gearProfile: shape.gearProfile });
+  if (!gearUsesModule(profile)) return { gearType: nextType };
+  const module = gearModuleOf(shape);
+  const rim = normalizeGearRim(shape.gearRim ?? DEFAULT_GEAR_RIM);
+  const next = gearSizeForModule(module, { ...shape, gearType: nextType, gearProfile: profile, gearRim: rim, depth: nextType === "rack" ? rackToothHeight(module, profile) + DEFAULT_GEAR_RIM : shape.depth }, shape.teeth);
+  return {
+    gearType: nextType,
+    gearProfile: profile,
+    gearPressureAngle: normalizeGearPressureAngle(shape.gearPressureAngle),
+    gearBacklash: shape.gearBacklash ?? DEFAULT_GEAR_BACKLASH,
+    gearRim: nextType === "internal" ? rim : shape.gearRim,
+    width: next.width,
+    depth: next.depth,
+    size: Math.max(next.width, next.depth),
+  };
+}
+
+export const GEAR_TYPE_OPTIONS: Array<{ value: GearType; label: MessageKey }> = [
   { value: "spur", label: "gear.spur" },
   { value: "helical", label: "gear.helical" },
   { value: "herringbone", label: "gear.herringbone" },
@@ -779,6 +801,8 @@ function torusSideProperties(
 
 /** What the panel shows of a body that only the panel keeps: which section of a loft (#1034) its rows are about. */
 type ShapePropertyView = {
+  /** A row's change is being computed elsewhere and its patch comes later (Package B, deferred results). */
+  defer?: (work: Promise<"built" | "superseded">) => void;
   loftSection: number;
   setLoftSection: (index: number) => void;
   /** Sets a socket that has screw holes (D-Sub 9) on the opening and groups it with them, where the editor can. */
@@ -1597,7 +1621,11 @@ function getShapePropertiesWithAppLimits(shape: WorkplaneShape, onUpdate: ShapeI
     const vase = normalizeVaseSettings(shape.vase);
     // A new choice can change the outline (a hexagon is narrower across its flats): the frame follows it.
     // The body is built on a worker, and the change comes once it is there.
-    const setVase = (patch: Partial<VaseSettings>) => vaseShapePatchOffThread({ id: shape.id, width, depth, height: shape.height }, normalizeVaseSettings({ ...vase, ...patch }), (vasePatch) => onUpdate(vasePatch));
+    const setVase = (patch: Partial<VaseSettings>) => {
+      const work = vaseShapePatchOffThread({ id: shape.id, width, depth, height: shape.height }, normalizeVaseSettings({ ...vase, ...patch }), (vasePatch) => onUpdate(vasePatch));
+      // Built later: whoever must know when it lands (the native Inspector) is told; the page's own panel just gets the patch.
+      if (work) view.defer?.(work);
+    };
     const limits = (key: VaseNumberKey): [number, number] => VASE_LIMITS[key] ?? [0, 100];
     const range = (key: VaseNumberKey, label: MessageKey, step: number, hint?: MessageKey): ShapePropertyConfig => {
       const [min, max] = limits(key);
@@ -4400,7 +4428,7 @@ function sketchFillProperties(profile: SketchProfile, onUpdate: ShapeInspectorUp
  * design brought along, and "Your own fonts …" to add one. A font the design names but nobody
  * has here shows as missing; its text is drawn in Multilanguage meanwhile.
  */
-function textFontProperty(shape: WorkplaneShape, onUpdate: ShapeInspectorUpdate): ShapePropertyConfig {
+export function textFontProperty(shape: WorkplaneShape, onUpdate: ShapeInspectorUpdate): ShapePropertyConfig {
   const current = shape.font ?? "Multilanguage";
   // The words of the text itself, so the list shows how they will look.
   const sample = typeof shape.text === "string" ? shape.text : "";
@@ -4442,7 +4470,7 @@ function gridfinityLabelTextProperty(fields: GridfinityShapeFields, shelf: Gridf
 }
 
 /** The fonts a text stuck on a surface can take: the built-in ones, then the fonts of one's own this browser keeps. */
-function surfaceTextFontOptions(current: string): SelectPropertyOption[] {
+export function surfaceTextFontOptions(current: string): SelectPropertyOption[] {
   const builtIn = t("font.builtInGroup");
   const own = t("font.customGroup");
   const options: SelectPropertyOption[] = [
@@ -4547,7 +4575,7 @@ export function ShapeInspector({
   /** Wraps this body around a cylinder of the given diameter (#106). */
   onWrapAroundCylinder?: (diameter: number, inward: boolean) => void;
   /** Lays a surface texture onto this body; resolves when it is on (or could not be made). */
-  onSurfaceTexture?: (settings: SurfaceTextureSettings) => Promise<void> | void;
+  onSurfaceTexture?: (settings: SurfaceTextureSettings, layers?: SurfaceTextureSettings[]) => unknown;
   onRemoveSurfaceTexture?: () => void;
   /** Whether the surface texture card is open, when the editor holds it (the toolbar opens it too). */
   surfaceTextureOpen?: boolean;
@@ -5280,25 +5308,7 @@ export function ShapeInspector({
               <GearTypeSelector
                 value={gearType}
                 disabled={frozen}
-                onChange={(nextType) => {
-                  // The module stays across the types (#201): a ring gear adds its rim round the same
-                  // teeth, a rack lays them out straight with a 3 mm bar, a gear is module x (teeth + 2) again.
-                  const profile = gearToothProfile({ gearType: nextType, gearProfile: shape.gearProfile });
-                  if (!gearUsesModule(profile)) return onUpdate({ gearType: nextType });
-                  const module = gearModuleOf(shape);
-                  const rim = normalizeGearRim(shape.gearRim ?? DEFAULT_GEAR_RIM);
-                  const next = gearSizeForModule(module, { ...shape, gearType: nextType, gearProfile: profile, gearRim: rim, depth: nextType === "rack" ? rackToothHeight(module, profile) + DEFAULT_GEAR_RIM : shape.depth }, shape.teeth);
-                  onUpdate({
-                    gearType: nextType,
-                    gearProfile: profile,
-                    gearPressureAngle: normalizeGearPressureAngle(shape.gearPressureAngle),
-                    gearBacklash: shape.gearBacklash ?? DEFAULT_GEAR_BACKLASH,
-                    gearRim: nextType === "internal" ? rim : shape.gearRim,
-                    width: next.width,
-                    depth: next.depth,
-                    size: Math.max(next.width, next.depth),
-                  });
-                }}
+                onChange={(nextType) => onUpdate(gearTypePatch(shape, nextType))}
               />
             ) : null}
             {threadRoleProperty ? (
@@ -6202,10 +6212,10 @@ export type IconTagControls = {
   plate: { width: number; depth: number };
   /** How much of the plate one tag takes, seen from above, as it stands. */
   footprint: { width: number; depth: number };
-  onLayer: (patch: IconLayerPatch) => void;
-  onCopies: (count: number) => void;
+  onLayer: (patch: IconLayerPatch) => unknown;
+  onCopies: (count: number) => unknown;
   /** Puts another SVG's icon on the tag, keeping its layers and width. */
-  onReplaceSvg: (file: File) => Promise<void>;
+  onReplaceSvg: (file: File) => Promise<unknown>;
 };
 
 /** The QR code card's wiring (#553): the settings the code was made with, and making it again with a new text. */
@@ -6432,11 +6442,11 @@ export type ReferenceImageCalibration = { step: "first" | "second" } | { step: "
 export type ReferenceImageControls = {
   /** How see-through the picture is, in per cent: 0 solid, 90 barely there. */
   seeThrough: number;
-  onSeeThrough: (percent: number) => void;
+  onSeeThrough: (percent: number) => unknown;
   calibration: ReferenceImageCalibration | null;
-  onCalibrate: () => void;
-  onCalibrateDistance: (distance: number) => void;
-  onCancelCalibration: () => void;
+  onCalibrate: () => unknown;
+  onCalibrateDistance: (distance: number) => unknown;
+  onCancelCalibration: () => unknown;
 };
 
 /**
@@ -6777,10 +6787,10 @@ function CylinderWrapCard({
 }
 
 /** The shapes a bump can take, the half ball first. */
-const BUMP_SHAPES = ["dome", "pointed", "round", "flat"] as const;
+export const BUMP_SHAPES = ["dome", "pointed", "round", "flat"] as const;
 
 /** What the spacing and the width are called where they mean something else than a groove's. */
-const SURFACE_SPACING_LABEL: Partial<Record<SurfaceTexturePattern, MessageKey>> = {
+export const SURFACE_SPACING_LABEL: Partial<Record<SurfaceTexturePattern, MessageKey>> = {
   cells: "inspector.surfaceSpacingCells",
   bricks: "inspector.surfaceSpacingBricks",
   timber: "inspector.surfaceSpacingTimber",
@@ -6795,7 +6805,7 @@ const SURFACE_SPACING_LABEL: Partial<Record<SurfaceTexturePattern, MessageKey>> 
   grain: "inspector.surfaceSpacingGrain",
   image: "inspector.surfaceSpacingImage",
 };
-const SURFACE_COVERAGE_LABEL: Partial<Record<SurfaceTexturePattern, MessageKey>> = {
+export const SURFACE_COVERAGE_LABEL: Partial<Record<SurfaceTexturePattern, MessageKey>> = {
   cells: "inspector.surfaceCoverageCells",
   knit: "inspector.surfaceCoverageKnit",
   rope: "inspector.surfaceCoverageRope",
@@ -6804,14 +6814,14 @@ const SURFACE_COVERAGE_LABEL: Partial<Record<SurfaceTexturePattern, MessageKey>>
 };
 
 /** How many patterns one body can carry, the first included (see WorkplaneShape.surfaceTextureLayers). */
-const SURFACE_TEXTURE_MAX_LAYERS = 6;
+export const SURFACE_TEXTURE_MAX_LAYERS = 6;
 
 /**
  * The settings when another pattern is chosen. A pattern with values of its own to start from (cells, knitting, rope,
  * weave, grain, an image) gets them, and leaving one gives the next the plain defaults back, so a knitted stitch's 5 mm
  * do not become knurling's spacing. Bumps start as half balls: the V the grooves have by default would make them cones.
  */
-function surfaceSettingsForPattern(current: SurfaceTextureSettings, pattern: SurfaceTexturePattern): Partial<SurfaceTextureSettings> {
+export function surfaceSettingsForPattern(current: SurfaceTextureSettings, pattern: SurfaceTexturePattern): Partial<SurfaceTextureSettings> {
   const leaving = current.pattern === "bumps" ? null : SURFACE_TEXTURE_STARTERS[current.pattern];
   // A bark brings its own size and depth: leaving it gives them back too.
   const leavingKeys = [...Object.keys(leaving ?? {}), ...(current.pattern === "bark" ? ["spacing", "depth"] : [])];
@@ -6827,7 +6837,7 @@ function surfaceSettingsForPattern(current: SurfaceTextureSettings, pattern: Sur
  * drawing (SVG) in two tones also keeps its outlines, found on a fine drawing of it, so an image pressed on once is cut
  * along them as a text is, not along the points of the small image (#1268).
  */
-async function surfaceImageFromFile(file: File) {
+export async function surfaceImageFromFile(file: File) {
   const url = URL.createObjectURL(file);
   try {
     const picture = new Image();
@@ -6888,7 +6898,7 @@ export function SurfaceTextureCard({
   workspace: WorkplaneWorkspaceSettings;
   disabled: boolean;
   /** Makes the texture: the first layer and the further ones (see WorkplaneShape.surfaceTextureLayers). */
-  onApply: (settings: SurfaceTextureSettings, layers?: SurfaceTextureSettings[]) => Promise<void> | void;
+  onApply: (settings: SurfaceTextureSettings, layers?: SurfaceTextureSettings[]) => unknown;
   /** Takes the texture off; given while the body keeps what was under it. */
   onRemove?: () => void;
   /** Open or closed as the editor holds it, so the button under "Modify" shows and changes the same; else the card's own. */
@@ -7707,43 +7717,13 @@ export function SurfaceTextureCard({
   );
 }
 
-function BentTubeSegmentsCard({
-  shape,
-  workspace,
-  locked,
-  onUpdate,
-  onInteractionActiveChange,
-  onSegmentChange,
-}: {
-  shape: WorkplaneShape;
-  workspace: WorkplaneWorkspaceSettings;
-  locked: boolean;
-  onUpdate: ShapeInspectorUpdate;
-  onInteractionActiveChange?: (active: boolean) => void;
-  onSegmentChange?: (shapeId: string, segment: number | null) => void;
-}) {
-  const [open, setOpen] = useInspectorSection("bentTube", true, false);
-  const [selected, setSelected] = useState(0);
+/** The Segments card's rows and its two commands, for the page's card and the native Inspector alike. `selected` is which segment the rows are about (view state). */
+export function bentTubeSegmentRows(shape: WorkplaneShape, selected: number, setSelected: (index: number) => void, onUpdate: ShapeInspectorUpdate) {
   const fields = normalizedBentTubeFields(shape);
   const segments = fields.bentTubeSegments;
   const index = Math.min(selected, segments.length - 1);
   const segment = segments[index];
   const minRadius = minBentTubeBendRadius(fields.bentTubeProfile, fields.bentTubeSize, fields.bentTubeQuality);
-  const selfIntersectionKey = JSON.stringify([fields.bentTubeProfile, fields.bentTubeSize, fields.bentTubeQuality, segments]);
-  const selfIntersects = useMemo(() => {
-    const [bentTubeProfile, bentTubeSize, bentTubeQuality, bentTubeSegments] = JSON.parse(selfIntersectionKey);
-    return bentTubeSelfIntersects({ bentTubeProfile, bentTubeSize, bentTubeQuality, bentTubeSegments });
-  }, [selfIntersectionKey]);
-
-  useEffect(() => setSelected(0), [shape.id]);
-
-  // While the card is open, the chosen segment is lit up on the tube itself.
-  const shapeId = shape.id;
-  useEffect(() => {
-    onSegmentChange?.(shapeId, open ? index : null);
-    return () => onSegmentChange?.(shapeId, null);
-  }, [index, onSegmentChange, open, shapeId]);
-
   const writeSegments = (next: typeof segments) => onUpdate(bentTubeParameterPatch(shape, { bentTubeSegments: next }));
   const changeSegment = (changes: Partial<(typeof segments)[number]>) => {
     writeSegments(segments.map((entry, position) => (position === index ? { ...entry, ...changes } : entry)));
@@ -7795,6 +7775,52 @@ function BentTubeSegmentsCard({
     },
   ];
 
+  const add = () => {
+    const added = { length: 20, bendAngle: 0, bendRadius: segment.bendRadius, roll: 0 };
+    writeSegments([...segments.slice(0, index + 1), added, ...segments.slice(index + 1)]);
+    setSelected(index + 1);
+  };
+  const remove = () => {
+    writeSegments(segments.filter((_entry, position) => position !== index));
+    setSelected(Math.max(0, index - 1));
+  };
+  return { fields, segments, index, properties, add, remove, canAdd: segments.length < MAX_BENT_TUBE_SEGMENTS, canRemove: segments.length > 1 };
+}
+
+function BentTubeSegmentsCard({
+  shape,
+  workspace,
+  locked,
+  onUpdate,
+  onInteractionActiveChange,
+  onSegmentChange,
+}: {
+  shape: WorkplaneShape;
+  workspace: WorkplaneWorkspaceSettings;
+  locked: boolean;
+  onUpdate: ShapeInspectorUpdate;
+  onInteractionActiveChange?: (active: boolean) => void;
+  onSegmentChange?: (shapeId: string, segment: number | null) => void;
+}) {
+  const [open, setOpen] = useInspectorSection("bentTube", true, false);
+  const [selected, setSelected] = useState(0);
+  const { fields, segments, index, properties, add, remove, canAdd, canRemove } = bentTubeSegmentRows(shape, selected, setSelected, onUpdate);
+  const selfIntersectionKey = JSON.stringify([fields.bentTubeProfile, fields.bentTubeSize, fields.bentTubeQuality, segments]);
+  const selfIntersects = useMemo(() => {
+    const [bentTubeProfile, bentTubeSize, bentTubeQuality, bentTubeSegments] = JSON.parse(selfIntersectionKey);
+    return bentTubeSelfIntersects({ bentTubeProfile, bentTubeSize, bentTubeQuality, bentTubeSegments });
+  }, [selfIntersectionKey]);
+
+  useEffect(() => setSelected(0), [shape.id]);
+
+  // While the card is open, the chosen segment is lit up on the tube itself.
+  const shapeId = shape.id;
+  useEffect(() => {
+    onSegmentChange?.(shapeId, open ? index : null);
+    return () => onSegmentChange?.(shapeId, null);
+  }, [index, onSegmentChange, open, shapeId]);
+
+
   return (
     <div className={`property-card ${open ? "" : "collapsed"}`}>
       <button
@@ -7814,23 +7840,16 @@ function BentTubeSegmentsCard({
             <button
               className="inspector-action-button"
               type="button"
-              disabled={locked || segments.length >= MAX_BENT_TUBE_SEGMENTS}
-              onClick={() => {
-                const added = { length: 20, bendAngle: 0, bendRadius: segment.bendRadius, roll: 0 };
-                writeSegments([...segments.slice(0, index + 1), added, ...segments.slice(index + 1)]);
-                setSelected(index + 1);
-              }}
+              disabled={locked || !canAdd}
+              onClick={add}
             >
               {t("bentTube.addSegment")}
             </button>
             <button
               className="inspector-action-button"
               type="button"
-              disabled={locked || segments.length <= 1}
-              onClick={() => {
-                writeSegments(segments.filter((_entry, position) => position !== index));
-                setSelected(Math.max(0, index - 1));
-              }}
+              disabled={locked || !canRemove}
+              onClick={remove}
             >
               {t("bentTube.removeSegment")}
             </button>
@@ -7868,31 +7887,11 @@ const GRIDFINITY_LABEL_SIDE_OPTIONS: Array<{ value: GridfinityWall; label: Messa
  * divider each way and its slider that moves it, and menus for the row and the column that pick the compartment whose
  * label the rows under them set. Shown on every bin with room for dividers, so a bin of one compartment can be divided here.
  */
-function GridfinityCompartmentsCard({
-  shape,
-  workspace,
-  locked,
-  defaults,
-  onUpdate,
-  onInteractionActiveChange,
-}: {
-  shape: WorkplaneShape;
-  workspace: WorkplaneWorkspaceSettings;
-  locked: boolean;
-  /** What the counts, the thickness and the height are on a bin made new, for the reset arrows beside them. */
-  defaults?: PropertyDefaultValues | null;
-  onUpdate: ShapeInspectorUpdate;
-  onInteractionActiveChange?: (active: boolean) => void;
-}) {
-  const [open, setOpen] = useInspectorSection("gridfinityCompartments", true);
-  const [chosen, setChosen] = useState({ x: 0, z: 0, row: 0, column: 0 });
-
-  useEffect(() => setChosen({ x: 0, z: 0, row: 0, column: 0 }), [shape.id]);
-
+/** The Compartments card's rows, for the page's card and the native Inspector alike; null when the bin takes no dividers. `chosen` is which divider and compartment the rows are about (view state). */
+export function gridfinityCompartmentRows(shape: WorkplaneShape, chosen: { x: number; z: number; row: number; column: number }, choose: (changes: Partial<{ x: number; z: number; row: number; column: number }>) => void, defaults: PropertyDefaultValues | null | undefined, onUpdate: ShapeInspectorUpdate): { properties: ShapePropertyConfig[]; cardDefaults: PropertyDefaultValues | null | undefined } | null {
   const fields = { ...shape, depth: shapeOverallFootprintDimensions(shape).depth };
   if (!gridfinityDividerFits(fields)) return null;
   const compartments = gridfinityCompartments(fields);
-  const choose = (changes: Partial<typeof chosen>) => setChosen((current) => ({ ...current, ...changes }));
   const counts = { x: gridfinityCompartmentCount(fields, "x"), z: gridfinityCompartmentCount(fields, "z") };
   // The reset arrow gives the divider height saved as the default, held to this bin's full height, or the full height when none is saved.
   const fullHeight = gridfinityDividerHeight({ ...fields, gridfinityDividerHeight: undefined });
@@ -8004,6 +8003,34 @@ function GridfinityCompartmentsCard({
       }
     }
   }
+
+  return { properties, cardDefaults };
+}
+
+function GridfinityCompartmentsCard({
+  shape,
+  workspace,
+  locked,
+  defaults,
+  onUpdate,
+  onInteractionActiveChange,
+}: {
+  shape: WorkplaneShape;
+  workspace: WorkplaneWorkspaceSettings;
+  locked: boolean;
+  /** What the counts, the thickness and the height are on a bin made new, for the reset arrows beside them. */
+  defaults?: PropertyDefaultValues | null;
+  onUpdate: ShapeInspectorUpdate;
+  onInteractionActiveChange?: (active: boolean) => void;
+}) {
+  const [open, setOpen] = useInspectorSection("gridfinityCompartments", true);
+  const [chosen, setChosen] = useState({ x: 0, z: 0, row: 0, column: 0 });
+
+  useEffect(() => setChosen({ x: 0, z: 0, row: 0, column: 0 }), [shape.id]);
+
+  const built = gridfinityCompartmentRows(shape, chosen, (changes) => setChosen((current) => ({ ...current, ...changes })), defaults, onUpdate);
+  if (!built) return null;
+  const { properties, cardDefaults } = built;
 
   return (
     <div className={`property-card ${open ? "" : "collapsed"}`}>

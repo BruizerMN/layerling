@@ -55,6 +55,7 @@
       "LayerlingEditor.tsx: applySupportRib -> editWithTicket [T]",
       "LayerlingEditor.tsx: applySupportRib -> editWithTicket [T] (2)",
       "LayerlingEditor.tsx: applyThreadInsert -> editWithTicket [T]",
+      "LayerlingEditor.tsx: beginDeferredWriteRef.current -> editWithTicket [T]",
       "LayerlingEditor.tsx: createIconTag -> editWithTicket [T]",
       "LayerlingEditor.tsx: createQrCode -> editWithTicket [T]",
       "LayerlingEditor.tsx: edgeTreatedShape -> editWithTicket [T]",

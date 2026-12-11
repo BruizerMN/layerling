@@ -24,9 +24,6 @@ const NO_ENGINE_ROW: Record<string, string> = {
   "Taper|Keep proportions": "same row as taperKeepProportions? no: see TAPER below",
 };
 
-/** Controls of a kind's own card (Gridfinity Compartments, bent tube Segments): Stage 4 content, named by the native pane's notice. Key: kind|control. */
-const STAGE4_CARD_CONTROLS = new Set(["gridfinity||Columns", "gridfinity||Rows", "bentTube||Straight length", "bentTube||Bend angle", "bentTube||Bend radius", "bentTube||Roll angle", "bentTube||Add segment", "bentTube||Remove segment"]);
-
 /** REVIEWED exceptions: a difference between the golden and the engine that is the golden's artifact, not a behavior to match. Key: scenario|control prefix. */
 const EXPECTED_DIFFERENCES: Record<string, string> = {
   "box:locked|General|color swatch": "the React Inspector's hidden color input is not itself disabled (only the visible swatch around it is), so jsdom can change a locked object's color through it; a person cannot, and the engine refuses (row disabled)",
@@ -90,6 +87,7 @@ describe("engine parity with the golden React Inspector", () => {
         else if (it.type === "button" && /^Hole/.test(label)) { row = rows.find((r) => r.id === "solidHole"); request = { op: "choose", value: "hole" }; }
         else if (it.type === "button" && /ellipse/i.test(label)) { row = rows.find((r) => r.id === "makeEllipse"); request = { op: "action" }; }
         else if (it.type === "button" && /^Edit/.test(label)) { row = rows.find((r) => r.id === "openGroup"); request = { op: "action" }; }
+        else if (/^(Add|Remove) segment$/.test(label)) { row = rows.find((r) => r.id === (label.startsWith("Add") ? "segments.add" : "segments.remove")); request = { op: "action" }; }
         else if (it.type === "button" && /^Separate/.test(label)) { row = rows.find((r) => r.id === "separateParts"); request = { op: "action" }; }
         else if (it.type === "radio" && section === "position") { row = rows.find((r) => r.id === "positionFrom"); request = { op: "choose", value: /Centre$/.test(label) ? "centre" : "edge" }; }
         else if (it.type === "radio") { row = rows.find((r) => r.id === "groupResize"); request = { op: "choose", value: /^radio Stretch/.test(label) ? "stretch" : "keepParts" }; }
@@ -106,7 +104,7 @@ describe("engine parity with the golden React Inspector", () => {
           request = { op: "choose", value: String(it.input).slice("choose ".length) };
         } else if (it.type === "range") {
           // the cards without a title (vase, gridfinity) show Properties rows
-          row = rows.find((r) => r.section === section && r.label === label) ?? (String(it.control).startsWith("|") ? rows.find((r) => r.section === "properties" && r.label === label) : undefined);
+          row = rows.find((r) => r.section === section && r.label === label) ?? (String(it.control).startsWith("|") ? rows.find((r) => (r.section === "properties" || r.section === "compartments" || r.section === "segments") && r.label === label) : undefined);
           if (row) {
             const typed = /^type (.*) (\+ leave|\+ Enter)$/.exec(it.input);
             if (typed) request = { op: "setValue", text: typed[1], openedWith: row.editText ?? null };
@@ -122,7 +120,7 @@ describe("engine parity with the golden React Inspector", () => {
             else if (it.input === "type 8 + Escape") request = null;      // Escape discards: nothing is sent
           }
         }
-        if (!row) { skipped++; skippedControls.set(`${it.type} ${it.control}`, (skippedControls.get(`${it.type} ${it.control}`) ?? 0) + 1); if (it.calls.length && !STAGE4_CARD_CONTROLS.has(`${sc.shape.kind}|${it.control}`)) problems.push(`${sc.id} | ${it.control} | ${it.input}: no engine row for a control that made ${it.calls.length} call(s)`); continue; }
+        if (!row) { skipped++; skippedControls.set(`${it.type} ${it.control}`, (skippedControls.get(`${it.type} ${it.control}`) ?? 0) + 1); if (it.calls.length) problems.push(`${sc.id} | ${it.control} | ${it.input}: no engine row for a control that made ${it.calls.length} call(s)`); continue; }
         compared++;
         // What the React Inspector's changes become once the viewport's wrapper has made them real (the same function the engine uses).
         const expected = it.calls.filter((c: any) => c.patch).map((c: any) => clean(inspectorPatchFor(sc.shape, c.patch, c.options ?? undefined, { proportionLock: false, resizeAnchor: null })));

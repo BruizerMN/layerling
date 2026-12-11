@@ -44,13 +44,13 @@ describe("a socket preset with screw holes", () => {
 });
 
 describe("what the native Inspector presents", () => {
-  it("every Tier 2 kind, with its card named when it has one", () => {
+  it("every Tier 2 kind, with nothing announced as missing (Package B)", () => {
     for (const sc of corpusTier2()) expect(nativeObjectSupported(sc.shape), sc.id).toBe(true);
-    expect(objectNotices(makeShape("gridfinity"))[0]).toContain("Compartments");
+    expect(objectNotices(makeShape("gridfinity"))).toEqual([]);
   });
-  it("not an object whose card is its content", () => {
-    expect(nativeObjectSupported(makeShape("mesh", { layeredIcon: {} } as any))).toBe(false);
-    expect(nativeObjectSupported(makeShape("mesh", { imagePlate: { src: "x" } } as any))).toBe(false);
+  it("also the objects that kept the page's Inspector until their card was native (Package B)", () => {
+    expect(nativeObjectSupported(makeShape("mesh", { layeredIcon: true } as any))).toBe(true);
+    expect(nativeObjectSupported(makeShape("box", { imagePlate: { src: "x" } } as any))).toBe(true);
   });
 });
 

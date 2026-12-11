@@ -70,6 +70,9 @@ import { toolSwitchKeepsChain } from "@/lib/sketchPointerControls";
 import { sketchProfileWithArc, type SketchArcEnd } from "@/lib/sketchArc";
 import { withSegmentsConstruction } from "@/lib/sketchConstruction";
 import { alignAxesForWorkplane, shiftAlongAxis, type AlignAxes } from "@/lib/alignFrame";
+import { inspectorPatchFor } from "@/lib/inspector/updatePatch";
+import type { SurfaceTools } from "@/lib/inspector/textureRows";
+import { VaseDrawingWindow } from "@/components/workplane/VaseDrawingWindow";
 import { WorkplaneViewport, type LayFlatPick, type ViewportToolMemory } from "./WorkplaneViewport";
 import { layFlatRotation } from "@/lib/layFlat";
 import { SketchWorkspace, type SketchMeasurement, type SketchPrimitive, type SketchSelection, type SketchTool } from "./SketchWorkspace";
@@ -184,7 +187,7 @@ import { readInspectorCards, writeInspectorCard } from "@/lib/inspectorCards";
 import { snapGridStep } from "@/lib/workplaneSettings";
 import { nativeDocumentId } from "@/lib/host/nativeUi";
 import type { HostEvent } from "@/lib/host/hostProtocol";
-import type { UpdateOutcome as InspectorUpdateOutcome } from "@/lib/inspector/engine";
+import type { DeferredWrite, UpdateOutcome as InspectorUpdateOutcome } from "@/lib/inspector/engine";
 import { nativeObjectsWatching, onNativeObjectsInvoke, onNativeObjectsWatch, publishObjectFocus, publishObjectRows, publishObjectSelection, publishViewIsolationState, resetViewIsolationPublication } from "@/lib/host/nativeObjects";
 import { nestedFocusCard, replaceNestedShape, resolveNestedFocus, type NestedFocusPath } from "@/lib/objectsFocus";
 import { buildObjectRows, objectRowName } from "@/lib/objectsSnapshot";
@@ -320,7 +323,7 @@ import type { SaveFailureKind } from "@/lib/saveFailureDiagnosis";
 import { formatLengthMm, lengthDisplayUnit } from "@/lib/measurementUnits";
 import { tightBendShown } from "@/lib/cadTightBends";
 import { angleAtVertex, angleBetweenFaces, formatFaceAngles, formatProtractorAngle } from "@/lib/protractor";
-import { wrapMeshAroundCylinder, type CylinderWrapError } from "@/lib/cylinderWrap";
+import { canWrapAroundCylinder, wrapMeshAroundCylinder, type CylinderWrapError } from "@/lib/cylinderWrap";
 import { normalizeSurfaceTexture, SURFACE_TEXTURE_AXES, SURFACE_TEXTURE_CAP_EDGES, SURFACE_TEXTURE_CAP_STYLES, SURFACE_TEXTURE_CARBON_WEAVES, SURFACE_TEXTURE_BARK_TYPES, SURFACE_TEXTURE_BRICK_BONDS, SURFACE_TEXTURE_TIMBER_BRACINGS, SURFACE_TEXTURE_BUMP_GRIDS, SURFACE_TEXTURE_CRACK_STARTS, SURFACE_TEXTURE_CRACK_STYLES, SURFACE_TEXTURE_DETAILS, SURFACE_TEXTURE_DIRECTIONS, SURFACE_TEXTURE_IMAGES, SURFACE_TEXTURE_LIMITS, SURFACE_TEXTURE_PATTERNS, SURFACE_TEXTURE_PROFILES, SURFACE_TEXTURE_PROJECTIONS, SURFACE_TEXTURE_TILINGS, SURFACE_TEXTURE_FACE_NAMES, normalizeSurfaceTextureFaces, normalizeSurfaceTextureRegion, SURFACE_TEXTURE_MAX_REGION_POINTS, surfaceTextureFacePick, surfaceTexturePickedFaceIds, surfaceTextureRegionFromLasso, toggleSurfaceTexturePickedFace, type SurfaceTextureFace, type SurfaceTextureFacePick, type SurfaceTextureRegion, SURFACE_TEXTURE_WOOD_CUTS, SURFACE_TEXTURE_WOOD_TYPES, type SurfaceTextureMask, type SurfaceTextureSettings } from "@/lib/surfaceTexture";
 import { normalizeSurfaceTextureOwnImage, SURFACE_TEXTURE_OWN_IMAGE_SIZE } from "@/lib/surfaceTextureImages";
 import { SURFACE_TEXT_FONTS, surfaceTextOutline } from "@/lib/surfaceTextOutline";
@@ -2546,10 +2549,6 @@ function cylinderWrappedShape(shape: WorkplaneShape, diameter: number, inward: b
   });
 }
 
-function canWrapAroundCylinder(shape: WorkplaneShape | null | undefined) {
-  // A shape that is wrapped already is a mesh of the wrapped thing: wrapping that again gave nonsense (#329).
-  return Boolean(shape && !bodyLocked(shape) && !shape.cylinderWrap && shape.groupOperation !== "bundle" && !isNonSolidShape(shape));
-}
 
 
 /** A shape fresh from the library as it is placed: the name tag (#215) comes as a text "Name" in the default layers. */
@@ -3631,7 +3630,9 @@ export function LayerlingEditor({
     const members = contextMembers();
     return members ? onlyEditable(members, ids) : ids;
   }, [contextMembers]);
-  const setSelectedIds = useCallback((next: string[] | ((current: string[]) => string[])) => {
+  /* `intoHistory: false` is for a commit, which records its selection in the step it is about to append: writing it into the step that is still current
+     would replace what was selected before the command (L1-2b did, so Undo came back with nothing selected). */
+  const setSelectedIds = useCallback((next: string[] | ((current: string[]) => string[]), intoHistory = true) => {
     // L1-3: another selection ends a held key's run BEFORE it applies: the run's step belongs to what it moved.
     if (editSessions.active?.kind === "keys") {
       const current = documentStore.state.selectedIds;
@@ -3644,7 +3645,7 @@ export function LayerlingEditor({
         const chosen = kept.length === wanted.length ? wanted : kept;
         return sameElements(chosen, current) ? current : chosen;
       });
-      recordSelectionInHistory(documentStore);
+      if (intoHistory) recordSelectionInHistory(documentStore);
     });
   }, [documentStore, editSessions, gateSelectionIds, setSelectedIdsState]);
   const contextChanged = useCallback((started: number) => Boolean(nativeDocument) && activationChanged(started, contextGenerationRef.current), [nativeDocument]);
@@ -3935,7 +3936,10 @@ export function LayerlingEditor({
   const updateProjectInteractionActiveRef = useRef<(active: boolean) => void>(() => undefined);
   /** Build 0150: set exactly while a native Inspector drag holds the interaction; calling it ends that drag where it is (its work becomes its own history step). Null otherwise, so nothing changes without one. */
   const inspectorDragRef = useRef<(() => void) | null>(null);
-  const previewShapeUpdateRef = useRef<(base: WorkplaneShape, patch: ShapeUpdatePatch) => { shape: WorkplaneShape } | { refused: string }>(() => ({ refused: "" }));
+  const previewShapeUpdateRef = useRef<(base: WorkplaneShape, patch: ShapeUpdatePatch) => { shape: WorkplaneShape } | { refused: string } | { onRelease: true }>(() => ({ refused: "" }));
+  const beginDeferredWriteRef = useRef<(base: WorkplaneShape) => DeferredWrite>(() => ({ commit: () => ({ status: "refused" }) }));
+  const inspectorCardRef = useRef<(id: string, name: string, args?: unknown) => InspectorUpdateOutcome | Promise<InspectorUpdateOutcome | "superseded">>(() => ({ status: "refused" }));
+  const inspectorCardControlsRef = useRef<{ id: string | null; referenceImage: ReferenceImageControls | null; iconTag: IconTagControls | null; surface: SurfaceTools | null }>({ id: null, referenceImage: null, iconTag: null, surface: null });
   const writeHeldShapeRef = useRef<(shape: WorkplaneShape) => boolean>(() => false);
   const noteDragCancelledRef = useRef<() => void>(() => undefined);
   const cancelInteractionRef = useRef<() => void>(() => undefined);
@@ -4014,6 +4018,7 @@ export function LayerlingEditor({
   const sketchRevolvePreviewRequestRef = useRef(0);
   const sketchRevolveUpdateRequestRef = useRef(new Map<string, number>());
   const sketchRevolveUpdateTimerRef = useRef(new Map<string, number>());
+  const sketchRevolveWaitingRef = useRef(new Map<string, (result: InspectorUpdateOutcome | "superseded") => void>());
   const [sketchTool, setSketchTool] = useState<SketchTool>("line");
   // New lines are construction lines (#229).
   const [sketchConstruction, setSketchConstruction] = useState(false);
@@ -6097,7 +6102,7 @@ export function LayerlingEditor({
         setViewIsolation((current) => isolationAfterCommit(withIsolationPause(current), { before: idsBefore, after: idsAfter, selectionBefore, selectionAfter }));
       }
       setShapes(canonicalNext);
-      setSelectedIds(validSelection);
+      setSelectedIds(validSelection, false);
       setNotes(nextNotes);
       const now = Date.now();
       const currentIndex = historyIndexRef.current;
@@ -7909,6 +7914,7 @@ export function LayerlingEditor({
    */
   const sketchFillUpdateRequestRef = useRef(new Map<string, number>());
   const sketchFillUpdateTimerRef = useRef(new Map<string, number>());
+  const sketchFillWaitingRef = useRef(new Map<string, (result: InspectorUpdateOutcome | "superseded") => void>());
   const rebuildSketchBodyFill = useCallback(async (id: string, profile: SketchProfile) => {
     const current = shapesRef.current.find((shape) => shape.id === id);
     if (!current?.sketchProfile || current.sketchOperation === "revolve" || current.sketchOperation === "sweep") throw new Error(t("status.selectSketchShape"));
@@ -7917,7 +7923,12 @@ export function LayerlingEditor({
     const extrusion = await cadShapeFromSketchProfile(source, current.height, current);
     return placeSketchShape(extrusion, placementWorkplaneRef.current, current);
   }, []);
-  const scheduleSketchFillUpdate = useCallback((id: string, profile: SketchProfile) => {
+  const scheduleSketchFillUpdate = useCallback((id: string, profile: SketchProfile): Promise<InspectorUpdateOutcome | "superseded"> => {
+    // Package B: whoever waits for the previous request of this body is told it was overtaken.
+    sketchFillWaitingRef.current.get(id)?.("superseded");
+    let settle!: (result: InspectorUpdateOutcome | "superseded") => void;
+    const done = new Promise<InspectorUpdateOutcome | "superseded">((resolve) => { settle = resolve; });
+    sketchFillWaitingRef.current.set(id, settle);
     const previousTimer = sketchFillUpdateTimerRef.current.get(id);
     if (previousTimer !== undefined) window.clearTimeout(previousTimer);
     const requestId = (sketchFillUpdateRequestRef.current.get(id) ?? 0) + 1;
@@ -7931,19 +7942,22 @@ export function LayerlingEditor({
       const fillTicket = fillBase ? takeAsyncTicket("sketch fill update", [{ base: fillBase, use: "rebuild" }]) : null;
       void rebuildSketchBodyFill(id, profile)
         .then((rebuilt) => {
-          if (sketchFillUpdateRequestRef.current.get(id) !== requestId || !fillTicket) return;
-          editWithTicket(fillTicket, (current, write) => ({
+          if (sketchFillUpdateRequestRef.current.get(id) !== requestId) { settle("superseded"); return; }
+          if (!fillTicket) { settle({ status: "refused" }); return; }
+          settle({ status: editWithTicket(fillTicket, (current, write) => ({
             shapes: current.map((shape) => shape.id === id ? write.rebuild(id, rebuilt) : shape),
             message: t("status.sketchUpdated"),
-          }));
+          })) });
         })
         .catch((error) => {
           if (sketchFillUpdateRequestRef.current.get(id) === requestId) {
             setNotice(error instanceof Error ? localizedError(error.message) : t("status.sketchCannotExtrude"), true);
           }
+          settle({ status: "refused", message: error instanceof Error ? localizedError(error.message) : t("status.sketchCannotExtrude") });
         });
     }, 250);
     sketchFillUpdateTimerRef.current.set(id, timer);
+    return done;
   }, [rebuildSketchBodyFill, editAfterWait]);
 
   /**
@@ -7999,7 +8013,11 @@ export function LayerlingEditor({
     });
   }, []);
 
-  const scheduleRevolveShapeUpdate = useCallback((id: string, settings: SketchRevolveSettings) => {
+  const scheduleRevolveShapeUpdate = useCallback((id: string, settings: SketchRevolveSettings): Promise<InspectorUpdateOutcome | "superseded"> => {
+    sketchRevolveWaitingRef.current.get(id)?.("superseded");
+    let settle!: (result: InspectorUpdateOutcome | "superseded") => void;
+    const done = new Promise<InspectorUpdateOutcome | "superseded">((resolve) => { settle = resolve; });
+    sketchRevolveWaitingRef.current.set(id, settle);
     const previousTimer = sketchRevolveUpdateTimerRef.current.get(id);
     if (previousTimer !== undefined) window.clearTimeout(previousTimer);
     const requestId = (sketchRevolveUpdateRequestRef.current.get(id) ?? 0) + 1;
@@ -8007,25 +8025,27 @@ export function LayerlingEditor({
     const timer = window.setTimeout(() => {
       sketchRevolveUpdateTimerRef.current.delete(id);
       const source = shapesRef.current.find((shape) => shape.id === id);
-      if (!source?.sketchProfile || source.sketchOperation !== "revolve") return;
+      if (!source?.sketchProfile || source.sketchOperation !== "revolve") { settle({ status: "refused" }); return; }
       setNotice(t("status.updatingRevolve"), true);
       // L1-5: as the sketch fill update: token for supersession, ticket for the document, the context and the body.
       const revolveTicket = takeAsyncTicket("revolve update", [{ base: source, use: "rebuild" }]);
       void revolvedShapeWithSettings(id, settings, () => sketchRevolveUpdateRequestRef.current.get(id) === requestId)
         .then((updated) => {
-          if (!updated) return;
-          editWithTicket(revolveTicket, (current, write) => ({
+          if (!updated) { settle("superseded"); return; }
+          settle({ status: editWithTicket(revolveTicket, (current, write) => ({
             shapes: current.map((shape) => shape.id === id ? write.rebuild(id, updated) : shape),
             message: t("status.revolveUpdated"),
-          }));
+          })) });
         })
         .catch((error) => {
           if (sketchRevolveUpdateRequestRef.current.get(id) === requestId) {
             setNotice(error instanceof Error ? localizedError(error.message) : t("status.revolveSettingsFailed"));
           }
+          settle({ status: "refused", message: error instanceof Error ? localizedError(error.message) : t("status.revolveSettingsFailed") });
         });
     }, 120);
     sketchRevolveUpdateTimerRef.current.set(id, timer);
+    return done;
   }, [revolvedShapeWithSettings, editAfterWait]);
 
   /**
@@ -8048,8 +8068,7 @@ export function LayerlingEditor({
         const source = shapesRef.current.find((shape) => shape.id === id);
         if (source?.sketchOperation === "revolve" && source.sketchProfile) {
           inspectorDragRef.current?.();
-          scheduleRevolveShapeUpdate(id, normalizeSketchRevolveSettings(cleanedPatch.sketchRevolve));
-          return { status: "deferred" };
+          return { status: "deferred", done: scheduleRevolveShapeUpdate(id, normalizeSketchRevolveSettings(cleanedPatch.sketchRevolve)) };
         }
       }
       if (cleanedPatch.sketchProfile) {
@@ -8057,8 +8076,7 @@ export function LayerlingEditor({
         const source = shapesRef.current.find((shape) => shape.id === id);
         if (source?.sketchProfile && source.sketchOperation !== "revolve" && source.sketchOperation !== "sweep") {
           inspectorDragRef.current?.();
-          scheduleSketchFillUpdate(id, cleanedPatch.sketchProfile);
-          return { status: "deferred" };
+          return { status: "deferred", done: scheduleSketchFillUpdate(id, cleanedPatch.sketchProfile) };
         }
       }
       const applyPatch = (current: readonly WorkplaneShape[]) => {
@@ -8107,9 +8125,32 @@ export function LayerlingEditor({
     if (refusal) return { refused: t(PROPERTY_REFUSAL_KEYS[refusal] as never) };
     const cleaned = cleanShapePatch(patch);
     // A body that is built again in the background cannot be dragged.
-    if ((cleaned.sketchRevolve || cleaned.sketchProfile) && base.sketchProfile && base.sketchOperation !== "sweep") return { refused: "That value cannot be changed by dragging." };
+    if ((cleaned.sketchRevolve || cleaned.sketchProfile) && base.sketchProfile && base.sketchOperation !== "sweep") return { onRelease: true as const };
     const next = shapeWithInspectorPatch(base, cleaned, Boolean(patch.bakeTransform));
     return { shape: workplaneShapesEqual(base, next) ? base : next };
+  };
+  /**
+   * Package B: the final write of an Inspector rebuild that finishes later (a vase body). The L1 dependency ticket is taken BEFORE the wait: the document,
+   * the editing context and the object it was computed from. A move or a rename made meanwhile is kept; a change of anything the result depends on, or a
+   * lock, refuses it. Never a second mutation authority: it is `editWithTicket`.
+   */
+  beginDeferredWriteRef.current = (base) => {
+    const ticket = takeAsyncTicket("inspector rebuild", [{ base, use: "rebuild", compatible: PLACEMENT_FIELDS }]);
+    return {
+      commit: (patch) => {
+        const refusal = patchRefusal(shapesRef.current.find((shape) => shape.id === base.id), patch);
+        if (refusal) {
+          setNotice(t(PROPERTY_REFUSAL_KEYS[refusal] as never));
+          return { status: "refused", message: t(PROPERTY_REFUSAL_KEYS[refusal] as never) };
+        }
+        const result = shapeWithInspectorPatch(base, cleanShapePatch(patch), false);
+        let why: string | undefined;
+        const status = editWithTicket(ticket, (current, write) => ({
+          shapes: current.map((shape) => shape.id === base.id ? write.rebuild(base.id, result) : shape),
+        }), { refusalText: (refused) => (why = ticketRefusalText(refused, shapesRef.current)) });
+        return { status, message: why };
+      },
+    };
   };
   /** Build 0150: put one object in its place inside the Inspector drag's hold. No other object is touched. */
   writeHeldShapeRef.current = (shape) => {
@@ -13149,8 +13190,9 @@ export function LayerlingEditor({
     // L1-5 (was: ids only): the tab is taken away (consume: any change of it refuses); the tag is rebuilt with the hole (rebuild: its geometry and place
     // are dependencies; a rename, colour or visibility change of it is kept).
     const keyringTicket = takeAsyncTicket("fix keyring tab", [{ base: tab, use: "consume" }, { base: tag, use: "rebuild" }]);
+    let wrote: EditOutcome | undefined;
     const commit = (next: WorkplaneShape) => {
-      editWithTicket(keyringTicket, (current, write) => ({
+      wrote = editWithTicket(keyringTicket, (current, write) => ({
         shapes: current.filter((shape) => shape.id !== tab.id).map((shape) => (shape.id === tag.id ? write.rebuild(tag.id, next) : shape)),
         selectedIds: [next.id],
         message: t("status.keyringTabFixed"),
@@ -13163,7 +13205,7 @@ export function LayerlingEditor({
         const keyring = { side: stack.keyring?.side ?? "left", diameter: place.diameter, free: textFreeKeyring(stack.source, place) } as const;
         await keyringRuntimeReady(keyring);
         commit(layeredTextShape(nameTagSource(stack.source, {}), stack.layers, stack.ids, tag.id, tag, stack.source.text, keyring));
-        return;
+        return wrote;
       }
       const stack = iconLayerStack(tag);
       if (!stack) return;
@@ -13172,6 +13214,7 @@ export function LayerlingEditor({
       const free = iconFreeKeyring(area, stack.place, place);
       if (!free) return;
       commit(await layeredIconShape(area, stack.layers, stack.place, stack.ids, tag.id, tag, { side: stack.keyring?.side ?? "left", diameter: place.diameter, free }));
+      return wrote;
     } catch (error) {
       setNotice(error instanceof Error ? localizedError(error.message) : t("status.sketchCannotExtrude"), true);
     }
@@ -14521,8 +14564,8 @@ export function LayerlingEditor({
         setNotice(failure || t("status.groupChanged"));
         return;
       }
-      if (rebuilt === group) return;
-      editWithTicket(holesTicket, (current, write) => ({
+      if (rebuilt === group) return "unchanged" as const;
+      return editWithTicket(holesTicket, (current, write) => ({
         shapes: current.map((shape) => (shape.id === groupId ? write.rebuild(groupId, rebuilt) : shape)),
         selectedIds: [groupId],
         message: t("status.groupHolesResized"),
@@ -14569,6 +14612,7 @@ export function LayerlingEditor({
   // Called from `setOpenGroupLevels` when the chain of open groups changes, i.e. only after a transition really happened (a failed one changes nothing).
   const endModelingTools = useCallback(() => {
     editSessions.complete();
+    setNativeVaseDrawingId(null);   // Package B: the vase drawing window opened from the native Inspector closes like every tool
     closeSplit();
     setSplitConnectorPreview({ state: "idle" });
     setAlignMode(false);
@@ -14753,7 +14797,7 @@ export function LayerlingEditor({
       return;
     }
     const workspace = workspaceSettingsRef.current;
-    editShapes("wrap around cylinder", (current) => ({
+    return editShapes("wrap around cylinder", (current) => ({
       shapes: current.map((shape) => (shape.id === target.id ? wrapped : shape)),
       selectedIds: [wrapped.id],
       message: t(inward ? "status.wrappedInward" : "status.wrappedAround", { diameter: `${formatLengthMm(diameter, workspace.accuracy)} ${lengthDisplayUnit(workspace).label}` }),
@@ -14865,7 +14909,7 @@ export function LayerlingEditor({
     const patternPart = surfacePatternPartOf(textured);
     if (patternPart && used.patternColor) rememberPatternColor(patternPart.color);
     // The gold of cracks made before gives way; new gold comes in as a part of its own.
-    editWithTicket(textureTicket, (doc, write) => ({
+    return editWithTicket(textureTicket, (doc, write) => ({
       shapes: sceneWithSurfaceBody(doc, current.id, write.rebuild(current.id, textured), gold),
       selectedIds: [textured.id],
       message: message,
@@ -14887,7 +14931,7 @@ export function LayerlingEditor({
       return;
     }
     const pattern = surfacePatternLabel(target.surfaceTexture?.pattern ?? "knurl");
-    editShapes("remove surface texture", (current) => ({ shapes: sceneWithSurfaceBody(current as WorkplaneShape[], target.id, under, null), selectedIds: [under.id], message: t("status.surfaceRemoved", { pattern }) }));
+    return editShapes("remove surface texture", (current) => ({ shapes: sceneWithSurfaceBody(current as WorkplaneShape[], target.id, under, null), selectedIds: [under.id], message: t("status.surfaceRemoved", { pattern }) }));
   }, [editShapes, selectedNow]);
 
   /**
@@ -15015,14 +15059,13 @@ export function LayerlingEditor({
       const tab = free && stack.keyring
         ? keyringTabAt(textFreeKeyringPlace(stack.source, { ...stack.keyring, free }), floor, t("nameTag.keyringTab"))
         : keyringTabShape(next, floor, stack.keyring?.diameter ?? DEFAULT_KEYRING_DIAMETER, t("nameTag.keyringTab"));
-      editWithTicket(textKeyringTicket, (current, write) => ({
+      return editWithTicket(textKeyringTicket, (current, write) => ({
         shapes: [...current.map((shape) => (shape.id === selectedShape.id ? write.rebuild(selectedShape.id, next) : shape)), tab],
         selectedIds: [tab.id],
         message: t("status.keyringTabMade"),
       }));
-      return;
     }
-    editWithTicket(textTicket, (current, write) => ({
+    return editWithTicket(textTicket, (current, write) => ({
       shapes: current.map((shape) => (shape.id === selectedShape.id ? write.rebuild(selectedShape.id, next) : shape)),
       selectedIds: [next.id],
       message: t(wasText ? "status.textLayered" : "status.textLayersUpdated", { count: layers.length }),
@@ -15039,7 +15082,7 @@ export function LayerlingEditor({
     const tagsTicket = takeAsyncTicket("text tags", [{ base: selectedShape, use: "consume" }]);
     await keyringRuntimeReady(stack.keyring);
     const tags = nameTagsFor(stack, names, gap, { id: selectedShape.id, ids: selectedShape.kind !== "text" ? stack.ids : [] });
-    editWithTicket(tagsTicket, (current) => ({
+    return editWithTicket(tagsTicket, (current) => ({
       shapes: [...current.filter((shape) => shape.id !== selectedShape.id), ...tags],
       selectedIds: tags.map((tag) => tag.id),
       message: t("status.textTagsMade", { count: tags.length }),
@@ -15058,7 +15101,7 @@ export function LayerlingEditor({
     if (!offersTextBlock(target)) return;
     const block = textBlockFor(target, lines, options);
     if (!block.length) return;
-    editShapes("text block", (current) => {
+    return editShapes("text block", (current) => {
       const index = current.findIndex((shape) => shape.id === target.id);
       if (index < 0) return { refused: t("status.selectShapeFirst") };
       const next = [...current];
@@ -15079,10 +15122,15 @@ export function LayerlingEditor({
    * (a slider dragged) builds once, after the last; a build that a newer change overtook is dropped.
    */
   const iconLayerTimerRef = useRef<number | null>(null);
+  const iconLayerWaitingRef = useRef<((result: EditOutcome | "superseded") => void) | null>(null);
   const iconLayerRequestRef = useRef(0);
   const iconLayerPatchRef = useRef<{ id: string; patch: IconLayerPatch } | null>(null);
-  const layerSelectedIcon = useCallback((patch: IconLayerPatch) => {
+  const layerSelectedIcon = useCallback((patch: IconLayerPatch): Promise<EditOutcome | "superseded"> | undefined => {
     if (selectedShapes.length !== 1 || !selectedShape || !offersIconLayers(selectedShape)) return;
+    iconLayerWaitingRef.current?.("superseded");
+    let settle!: (result: EditOutcome | "superseded") => void;
+    const done = new Promise<EditOutcome | "superseded">((resolve) => { settle = resolve; });
+    iconLayerWaitingRef.current = settle;
     const id = selectedShape.id;
     // Changes in one burst add up: a new width and then new layers both count.
     const pending = iconLayerPatchRef.current;
@@ -15094,9 +15142,9 @@ export function LayerlingEditor({
       const wanted = iconLayerPatchRef.current;
       iconLayerPatchRef.current = null;
       const current = shapesRef.current.find((shape) => shape.id === wanted?.id);
-      if (!wanted || !current || !offersIconLayers(current)) return;
+      if (!wanted || !current || !offersIconLayers(current)) { settle("refused"); return; }
       const stack = iconLayerStack(current);
-      if (!stack) return;
+      if (!stack) { settle("refused"); return; }
       const wasBody = !current.layeredIcon;
       const layers = wanted.patch.layers ?? (wasBody ? [...ICON_TAG_LAYERS] : stack.layers);
       setNotice(t("status.buildingSketch"), true);
@@ -15111,7 +15159,8 @@ export function LayerlingEditor({
         return { next, area };
       })()
         .then(({ next, area }) => {
-          if (iconLayerRequestRef.current !== request || !shapesRef.current.some((shape) => shape.id === next.id)) return;
+          if (iconLayerRequestRef.current !== request) { settle("superseded"); return; }
+          if (!shapesRef.current.some((shape) => shape.id === next.id)) { settle("refused"); return; }
           if (wanted.patch.keyringTab) {
             // A key ring tab of its own beside the tag, in the bottom layer's colour and height (#598);
             // a hole fixed freely before comes out as a tab again, where it was.
@@ -15122,23 +15171,25 @@ export function LayerlingEditor({
             const tab = back
               ? keyringTabAt(back, floor, t("nameTag.keyringTab"))
               : keyringTabShape(next, floor, stack.keyring?.diameter ?? DEFAULT_KEYRING_DIAMETER, t("nameTag.keyringTab"));
-            editWithTicket(iconTicket, (current, write) => ({
+            settle(editWithTicket(iconTicket, (current, write) => ({
               shapes: [...current.map((shape) => (shape.id === next.id ? write.rebuild(next.id, next) : shape)), tab],
               selectedIds: [tab.id],
               message: t("status.keyringTabMade"),
-            }));
+            })));
             return;
           }
-          editWithTicket(iconTicket, (current, write) => ({
+          settle(editWithTicket(iconTicket, (current, write) => ({
             shapes: current.map((shape) => (shape.id === next.id ? write.rebuild(next.id, next) : shape)),
             selectedIds: [next.id],
             message: t(wasBody ? "status.iconLayered" : "status.iconLayersUpdated", { count: layers.length }),
-          }));
+          })));
         })
         .catch((error) => {
+          settle("refused");
           if (iconLayerRequestRef.current === request) setNotice(error instanceof Error ? localizedError(error.message) : t("status.sketchCannotExtrude"), true);
         });
     }, 250);
+    return done;
   }, [selectedShape, selectedShapes.length, editAfterWait]);
 
   /** `count` tags like the selected one in a grid on the plate's middle; the first is the tag itself. */
@@ -15150,7 +15201,7 @@ export function LayerlingEditor({
     if (!offersIconLayers(target)) return;
     const plate = workspaceSettingsRef.current;
     const tags = iconTagCopies(target, count, { width: plate.width, depth: plate.depth });
-    editShapes("icon tags", (current) => ({
+    return editShapes("icon tags", (current) => ({
       shapes: [...current.filter((shape) => shape.id !== target.id), ...tags],
       selectedIds: tags.map((tag) => tag.id),
       message: t("status.iconTagsMade", { count: tags.length }),
@@ -15168,7 +15219,7 @@ export function LayerlingEditor({
     const source = await iconSourceFromFile(file);
     const { area, name } = await svgIconArea(source.name, source.svg, stack.width);
     const next = await layeredIconShape(area, stack.layers, stack.place, stack.ids, current.id, { ...current, name }, stack.keyring);
-    editWithTicket(iconTicket, (doc, write) => ({
+    return editWithTicket(iconTicket, (doc, write) => ({
       shapes: doc.map((shape) => (shape.id === current.id ? write.rebuild(current.id, next) : shape)),
       selectedIds: [next.id],
       message: t("status.iconReplaced", { name }),
@@ -15225,7 +15276,7 @@ export function LayerlingEditor({
     // L1-5 (V12): the code is REBUILT from `current`; its place, name, colour and visibility do not enter the result (it is built in its own frame).
     const ticket = takeAsyncTicket("qr make again", [{ base: current, use: "rebuild", compatible: PLACEMENT_FIELDS }]);
     const next = await regeneratedQrCodeShape(current, { ...settings, text }, workspaceSettingsRef.current.booleanTriangleLimit);
-    editWithTicket(ticket, (doc, write) => ({
+    return editWithTicket(ticket, (doc, write) => ({
       shapes: doc.map((shape) => (shape.id === current.id ? write.rebuild(current.id, next) : shape)),
       selectedIds: [next.id],
       message: t("status.qrCodeRegenerated"),
@@ -15234,7 +15285,7 @@ export function LayerlingEditor({
 
   const qrCodeControls = useMemo(() => {
     const settings = selectedShapes.length === 1 && !bodyLocked(selectedShape) ? qrCodeOf(selectedShape) : null;
-    return settings ? { settings, onRegenerate: regenerateSelectedQrCode } : null;
+    return settings ? { settings, onRegenerate: async (text: string) => { await regenerateSelectedQrCode(text); } } : null;
   }, [regenerateSelectedQrCode, selectedShape, selectedShapes.length]);
 
   /** The SBC board from the library (#1098): the default board, standing on the workplane at the point, selected. */
@@ -15298,7 +15349,7 @@ export function LayerlingEditor({
     // L1-5: as QR "Make again": the board is REBUILT in its own frame; place, name, colour and visibility are compatible edits.
     const ticket = takeAsyncTicket("sbc board make again", [{ base: current, use: "rebuild", compatible: PLACEMENT_FIELDS }]);
     const next = await regeneratedSbcBoardShape(current, settings, workspaceSettingsRef.current.booleanTriangleLimit);
-    editWithTicket(ticket, (doc, write) => ({
+    return editWithTicket(ticket, (doc, write) => ({
       shapes: doc.map((shape) => (shape.id === current.id ? write.rebuild(current.id, next) : shape)),
       selectedIds: [next.id],
       message: t("status.sbcBoardRegenerated", { name: next.name }),
@@ -15307,8 +15358,54 @@ export function LayerlingEditor({
 
   const sbcBoardControls = useMemo(() => {
     const settings = selectedShapes.length === 1 && !bodyLocked(selectedShape) ? sbcBoardOf(selectedShape) : null;
-    return settings ? { settings, onRegenerate: regenerateSelectedSbcBoard } : null;
+    return settings ? { settings, onRegenerate: async (next: SbcBoardSettings) => { await regenerateSelectedSbcBoard(next); } } : null;
   }, [regenerateSelectedSbcBoard, selectedShape, selectedShapes.length]);
+
+  /** Package B: the vase profile window opened from the native Inspector (the page's Inspector holds its own). */
+  const [nativeVaseDrawingId, setNativeVaseDrawingId] = useState<string | null>(null);
+  /** Package B: what the native Inspector asks of the viewport: a bent tube segment to light up, and shape defaults to save. */
+  const [nativeSegment, setNativeSegment] = useState<{ shapeId: string; index: number } | null>(null);
+  const [nativeShapeDefaults, setNativeShapeDefaults] = useState<{ kind: WorkplaneShape["kind"]; entry: ShapeCustomization | null; nonce: number } | null>(null);
+  useEffect(() => {
+    if (nativeVaseDrawingId && (selectedShapes.length !== 1 || selectedShape?.id !== nativeVaseDrawingId)) setNativeVaseDrawingId(null);
+  }, [nativeVaseDrawingId, selectedShape, selectedShapes.length]);
+
+  /**
+   * Package B: ONE entry for the native Inspector's card buttons. Each is the editor's own command (the same the page's card runs, behind the same L1
+   * boundary), for the selected object it was shown for, and answers with what became of its write. Reassigned every render, so it never runs an old one.
+   */
+  inspectorCardRef.current = (id, name, args) => {
+    const no = (message?: string) => ({ status: "refused" as const, message });
+    if (historyViewStateRef.current) return no(t("status.historyViewBlocksEdits"));
+    if (selectedIdsRef.current.length !== 1 || selectedIdsRef.current[0] !== id || selectedShape?.id !== id) return no(t("status.selectShapeFirst"));
+    const say = (result: EditOutcome | undefined | void) => (result === "applied" || result === "unchanged" ? { status: result } : no(lastCommitRefusalRef.current || undefined));
+    const a = (args ?? {}) as Record<string, any>;
+    switch (name) {
+      case "wrap": return say(wrapSelectionAroundCylinder(a.diameter, a.inward));
+      case "textBlock": return say(makeTextBlock(a.lines, a.options));
+      case "textTags": return makeTextTags(a.names, a.gap).then(say);
+      case "qr": return regenerateSelectedQrCode(a.text).then(say);
+      case "sbc": return regenerateSelectedSbcBoard(a.settings).then(say);
+      case "fixKeyringTab": return fixKeyringTab().then(say);
+      case "holes": return setGroupHoleDiameters(id, a.change).then((result) => say(result as EditOutcome | undefined));
+      case "layerText": return layerSelectedText(a as TextLayerPatch).then(say);
+      case "layerIcon": return layerSelectedIcon(a as IconLayerPatch)?.then((result) => (result === "superseded" ? result : say(result))) ?? no();
+      case "gridfinityKeys": return makeSwallowtailKeys(id).then((result) => (result.ok ? { status: "applied" as const } : no(result.message)));
+      case "gridfinitySplit": return splitGridfinityPlate(id).then((result) => (result.ok ? { status: "applied" as const } : no(result.message)));
+      case "vaseAccessories": { const result = layOutVaseAccessories(id); return result.parts.length ? { status: "applied" as const } : no(result.refused); }
+      case "shapeDefaults": setNativeShapeDefaults((previous) => ({ kind: a.kind, entry: a.entry ?? null, nonce: (previous?.nonce ?? 0) + 1 })); return { status: "applied" as const };
+      case "openVaseDrawing": setNativeVaseDrawingId(id); return { status: "unchanged" as const };
+      case "texture": return textureSelectedSurface(a.first, a.rest).then(say);
+      case "textureRemove": return say(removeSelectedSurfaceTexture() as EditOutcome | undefined);
+      case "iconCopies": return say(makeIconTags(a.count));
+      case "iconReplace": {
+        const data = typeof a.data === "string" ? a.data : "";
+        const file = new File([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], String(a.name ?? "icon.svg"), { type: /\.svg$/i.test(String(a.name)) ? "image/svg+xml" : /\.png$/i.test(String(a.name)) ? "image/png" : "image/jpeg" });
+        return replaceIconSvg(file).then(say);
+      }
+      default: return no();
+    }
+  };
 
   /**
    * Reference images (#680): a picture laid on the plate or on the face the workplane stands on, to
@@ -15366,7 +15463,7 @@ export function LayerlingEditor({
       onSeeThrough: (percent) => {
         const opacity = Math.round((1 - percent / 100) * 100) / 100;
         // L1-4 family 6b: composed from the document as it is; see-through is display, which Lock Object does not hold (P17 decision 2, commandRules.ts).
-        editShapes("reference image see-through", (current) => ({
+        return editShapes("reference image see-through", (current) => ({
           shapes: current.map((shape) => (shape.id === image.id && shape.imagePlate ? canonicalizeShape({ ...shape, imagePlate: { ...shape.imagePlate, opacity } }) : shape)),
           selectedIds: [image.id],
         }));
@@ -15385,7 +15482,7 @@ export function LayerlingEditor({
           return;
         }
         // L1-4 family 6b: the image as it is now is scaled; calibration changes its size, so Lock Object refuses it at the boundary (P17 decision 2).
-        editShapes("reference image calibration", (current) => {
+        return editShapes("reference image calibration", (current) => {
           const now = current.find((shape) => shape.id === image.id);
           const patch = now ? calibratedReferenceImage(now, measured, distance) : null;
           if (!now || !patch) return null;
@@ -15402,6 +15499,22 @@ export function LayerlingEditor({
       },
     };
   }, [editShapes, historyViewState, imageCalibration, selectedReferenceImage]);
+
+  // Package B: the native Inspector reads the same card wiring the page's cards get, and is told when a calibration or a pick in the Workspace moves on.
+  const offersTexture = selectedShapes.length === 1 && offersSurfaceTexture(selectedShape) && !historyViewState;
+  inspectorCardControlsRef.current = {
+    id: selectedShapes.length === 1 ? selectedShape?.id ?? null : null,
+    referenceImage: referenceImageControls,
+    iconTag: historyViewState ? null : iconTagControls,
+    surface: offersTexture ? {
+      facePicking: Boolean(surfaceFacePick && !surfaceFacePick.review), facesShown: Boolean(surfaceFacePick?.review), pickedFaces: surfaceFacePick && !surfaceFacePick.review ? surfaceFacePick.faces : null,
+      regionDrawing: Boolean(surfaceRegionDraw), drawnRegion: surfaceDrawnRegion, onFacePick: pickSurfaceFaces, onRegionDraw: drawSurfaceRegion,
+    } : null,
+  };
+  useEffect(() => { nativeInspectorRef.current?.notify(); }, [imageCalibration, iconTagControls, surfaceFacePick, surfaceRegionDraw, surfaceDrawnRegion]);
+
+
+  // Package B: the native Inspector reads the same card wiring the page's cards get, and is told when a calibration moves on.
 
   // The surface texture card, opened and closed by the button under "Modify" as by its own header. Unlike the other
   // cards it is not kept: it starts closed and closes when another body or none is chosen (surfaceTextureCardStaysOpen).
@@ -21153,6 +21266,13 @@ export function LayerlingEditor({
       getUpdateContext: readInspectorUpdateContext,
       getPrinterPlay,
       updateShape: (id, patch) => applyShapeUpdateRef.current(id, patch),
+      beginDeferred: (base) => beginDeferredWriteRef.current(base),
+      card: (id, name, args) => inspectorCardRef.current(id, name, args),
+      surfaceTools: (id) => (inspectorCardControlsRef.current.id === id ? inspectorCardControlsRef.current.surface : null),
+      surfaceOpen: (open) => setSurfaceTextureOpen(open),
+      referenceImage: (id) => (inspectorCardControlsRef.current.id === id ? inspectorCardControlsRef.current.referenceImage : null),
+      iconTag: (id) => (inspectorCardControlsRef.current.id === id ? inspectorCardControlsRef.current.iconTag : null),
+      highlightSegment: (id: string, index: number | null) => setNativeSegment(index === null ? null : { shapeId: id, index }),
       // The timer is the way out when no render of exactly these shapes comes (something else replaced them first).
       afterRender: () => new Promise<void>((resolve) => {
         // Nothing unrendered (an edit that changed nothing, the start of a drag): no wait.
@@ -22340,8 +22460,21 @@ export function LayerlingEditor({
       }
     : null;
 
+  const nativeVaseShape = nativeVaseDrawingId ? shapes.find((shape) => shape.id === nativeVaseDrawingId) : undefined;
+  const nativeVaseWindow = nativeVaseShape ? (
+    // The engine's own drawing window (decision D2), opened from the native Inspector; its edits take the same path as the page's.
+    <VaseDrawingWindow
+      shape={nativeVaseShape}
+      disabled={bodyLocked(nativeVaseShape)}
+      onUpdate={(patch) => { applyShapeUpdateRef.current(nativeVaseShape.id, inspectorPatchFor(nativeVaseShape, patch, undefined, readInspectorUpdateContext())); }}
+      onInteractionActiveChange={updateProjectInteractionActive}
+      onClose={() => setNativeVaseDrawingId(null)}
+    />
+  ) : null;
+
   return (
     <HiddenObjectsContext.Provider value={hiddenObjects}>
+      {nativeVaseWindow}
     <div className={`layerling-editor ${historyViewState ? "history-view-active" : ""} ${focusMode.active ? "focus-mode" : ""}`}>
       <SecondaryToolbar
         hideProjectName={Boolean(nativeDocument)}
@@ -22900,6 +23033,8 @@ export function LayerlingEditor({
           onNoteRemove={removeNote}
           onNoteModeChange={setNoteMode}
           onWorkspaceSettingsChange={updateProjectWorkspaceSettings}
+          inspectorSegment={nativeSegment}
+          shapeDefaultsRequest={nativeShapeDefaults}
           plateBar={buildPlates.barOpen ? (
             <PlateBar
               plates={buildPlates.plates}

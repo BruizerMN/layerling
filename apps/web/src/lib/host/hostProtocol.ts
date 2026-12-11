@@ -457,6 +457,8 @@ export interface InspectorInvokePayload {
   position?: number;
   /** A step: the seq of the previous edit of this row it was made on top of. */
   follows?: number;
+  /** Package B: the fields of a confirmed sheet. */
+  values?: Record<string, string | number | boolean>;
   gesture?: { id: string; phase: "begin" | "change" | "end" | "cancel" };
 }
 
@@ -787,6 +789,11 @@ export function parseInspectorInvoke(payload: Record<string, unknown>): Inspecto
   if (payload.position !== undefined) {
     if (!isFiniteNumber(payload.position)) return { invalid: "inspector.invoke position must be a finite number" };
     out.position = payload.position;
+  }
+  if (payload.values !== undefined) {
+    const values = payload.values;
+    if (!values || typeof values !== "object" || Array.isArray(values) || Object.entries(values as Record<string, unknown>).some(([key, v]) => !(typeof v === "boolean" || isFiniteNumber(v) || (typeof v === "string" && v.length <= (key === "data" ? 12_000_000 : 10_000))))) return { invalid: "inspector.invoke values must be a flat object of texts, numbers and booleans" };
+    out.values = values as Record<string, string | number | boolean>;
   }
   if (payload.follows !== undefined) {
     if (!Number.isInteger(payload.follows) || (payload.follows as number) < 0) return { invalid: "inspector.invoke follows must be a seq" };
