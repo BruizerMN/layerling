@@ -202,7 +202,7 @@ import { GroupEditingContextBar } from "@/components/workplane/GroupEditingConte
 import { ViewIsolationContextBar } from "@/components/workplane/ViewIsolationContextBar";
 import { afterCommit as isolationAfterCommit, applySidebarFocus, applySidebarSelection, beginGroupEditing as beginIsolationGroupEditing, createViewIsolation, recordHistoryTarget, restoreFromHistory, setEnabled as setIsolationEnabled, setIsolationOpacity, setIsolationReferences, type ViewIsolationState } from "@/lib/viewIsolation";
 import { resolveIsolationView, type IsolationView } from "@/lib/isolationView";
-import { groupDisplayStatus } from "@/components/workplane/viewportShapeObjects";
+import { groupDisplayStatus, setPartColorDocumentStore } from "@/components/workplane/viewportShapeObjects";
 import { beginSurroundingsSession, dimmingOf, referenceShapesOf, setSurroundingsOpacity, setUseAsReferences, type SurroundingsState } from "@/lib/surroundings";
 import { finishChain, notesAfterChain } from "@/lib/groupFinishChain";
 import { activationChanged, contextChain, editableIds, groupActionAllowed, notesViolation, onlyEditable, prepareContextCommit } from "@/lib/editingContext";
@@ -3409,6 +3409,8 @@ export function LayerlingEditor({
     },
     { freeze: freezeDocuments(), changed: DOCUMENT_CHANGE_RULES, foreignWrite: () => foreignWriteRef.current() },
   ));
+  // Multicolor colours worked out behind the view are not delivered across a document replacement (display only).
+  useEffect(() => setPartColorDocumentStore(documentStore), [documentStore]);
   // L1-3: drags, focused fields, gestures and held keys are SESSIONS: their writes are immediate, their history step is theirs.
   const [editSessions] = useState(() => new EditSessions({
     store: documentStore,
