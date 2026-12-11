@@ -45,3 +45,20 @@ Offscreen WebKit on macOS 26 and headless Chrome, with a production export: the 
 ## Not verified
 
 The application itself: visible, covered and background windows, sleep, the oldest supported macOS, and whether ending the worker returns its memory to the system.
+
+## Acceptance
+
+**MC-3 step 2 received engineering acceptance on 2026-12-11**, including the merge of Build 0177 and the risk-proportionate verification of the merged tree (verified at `29abb354e`; later commits are notes only). Accepted with it:
+
+- turns by posted message on a page that is not in view;
+- no synchronous colouring of small jobs;
+- the stated limit of the watchdog.
+
+This is engineering acceptance only, not acceptance of the native application or of a production release. Still outstanding:
+
+- the six long-standing unit failures;
+- verification in the native application, including memory behaviour;
+- the waiting appearance and the visual evaluation;
+- the cut limits on heavily crossed triangles.
+
+Integration into `HundchenLayerling` is not authorized, and the development switch stays off.

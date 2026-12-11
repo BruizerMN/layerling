@@ -40,6 +40,15 @@ Switch: `localStorage["layerling.dev.asyncPartColors"] = "1"` before the page lo
 5. No refusal of very large jobs by estimated memory.
 6. Verified in Node and headless Chrome (software WebGL). Not in WebKit or the application.
 
+## Acceptance
+
+**MC-2 was accepted as final on 2026-12-11.** The acceptance covers two things together:
+
+- the MC-2 checkpoint, `251695ab3` (`feature/mc-2-colour-worker`), which stays where it is;
+- the document-replacement safeguard added afterwards, `07c01ffbe` (on `feature/mc-3-hardening`): the editor names its document store to the colouring. It was independently reviewed before it was committed.
+
+The checkpoint alone does not contain the safeguard. This is not acceptance of the native application or of a production release.
+
 ## Tests
 
 `tests/unit/partColor/`: `nestedPlainGroup` and `kernelWait` (D3, with `oracle.ts`, an independent judge), `worker` (the worker route bit for bit across a real transfer boundary), `scheduler`, `asyncView` (interleavings through the viewport). `tests/l1/multicolorAsync.l1.ts` (the document and the Inspector with colours on the way). `tests/browser/partColor/run.mjs` (headless Chrome; the first command measures a design, the second only checks the worker of a built export):
