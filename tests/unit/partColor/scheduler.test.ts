@@ -428,6 +428,48 @@ describe("an idle worker", () => {
   });
 });
 
+describe("an idle worker that stops on its own", () => {
+  it("is counted as a crash, not also as an idle stop", () => {
+    vi.useFakeTimers();
+    try {
+      const { worker, ask, answer, scheduler } = setUp({ idleMs: 1000, timeoutMs: 600_000 });
+      ask(target(1));
+      answer();
+      worker.crash();
+      vi.advanceTimersByTime(5000);
+      expect(scheduler.stats()).toMatchObject({ crashes: 1, idleStops: 0, runner: "none" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("the fallback on a hidden page", () => {
+  it("still stops when its job is no longer wanted, and goes on to the next", async () => {
+    vi.stubGlobal("document", { hidden: true });
+    try {
+      const job = (): ColourInput => ({ positions: new Float32Array(9 * 3000), normals: null, offsetY: 0, sources: [{ positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), groups: [], color: [1, 0, 0], order: 0, mirrored: false }] });
+      const seen: number[] = [];
+      let time = 0;
+      let slices = 0;
+      await new Promise<void>((resolve) => {
+        // Every look at the clock is 5 ms: a slice is a step or two, and the job takes many turns.
+        const runner = slicedRunner((work) => nextTurn(() => (slices += 1, work())), () => (time += 5))({ result: (id) => (seen.push(id), resolve()), failed: () => seen.push(-1), crashed: () => {} });
+        runner.start(1, job());
+        // Another event gets in between slices and withdraws the job.
+        nextTurn(() => {
+          runner.cancel(1);
+          runner.start(2, job());
+        });
+      });
+      expect(seen).toEqual([2]);
+      expect(slices).toBeGreaterThan(20);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 describe("a worker that never starts", () => {
   /** A worker that is created, and fails or stays silent only afterwards: a file that did not load. */
   function unstarted(says: "error" | "nothing") {

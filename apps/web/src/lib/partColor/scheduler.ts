@@ -342,6 +342,7 @@ export class ColourScheduler {
 
   private replaceRunner(message: string, unusable: boolean) {
     const wasWorker = this.runner?.kind !== "slices";
+    this.wake(); // a runner that stopped while idle is not also ended for idleness later
     this.runner?.dispose();
     this.runner = null;
     this.counts.crashes += 1;
