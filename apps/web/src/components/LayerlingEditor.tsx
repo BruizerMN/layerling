@@ -3628,7 +3628,9 @@ export function LayerlingEditor({
     const members = contextMembers();
     return members ? onlyEditable(members, ids) : ids;
   }, [contextMembers]);
-  const setSelectedIds = useCallback((next: string[] | ((current: string[]) => string[])) => {
+  /* `intoHistory: false` is for a commit, which records its selection in the step it is about to append: writing it into the step that is still current
+     would replace what was selected before the command (L1-2b did, so Undo came back with nothing selected). */
+  const setSelectedIds = useCallback((next: string[] | ((current: string[]) => string[]), intoHistory = true) => {
     // L1-3: another selection ends a held key's run BEFORE it applies: the run's step belongs to what it moved.
     if (editSessions.active?.kind === "keys") {
       const current = documentStore.state.selectedIds;
@@ -3641,7 +3643,7 @@ export function LayerlingEditor({
         const chosen = kept.length === wanted.length ? wanted : kept;
         return sameElements(chosen, current) ? current : chosen;
       });
-      recordSelectionInHistory(documentStore);
+      if (intoHistory) recordSelectionInHistory(documentStore);
     });
   }, [documentStore, editSessions, gateSelectionIds, setSelectedIdsState]);
   const contextChanged = useCallback((started: number) => Boolean(nativeDocument) && activationChanged(started, contextGenerationRef.current), [nativeDocument]);
@@ -6098,7 +6100,7 @@ export function LayerlingEditor({
         setViewIsolation((current) => isolationAfterCommit(withIsolationPause(current), { before: idsBefore, after: idsAfter, selectionBefore, selectionAfter }));
       }
       setShapes(canonicalNext);
-      setSelectedIds(validSelection);
+      setSelectedIds(validSelection, false);
       setNotes(nextNotes);
       const now = Date.now();
       const currentIndex = historyIndexRef.current;
