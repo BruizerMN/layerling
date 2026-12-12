@@ -5,7 +5,7 @@ import * as THREE from "three";
 import { acceleratedRaycast } from "three-mesh-bvh";
 import { groupDisplayMergeable, groupShowsPartColors } from "@/lib/groupColors";
 import { partColorCache } from "@/lib/partColor/contentCache";
-import { partColorKey, type PartColorEnvironment } from "@/lib/partColor/contentKey";
+import { partColorKey, partFontStamp, type PartColorEnvironment } from "@/lib/partColor/contentKey";
 import { colorByOwnership } from "@/lib/partColor/ownership";
 import { geometryFromOutput, copyOfAttribute, sourceData, type ColourInput, type SourceData } from "@/lib/partColor/job";
 import { pageColourWorker, slicedRunner, workerRunner, type RunnerFactory } from "@/lib/partColor/runners";
@@ -131,7 +131,7 @@ function groupDisplayKey(shape: WorkplaneShape) {
 }
 
 function partColorsReady(mesh: GroupDisplayMesh, parts: WorkplaneShape[] | undefined) {
-  return !parts || mesh.triangleCount > PART_COLOR_TRIANGLE_LIMIT || Boolean(partColoredGeometryCache.get(mesh)?.has(parts));
+  return !parts || mesh.triangleCount > PART_COLOR_TRIANGLE_LIMIT || Boolean(partColoredGeometryCache.get(mesh)?.has(parts) && coloursCurrent(parts));
 }
 
 function scheduleGroupMerge(shape: WorkplaneShape, key: string) {
@@ -767,6 +767,8 @@ export function shapeGeometrySignature(shape: WorkplaneShape): string {
       // A cut group in its parts' colours carries them in the geometry.
       partColors: !shape.hole && groupShowsPartColors(shape) ? shapeResourceId(shape.groupedShapes) : 0,
       partColorKernel: !shape.hole && groupShowsPartColors(shape) && partsNeedKernel(shape.groupedShapes ?? []) ? manifoldRevision() : undefined,
+      // Text among the sources: the object is built again when a font or its letters arrive, as a text shape is.
+      partColorFonts: !shape.hole && groupShowsPartColors(shape) && partsNeedKernel(shape.groupedShapes ?? []) ? partFontStamp(shape.groupedShapes ?? []) : undefined,
       partColorRound: asyncPartColors && shape.groupedShapes ? colourRounds.get(shape.groupedShapes) : undefined,
       taper,
       deform,
@@ -3399,13 +3401,23 @@ function colourPriority(object: THREE.Object3D | null, shapeId: string) {
   return frustum.intersectsSphere(geometry.boundingSphere!.clone().applyMatrix4(object.matrixWorld)) ? 1 : 2;
 }
 
-function keepColours(mesh: object, parts: object, geometry: THREE.BufferGeometry | null) {
+/**
+ * The fonts under which the colours kept for these parts were worked out. A colouring is kept by the identity of its
+ * objects, which a font arriving does not change, so it has to be told apart some other way.
+ */
+const colourStamps = new WeakMap<object, string>();
+const stampOf = (parts: WorkplaneShape[]) => (partsNeedKernel(parts) ? partFontStamp(parts) : "");
+/** Whether colours kept for these parts were worked out under the fonts there are now. */
+const coloursCurrent = (parts: WorkplaneShape[]) => colourStamps.get(parts) === stampOf(parts);
+
+function keepColours(mesh: object, parts: WorkplaneShape[], geometry: THREE.BufferGeometry | null) {
   let byParts = partColoredGeometryCache.get(mesh);
   if (!byParts) {
     byParts = new WeakMap();
     partColoredGeometryCache.set(mesh, byParts);
   }
   byParts.set(parts, geometry);
+  colourStamps.set(parts, stampOf(parts));
 }
 
 /** Colours already to hand for these very objects or this content; undefined when they still have to be worked out. */
@@ -3414,7 +3426,7 @@ function readyPartColors(shape: WorkplaneShape): THREE.BufferGeometry | null | u
   const parts = shape.groupedShapes;
   if (!mesh || !parts?.length || mesh.triangleCount > PART_COLOR_TRIANGLE_LIMIT) return null;
   const known = partColoredGeometryCache.get(mesh);
-  if (known?.has(parts)) return known.get(parts) ?? null;
+  if (known?.has(parts) && coloursCurrent(parts)) return known.get(parts) ?? null;
   if (!loadedManifoldRuntime() && partsNeedKernel(parts)) {
     try { requestManifoldRuntime(); } catch { /* no way to load it here */ }
     return null; // the signature changes when the kernel comes, and the object is built again
@@ -3513,7 +3525,7 @@ export function getPartColoredMeshGeometry(shape: WorkplaneShape): THREE.BufferG
     byParts = new WeakMap();
     partColoredGeometryCache.set(mesh, byParts);
   }
-  if (byParts.has(parts)) return byParts.get(parts) ?? null;
+  if (byParts.has(parts) && coloursCurrent(parts)) return byParts.get(parts) ?? null;
   // Colours wait for the kernel where a source needs it; nothing is kept meanwhile, and the signature changes when it comes.
   if (!loadedManifoldRuntime() && partsNeedKernel(parts)) {
     try { requestManifoldRuntime(); } catch { /* no way to load it here */ }
@@ -3523,6 +3535,7 @@ export function getPartColoredMeshGeometry(shape: WorkplaneShape): THREE.BufferG
   const key = partColorKey(mesh, parts, partColorCache.contents, partColorEnvironment);
   const geometry = partColorCache.getOrCompute(key, () => buildPartColoredMeshGeometry(mesh, parts));
   byParts.set(parts, geometry);
+  colourStamps.set(parts, stampOf(parts));
   return geometry;
 }
 

@@ -33,6 +33,24 @@ export type PartColorKey = { text: string; arrays: ArrayRecord[] };
 
 type Mesh = NonNullable<WorkplaneShape["importedMesh"]>;
 
+/**
+ * What the fonts were when colours were worked out: whether the built-in faces are there, the letters that arrived since
+ * (the Japanese and Chinese packs, the level-2 kanji), and the revision of every font the parts name, at any depth. The
+ * same numbers as the key reads, without the key's long text: for the views that keep a colouring by the identity of its
+ * objects and must know when it was made under other fonts.
+ */
+export function partFontStamp(parts: readonly WorkplaneShape[]): string {
+  const fonts = new Set<string>();
+  const walk = (list: readonly WorkplaneShape[]) => {
+    for (const part of list) {
+      for (const font of [part.font, part.gridfinityLabelFont]) if (font) fonts.add(font);
+      if (part.groupedShapes?.length) walk(part.groupedShapes);
+    }
+  };
+  walk(parts);
+  return JSON.stringify([textFontsLoaded(), customFontRevision(undefined), [...fonts].sort().map((font) => [font, customFontRevision(font)])]);
+}
+
 /** The part of a key that the shapes alone decide. */
 type Body = { text: string; arrays: ArrayRecord[]; fonts: string[] };
 /**
