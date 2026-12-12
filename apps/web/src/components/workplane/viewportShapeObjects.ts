@@ -2671,7 +2671,7 @@ export function createShapeObject(
         const partColored = found ?? null;
         addMesh(
           group,
-          partColored ?? (preserveEdgeSize ? getPreservedImportedMeshGeometry(shape) : getImportedMeshGeometry(shape.importedMesh)),
+          partColored ?? (preserveEdgeSize ? getPreservedImportedMeshGeometry(shape) : (found === undefined ? waitingBodyGeometry(getImportedMeshGeometry(shape.importedMesh)) : getImportedMeshGeometry(shape.importedMesh))),
           partColored ? sharedShapeMaterial(shape, true) : material,
           shape,
           undefined,
@@ -3346,7 +3346,10 @@ export function configureAsyncPartColors(options: { enabled: boolean; runner?: R
 
 /** Names the document on show, so that a result asked for under another one is not delivered. */
 export function setPartColorDocument(name: () => string) {
+  // Only the step from "no document named yet" to a name can give a target one: a later naming (another store, a remount) never does.
+  const wasUnnamed = colourDocument() === "";
   colourDocument = name;
+  if (wasUnnamed) colourScheduler?.adoptDocument(name());
 }
 
 const storeNames = new WeakMap<object, number>();
@@ -3555,9 +3558,31 @@ export function lowestY(positions: ArrayLike<number>) {
   return Number.isFinite(lowest) ? lowest : 0;
 }
 
+/**
+ * The body drawn while its colours are on the way is a thin view of the merged mesh's geometry (the same attribute
+ * objects). Building the picking tree of a geometry that has no index gives it one, in the tree's order, so a body drawn
+ * straight from the merged mesh's geometry would leave that geometry indexed, and the finished body's edge lines, which
+ * are read from it, would run in the tree's order and not in the mesh's own, as they do when the colours are worked out
+ * before the first draw. The view takes the index instead, and its edge lines are kept apart from the mesh's.
+ */
+const waitingViews = new WeakMap<THREE.BufferGeometry, THREE.BufferGeometry>();
+function waitingBodyGeometry(base: THREE.BufferGeometry): THREE.BufferGeometry {
+  let view = waitingViews.get(base);
+  if (!view) {
+    view = new THREE.BufferGeometry();
+    for (const [name, attribute] of Object.entries(base.attributes)) view.setAttribute(name, attribute);
+    view.boundingBox = base.boundingBox?.clone() ?? null;
+    view.boundingSphere = base.boundingSphere?.clone() ?? null;
+    view.userData.cached = true;
+    view.userData.waitingView = true;
+    waitingViews.set(base, view);
+  }
+  return view;
+}
+
 export function getEdgesGeometry(shape: WorkplaneShape, geometry: THREE.BufferGeometry, threshold: number) {
   // A painted body is drawn from a mesh of its own, not the import's (paintedBodyGeometry): its edges are worked out from it.
-  const importedCache = shape.importedMesh && !geometry.userData.paintColors && !preservesEdgeTreatmentSize(shape) && !shapeHasShapeDeform(shape)
+  const importedCache = shape.importedMesh && !geometry.userData.paintColors && !geometry.userData.waitingView && !preservesEdgeTreatmentSize(shape) && !shapeHasShapeDeform(shape)
     ? getImportedMeshCache(shape.importedMesh).edges
     : null;
   let cache = importedCache ?? sharedEdgesGeometryCache.get(geometry);

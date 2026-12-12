@@ -86,6 +86,8 @@ export type SchedulerStats = {
   rejectedStale: number;
   cancelled: number;
   completedWithoutTarget: number;
+  /** Targets asked for before the document had a name, which took the name it was first given. */
+  adopted: number;
 };
 
 const PREPARE_SLICE_MS = 8;
@@ -106,7 +108,7 @@ export class ColourScheduler {
   private workersStarted = 0;
   private idleStops = 0;
   private lastCrash: string | null = null;
-  private counts = { crashes: 0, delivered: 0, rejectedStale: 0, cancelled: 0, completedWithoutTarget: 0 };
+  private counts = { crashes: 0, delivered: 0, rejectedStale: 0, cancelled: 0, completedWithoutTarget: 0, adopted: 0 };
   /** For measurements: what each finished job took. */
   onTiming: ((timing: { queuedMs: number; prepareAndComputeMs: number; computeMs: number; inputBytes: number; outputBytes: number }) => void) | null = null;
 
@@ -156,6 +158,23 @@ export class ColourScheduler {
     // Later, not now: a view that rebuilds an object lets go and asks again in one turn.
     this.sweeping = true;
     this.later(() => this.sweep());
+  }
+
+  /**
+   * The page has named the document on show. A target asked for before that carries no name (the viewport draws in its
+   * mount effect, which runs before the effect of the editor that names the document), and belongs to the document that
+   * is named first. A target asked for under a name keeps it, so a replacement after this still rejects its result.
+   */
+  adoptDocument(name: string) {
+    if (!name) return;
+    const jobs = this.active ? [this.active.job, ...this.queue.values()] : [...this.queue.values()];
+    for (const job of jobs) {
+      for (const waiting of job.targets.values()) {
+        if (waiting.document !== "") continue;
+        waiting.document = name;
+        this.counts.adopted += 1;
+      }
+    }
   }
 
   /** Whether any holder still waits for this holder's job. */
