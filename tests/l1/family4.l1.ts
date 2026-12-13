@@ -274,11 +274,12 @@ describe("G. editing sessions and the first press", () => {
     expect(steps[0]).toContain("r45");
     expect(steps.some((s) => s.includes("r45") === false && s !== BASE)).toBe(true); // the run is a step without the turn
   });
-  it("a tool resolves a typed Inspector value first, as its own step (the arrow keys belong to the field while it is typed in)", async () => {
+  it("a committed Inspector value and a tool right behind it: the value is its own step, before the tool's", async () => {
     await opened();
     app.inspectorShown();
     await app.settle(500);
-    app.type(app.field("Height"), "37");
+    // The app does NOT resolve a draft before a ribbon tool (no barrier there): this states only that a value the app has sent is not overtaken by the tool.
+    await app.commitField("A", "height", "37");
     ribbon("drop");
     await app.settle(900);
     expectViolation("L1-V60", (await app.scene()).A.height, 37, 20);

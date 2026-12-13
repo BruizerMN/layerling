@@ -88,20 +88,17 @@ describe("a held key's run", () => {
 });
 
 describe("a value typed in an Inspector field, then an edit from elsewhere", () => {
+  /** A value typed in the native field and committed: the message the app sends, with nothing drawn yet. */
   async function typed() {
     await opened();
     app.inspectorShown();
     await app.settle(500);
-    const height = app.field("Height");
-    app.type(height, "37");
-    return height;
+    await app.commitField("A", "height", "37");
   }
 
   it("the typed value is a step of its own, before the other edit (L1-V17)", async () => {
     await typed();
     app.rename("B", "B2");
-    await app.settle(600);
-    (document.activeElement as HTMLElement | null)?.blur();
     await app.settle(600);
     expectViolation("L1-V17", await chainOf(), ["-40 37 B2", "-40 37 B", "-40 20 B"], ["-40 37 B2", "-40 20 B"]);
   });
@@ -234,8 +231,12 @@ describe("persistence during a drag", () => {
     await opened();
     app.inspectorShown();
     await app.settle(500);
-    app.type(app.field("Height"), "37");
+    // The app commits a pending draft when the new object's context reaches it (InspectorCoordinator.receive), so the page gets the edit AFTER the selection
+    // has moved on, addressed to the object it was typed for.
     app.select("B");
+    await app.settle(300);
+    expect(app.row("B", "height").editText).toBe("20.00");
+    await app.commitField("A", "height", "37");
     await app.settle(600);
     const scene = await app.scene();
     expect([scene.A.height, scene.B.height]).toEqual([37, 20]);

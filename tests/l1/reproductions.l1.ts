@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /*
  * D1 to D4 of docs/L1-INVESTIGATION.md, reproduced against the accepted baseline through the native app's own paths: host
- * messages, the web Inspector's field, and Save. Each has a control: the same actions with React allowed to finish in between,
+ * messages, the native Inspector's edits, and Save. Each has a control: the same actions with React allowed to finish in between,
  * which must be correct on any code (it shows the harness, not the editor, is not at fault).
  */
 import { afterEach, describe, expect, it } from "vitest";
@@ -20,11 +20,11 @@ describe("D1: a value typed in the Inspector, then the padlock in the sidebar", 
     app.select("A");
     app.inspectorShown();
     await app.settle(500);
-    const height = app.field("Height");
-    expect(height.value).toBe("20.00");
-    app.type(height, "37");
+    expect(app.row("A", "height").editText).toBe("20.00");
+    // The draft is the app's; the page hears of it when the field is left, just before the padlock.
+    const typed = await app.commitField("A", "height", "37");
     if (commitFirst) {
-      height.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      expect((await app.ack(typed)).status).toBe("applied");
       await app.settle(300);
     }
     app.setLocked("A", true);

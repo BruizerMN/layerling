@@ -102,13 +102,11 @@ describe("family 6b, randomized (properties)", () => {
       }
       if (tool === "qr") {
         gate.wait = new Promise<void>((resolve) => { gate.open = resolve; });
-        const card = document.querySelector(".qr-code-card");
-        const area = card?.querySelector("textarea");
-        if (card && area) {
-          app.type(area, `q${++texts}`);
+        // The native Inspector's "Make again" is the row qr.text, disabled while the code is locked. (app.row throws if the rows are not there at all.)
+        if (app.row("Q", "qr.text").enabled) {
+          const making = app.inspector("Q", "qr.text", "setValue", { text: `q${++texts}` });
           await app.settle();
-          [...card.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Make again")?.click();
-          await app.settle();
+          expect(app.answered(making), `seed ${seed} step ${step} pending`).toBe(false);
           // During the wait: an edit of another object, or a lock or unlock of the code itself (never its rename: L1-V12).
           await snapshot();
           const who = pick(["A", "B", "I", "Q"]);
