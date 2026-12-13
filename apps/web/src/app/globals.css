@@ -18304,3 +18304,17 @@ html[data-theme="dark"] .property-card > button.property-card-header:hover {
     display: block;
   }
 }
+
+/* The Mac app opens its own colour picker from here (lib/host/nativeColourPicker.ts). */
+.custom-color-native {
+  cursor: pointer;
+  text-align: left;
+}
+
+.custom-color-native i {
+  width: 24px;
+  height: 24px;
+  background: var(--shape-swatch);
+  border: 1px solid rgb(0 0 0 / 25%);
+  border-radius: 6px;
+}
