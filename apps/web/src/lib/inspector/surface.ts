@@ -71,6 +71,11 @@ export function gearKeepChanges(shapes: readonly WorkplaneShape[], index: 0 | 1)
   return { changes: [kept.patch], message: t("status.gearPairKept", { name: displayShapeName(shapes[index]), module: plainNumber(kept.module), distance: plainNumber(kept.distance) }) };
 }
 
+/** Whether the Group command takes these objects (the same rules as its menu item). */
+export function canMakeGroup(shapes: readonly WorkplaneShape[]): boolean {
+  return shapes.length >= 2 && !shapes.some((shape) => shape.locked || isNonSolidShape(shape));
+}
+
 // ---- the models the native Inspector shows (what `inspector.surface` carries) ----
 
 export type TriState = "on" | "off" | "mixed";
@@ -84,8 +89,8 @@ export interface MultiModel {
   gear: { text?: string; fit?: { label: string; hint: string; enabled: boolean }; keeps: { index: 0 | 1; label: string; hint: string; enabled: boolean }[] };
   outlineFit: { label: string; hint: string; enabled: boolean } | null;
   hint: string;
-  /** The Group section: all disabled with several parts selected (the section keeps its height). */
-  group: { title: string; edit: string; resizeLabel: string; resizeChoices: string[]; separate: string };
+  /** The Group section: with several parts selected its button makes the group; the rest is disabled (the section keeps its height). */
+  group: { title: string; edit: string; editEnabled: boolean; resizeLabel: string; resizeChoices: string[]; separate: string };
 }
 
 export function multiModel(shapes: readonly WorkplaneShape[], palette: readonly string[], lists: { recent: readonly string[]; kept: readonly string[] }, canUpdateShapes: boolean, canFitOutline: boolean): MultiModel {
@@ -127,7 +132,7 @@ export function multiModel(shapes: readonly WorkplaneShape[], palette: readonly 
     },
     outlineFit: s.outlineSource && canFitOutline ? { label: t("inspector.gridfinityOutlineFit"), hint: t("inspector.gridfinityOutlineFitHint"), enabled: !s.anyLocked } : null,
     hint: t("inspector.selectionHint"),
-    group: { title: "Group", edit: `${t("group.edit")} (E)`, resizeLabel: t("inspector.groupResize"), resizeChoices: [t("inspector.groupResizeStretch"), t("inspector.groupResizeKeepParts")], separate: t("inspector.separateParts") },
+    group: { title: "Group", edit: "Make Group", editEnabled: canMakeGroup(shapes), resizeLabel: t("inspector.groupResize"), resizeChoices: [t("inspector.groupResizeStretch"), t("inspector.groupResizeKeepParts")], separate: t("inspector.separateParts") },
   };
 }
 

@@ -1,3 +1,4 @@
+import { wasGroupBeforeEdgeTreatments } from "@/lib/edgeTreatmentHistory";
 import { holdsShapeLock } from "@/lib/shapeLock";
 import { t } from "@/lib/i18n";
 import { isNonSolidShape, normalizeGroupResize } from "@/lib/workplaneShapes";
@@ -90,7 +91,8 @@ export function generalRows(shape: WorkplaneShape, onUpdate: ShapeInspectorUpdat
   }
   // A cylinder offered as an ellipse (the React Inspector's "Make it an ellipse" button).
   if (cylinderToEllipsePatch(shape)) general({ type: "action", id: "makeEllipse", label: t("inspector.makeEllipse"), hint: t("inspector.makeEllipseHint"), disabled: facts.frozen, onInvoke: () => { const patch = cylinderToEllipsePatch(shape); if (patch) onUpdate(patch); } });
-  group({ type: "action", id: "openGroup", label: `${t(shape.groupOperation === "bundle" ? "group.editBundle" : "group.edit")} (E)`, disabled: facts.frozen || !options.canOpenGroup || !options.onOpenGroup, onInvoke: () => options.onOpenGroup?.() });
+  const isGroup = Boolean(shape.groupedShapes?.length) || wasGroupBeforeEdgeTreatments(shape);
+  group({ type: "action", id: "openGroup", label: isGroup ? `${t(shape.groupOperation === "bundle" ? "group.editBundle" : "group.edit")} (E)` : "Make Group", disabled: facts.frozen || !options.canOpenGroup || !options.onOpenGroup, onInvoke: () => options.onOpenGroup?.() });
   if (offersGroupResize(shape)) {
     group({ type: "select", id: "groupResize", label: t("inspector.groupResize"), value: shape.groupResize ?? "stretch", disabled: facts.frozen,
       options: [{ value: "stretch", label: t("inspector.groupResizeStretch") }, { value: "keepParts", label: t("inspector.groupResizeKeepParts") }],

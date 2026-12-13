@@ -21529,6 +21529,7 @@ export function LayerlingEditor({
       fitOutline: fitGridfinityOutline,
       toggleLocked,
       toggleHidden,
+      group: () => void groupSelected(),
     },
     colors: { palette: SOLID_COLORS, recent: readRecentColors, kept: readKeptColors, remember: (color) => rememberRecentColor(color, SOLID_COLORS), toggleKept: toggleKeptColor },
   };

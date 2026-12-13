@@ -2,7 +2,6 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { NativeInspector, type InspectorTransport, type SurfaceEnv } from "@/lib/host/nativeInspector";
 import type { HostEvent } from "@/lib/host/hostProtocol";
 import { getSurfaceHandles, setToolBlocked } from "@/lib/inspector/surfaceStore";
-import { NATIVE_TIER1_KINDS, NATIVE_TIER2_KINDS, objectNotices } from "@/lib/inspector/nativeCoverage";
 import { loadTextFonts } from "@/lib/textFonts";
 import { FakeEditor, make } from "./helpers/inspectorFakeEditor";
 
@@ -99,7 +98,6 @@ describe("the object context (Build 0147, the development gate)", () => {
     expect(rows.find((r) => r.id === "positionY")).toMatchObject({ cluster: "position", clusterIndex: 1 });
     expect(rows.find((r) => r.id === "width")).toMatchObject({ cluster: "size", clusterIndex: 1 });
     expect(rows.find((r) => r.id === "separateParts")?.type).toBe("action");
-    expect(context.notices ?? []).toEqual(objectNotices(make("box", "A")));
     expect(context.notices ?? []).toEqual([]);   // Package B: nothing is left to announce, so the field is omitted
   });
 
@@ -139,10 +137,4 @@ describe("the object context (Build 0147, the development gate)", () => {
     expect(transport.of("inspector.ack")[2].payload.message).toMatch(/color/i);
   });
 
-  it("the native object context covers the 34 Tier 1 and 12 Tier 2 kinds; nothing is announced as not native (Package B)", () => {
-    expect(NATIVE_TIER1_KINDS.length).toBe(34);
-    expect(NATIVE_TIER2_KINDS.length).toBe(12);
-    expect(objectNotices(make("box", "x"))).toEqual([]);
-    expect(objectNotices(make("gridfinity", "x"))).toEqual([]);
-  });
 });

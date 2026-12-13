@@ -40,6 +40,8 @@ const LOCKED = /locked|shapeLocked/i;
 type Account = { why: string; only?: RegExp };
 const ACCOUNTED: Array<{ keys: RegExp } & Account> = [
   // documented deferrals and presentation differences (Package C)
+  // Stage 5A (P41): for an ordinary object the native button reads Make Group (disabled). A real group keeps Edit Group: inspectorStage5a.test.ts.
+  { keys: /^group\.edit$/, why: "an ordinary object has Make Group in its place" },
   { keys: /^guide\.helpLink$/, why: "deferral: the '?' links into the web guide (D10)" },
   { keys: /^inspector\.less$/, why: "presentation: the More/Less fold; every row is simply listed" },
   { keys: /^inspector\.(vaseForm|vaseFloor)$/, why: "presentation: sub-headings; the rows are in Properties" },

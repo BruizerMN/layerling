@@ -2476,7 +2476,9 @@ async function restoreV1(document: LylProjectDocumentV1, assetById: Map<string, 
   for (const record of document.assets.filter((asset) => asset.kind === "source")) {
     const bytes = new Uint8Array(files[record.path]);
     const asset: ProjectAsset = normalizeProjectAsset({
-      id: record.id,
+      // The id an import would give these bytes, not the archive's "source-" one: importing the same file again must give the same asset,
+      // or de-duplication drops one of the two ids and the objects holding it are saved without their source file.
+      id: `asset-${record.sha256.slice(0, 32)}`,
       name: record.fileName ?? `Imported ${record.sourceFormat?.toUpperCase() ?? "asset"}`,
       mediaType: record.mediaType,
       sourceFormat: record.sourceFormat as ProjectAssetSourceFormat,

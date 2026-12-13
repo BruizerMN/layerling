@@ -125,6 +125,7 @@ function rig(selected: string[], extra: { nested?: boolean; hidden?: number } = 
       fitOutline: () => calls.push("outline"),
       toggleLocked: () => calls.push("lock"),
       toggleHidden: () => calls.push("hide"),
+      group: () => calls.push("group"),
     },
     colors: { palette: PALETTE, recent: () => state.recent, kept: () => state.kept, remember: (c2) => calls.push(`remember:${c2}`), toggleKept: (c2) => calls.push(`keep:${c2}`) },
   };
@@ -160,6 +161,18 @@ describe("NativeInspector surfaces and acts (Stage 1b)", () => {
     expect(transport.of("inspector.surface").at(-1)!.payload.kind).toBe("tool");
     transport.deliver("inspector.watch", { watching: false });
     expect([...getSurfaceHandles()]).toEqual([]);                  // not watching: the page owns everything again
+  });
+
+  it.each(["sketch", "scribble", "honeycomb", "icosahedron", "box", "mesh"])("one %s object is shown natively: no kind is left with the page (Stage 5A)", (kind) => {
+    const { editor, transport, inspector } = rig([]);
+    setDockRect({ x: 800, y: 0, width: 296, height: 600 });
+    const shape = editor.shapes.find((s) => s.id === "A")!;
+    Object.assign(shape, { kind });
+    transport.deliver("inspector.watch", { watching: true, handles: ["tabs", "project", "empty", "tool", "nested", "multi", "object"] });
+    editor.selected = ["A"];
+    inspector.notify(); editor.advance(20);
+    expect(transport.of("inspector.surface").at(-1)?.payload).toMatchObject({ kind: "object" });
+    expect(transport.of("inspector.context").at(-1)?.payload).toMatchObject({ kind: "single", objectIds: ["A"] });
   });
 
   it("an unchanged surface is not sent twice", async () => {

@@ -1,9 +1,8 @@
 import { InspectorEngine, type InspectorEnv, type InvokeAck, type InvokeRequest, type RowDescriptor } from "@/lib/inspector/engine";
 import type { HostEvent, InspectorActPayload, InspectorInvokePayload } from "@/lib/host/hostProtocol";
-import { emptyModel, gearFitChanges, gearKeepChanges, multiModel, nestedModel, projectModel, selectionState, surfaceKindFor, type InspectorTab, type SurfaceKind } from "@/lib/inspector/surface";
+import { emptyModel, gearFitChanges, gearKeepChanges, canMakeGroup, multiModel, nestedModel, projectModel, selectionState, surfaceKindFor, type InspectorTab, type SurfaceKind } from "@/lib/inspector/surface";
 import { getDockRect, getToolBlocked, setSurfaceHandles, SURFACE_HANDLES, subscribeSurface, type DockRect, type SurfaceHandle } from "@/lib/inspector/surfaceStore";
 import { t } from "@/lib/i18n";
-import { nativeObjectSupported, objectNotices } from "@/lib/inspector/nativeCoverage";
 import { shapeWithParametricSource } from "@/lib/workplaneShapes";
 import { getSessionSectionOpen, setSessionSectionOpen, subscribeSessionSections } from "@/lib/inspectorCards";
 
@@ -50,6 +49,7 @@ export interface SurfaceEnv {
     updateShapes(changes: readonly { id: string; patch: Partial<WorkplaneShape> }[], message?: string): void;
     fitOutline(plateId: string, sourceId: string): unknown;
     toggleLocked(): void;
+    group(): void;
     toggleHidden(): void;
   };
   colors: { palette: readonly string[]; recent(): string[]; kept(): string[]; remember(color: string): void; toggleKept(color: string): void };
@@ -223,12 +223,8 @@ export class NativeInspector {
     const blocked = Boolean(this.handles) && getToolBlocked();
     const shape = kind === "single" ? this.env.getShapes().find((s) => s.id === ids[0]) : undefined;
     if (JSON.stringify(ids) !== JSON.stringify(this.lastIds)) this.engine.resetView();
-    // With the gate on, only kinds the native Inspector covers publish rows; the others keep the page's own Inspector (kind fallback).
-    // judged in the form the Inspector shows it (a turned body kept as a mesh is its original)
-    const inspected = shape ? shapeWithParametricSource(shape) : shape;
-    const native = !this.handles || nativeObjectSupported(inspected);
     const palette = this.surface?.colors.palette ?? [];
-    const rows = (kind === "single" && !blocked && native ? this.engine.describe(ids[0]) ?? [] : []).map((row) => (row.type === "color" && palette.length ? { ...row, options: palette.map((value) => ({ value, label: value })) } : row));
+    const rows = (kind === "single" && !blocked ? this.engine.describe(ids[0]) ?? [] : []).map((row) => (row.type === "color" && palette.length ? { ...row, options: palette.map((value) => ({ value, label: value })) } : row));
     // The Workspace lights up the bent tube segment the rows are about, and nothing once they are gone.
     const segment = rows.length && kind === "single" ? this.engine.segmentOf(ids[0]) : null;
     const lit = segment === null ? "" : `${ids[0]}\u0000${segment}`;
@@ -236,8 +232,7 @@ export class NativeInspector {
       this.env.highlightSegment?.(segment === null ? this.lit.split("\u0000")[0] : ids[0], segment);
       this.lit = lit;
     }
-    const notices = this.handles && shape && !blocked && native ? objectNotices(inspected as typeof shape) : [];
-    const structureKey = JSON.stringify([kind, ids, rows.map(rowStructure), notices]);
+    const structureKey = JSON.stringify([kind, ids, rows.map(rowStructure)]);
     if (whole || structureKey !== this.structureKey) {
       const objectsChanged = JSON.stringify([kind, ids]) !== JSON.stringify([this.publishedKind, this.lastIds]);
       this.ctxId += objectsChanged || whole ? 1 : 0;
@@ -246,7 +241,7 @@ export class NativeInspector {
       this.publishedKind = kind;
       this.lastIds = [...ids];
       this.volatile = new Map(rows.map((row) => [row.id, rowVolatile(row)]));
-      this.send("inspector.context", { ctxId: this.ctxId, rev: this.rev, kind, objectIds: [...ids], rows, ...(notices.length ? { notices } : {}) });
+      this.send("inspector.context", { ctxId: this.ctxId, rev: this.rev, kind, objectIds: [...ids], rows });
       return;
     }
     const changed = rows.filter((row) => this.volatile.get(row.id) !== rowVolatile(row));
@@ -272,11 +267,8 @@ export class NativeInspector {
     const surface = this.surface;
     const count = this.env.getSelectedIds().length;
     const kind = surfaceKindFor({ tab: this.tab(), selectedCount: count, blocked: getToolBlocked(), nested: Boolean(surface?.getNested()) });
-    // One object, and the host presents the object context (the development gate): the native Inspector shows it.
-    if (kind !== "fallback" || !this.handles?.has("object")) return kind;
-    const id = this.env.getSelectedIds()[0];
-    const found = this.env.getShapes().find((s) => s.id === id);
-    return nativeObjectSupported(found ? shapeWithParametricSource(found) : found) ? "object" : kind;
+    // One object: the native Inspector shows it (every kind).
+    return kind === "fallback" && this.handles?.has("object") ? "object" : kind;
   }
 
   private selectedShapes(): WorkplaneShape[] {
@@ -395,6 +387,11 @@ export class NativeInspector {
         if (args.id === "hidden") m.toggleHidden();
         else if (args.id === "locked") m.toggleLocked();
         else return { status: "refused", message: "unknown toggle" };
+        return { status: "applied" };
+      }
+      case "multi.group": {
+        if (!canMakeGroup(shapes)) return { status: "refused", message: "these objects cannot be grouped" };
+        m.group();
         return { status: "applied" };
       }
       case "multi.setHole": {

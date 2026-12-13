@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { beforeAll, describe, expect, it } from "vitest";
 import { InspectorEngine, type InvokeRequest } from "@/lib/inspector/engine";
-import { nativeObjectSupported, objectNotices } from "@/lib/inspector/nativeCoverage";
 import { loadTextFonts } from "@/lib/textFonts";
 import type { WorkplaneShape } from "@/types/layerling";
 import { corpusTier2, makeShape } from "./helpers/inspectorCorpus";
@@ -43,17 +42,6 @@ describe("a socket preset with screw holes", () => {
   });
 });
 
-describe("what the native Inspector presents", () => {
-  it("every Tier 2 kind, with nothing announced as missing (Package B)", () => {
-    for (const sc of corpusTier2()) expect(nativeObjectSupported(sc.shape), sc.id).toBe(true);
-    expect(objectNotices(makeShape("gridfinity"))).toEqual([]);
-  });
-  it("also the objects that kept the page's Inspector until their card was native (Package B)", () => {
-    expect(nativeObjectSupported(makeShape("mesh", { layeredIcon: true } as any))).toBe(true);
-    expect(nativeObjectSupported(makeShape("box", { imagePlate: { src: "x" } } as any))).toBe(true);
-  });
-});
-
 describe("group and sketch actions", () => {
   const toggle = (id: string, rowId: string, value: boolean): InvokeRequest => ({ opId: "t", seq: 1, objectIds: [id], rowId, op: "toggle", value });
   it("a hull offers Keep Holes, which asks the editor to rebuild it", async () => {
@@ -65,7 +53,6 @@ describe("group and sketch actions", () => {
     expect(engine.describe(hull.id)!.find((r) => r.id === "hullKeepHoles")).toMatchObject({ section: "group", value: false, enabled: true });
     expect((await engine.invoke(toggle(hull.id, "hullKeepHoles", true))).status).toBe("applied");
     expect(asked).toEqual([true]);
-    expect(nativeObjectSupported(hull)).toBe(true);
   });
   it("a locked hull refuses it, and a plain box has neither row", async () => {
     const hull = makeShape("mesh", { locked: true, groupOperation: "hull", groupedShapes: [makeShape("box")] } as any);
