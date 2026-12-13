@@ -3301,18 +3301,24 @@ export const partColoredGeometryCache = new WeakMap<object, WeakMap<object, THRE
 export const PART_COLOR_TRIANGLE_LIMIT = 300_000;
 
 /*
- * Colouring away from the draw (MC-2), behind a development switch that is OFF. With it on, an object whose colours are
- * not known yet is drawn in its group colour (a development stand-in, not a designed appearance) and the colours are
- * worked out by lib/partColor/scheduler.ts; when they arrive the view is asked to draw again, and the object asks for
- * what its present content needs. Only the view's own objects wait like this: everything else (the colour sources
- * among them, exports, tests) is computed on the spot, as before.
+ * Colouring away from the draw (MC-2), ON by default. An object whose colours are not known yet is drawn in its group
+ * colour and the colours are worked out by lib/partColor/scheduler.ts; when they arrive the view is asked to draw again,
+ * and the object asks for what its present content needs. Only the view's own objects wait like this: everything else
+ * (the colour sources among them, exports, tests of the colouring) is computed on the spot.
+ *
+ * A diagnostic escape hatch, to be removed after one release: the storage key below set to "1" (or "true", which is how
+ * a host hands on a boolean preference) colours during the draw again, as before. It is read once, when the page loads.
+ * Where there is no Worker at all the page also colours during the draw; a Worker that fails to start or dies is another
+ * matter and is handled by the queue, which then works in slices on the page's own thread.
  */
-const ASYNC_PART_COLORS_KEY = "layerling.dev.asyncPartColors";
+const SYNCHRONOUS_PART_COLORS_KEY = "layerling.partColors.synchronous";
 let asyncPartColors = (() => {
+  if (typeof Worker === "undefined") return false;
   try {
-    return globalThis.localStorage?.getItem(ASYNC_PART_COLORS_KEY) === "1";
+    const off = globalThis.localStorage?.getItem(SYNCHRONOUS_PART_COLORS_KEY);
+    return off !== "1" && off !== "true";
   } catch {
-    return false;
+    return true;
   }
 })();
 let colourRunners: { runner: RunnerFactory; fallback: RunnerFactory; timeoutMs?: number; onTiming?: ColourScheduler["onTiming"] } = { runner: workerRunner(pageColourWorker), fallback: slicedRunner() };
@@ -3336,7 +3342,7 @@ function scheduler() {
   return colourScheduler;
 }
 
-/** The development switch, and in tests the runners to use. Turning it off gives up whatever is waiting. */
+/** Sets the mode, and in tests the runners to use. Turning it off gives up whatever is waiting. */
 export function configureAsyncPartColors(options: { enabled: boolean; runner?: RunnerFactory; fallback?: RunnerFactory; timeoutMs?: number; onTiming?: ColourScheduler["onTiming"] }) {
   colourScheduler?.dispose();
   colourScheduler = null;
