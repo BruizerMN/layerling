@@ -323,6 +323,20 @@ function fontSamples(options: ReadonlyArray<{ value: string }>, text: string): R
 export class InspectorEngine {
   private readonly env: InspectorEnv;
   private queue: Promise<unknown> = Promise.resolve();
+  /**
+   * What has been asked for and is not yet on the screen: turns that have not started, and applied edits waiting for their
+   * render. A rebuild already under way is NOT counted: what is done while it runs is judged against it when it lands (L1-5).
+   */
+  private unstarted = 0;
+  private rendering = 0;
+  /** True while an edit sent earlier has still to be applied or shown (U1). */
+  get owesEdits(): boolean {
+    return this.unstarted > 0 || this.rendering > 0;
+  }
+  /** Resolves when what the editor holds now has been rendered. */
+  rendered(): Promise<void> {
+    return this.env.afterRender?.() ?? Promise.resolve();
+  }
   /** What the last number edit of each object row produced, by the host's seq: a step made before its answer arrived may continue from exactly that (and only that). */
   private lastEdits = new Map<string, { seq: number; model: number; shown: string }>();
   private gesture: Gesture | null = null;
@@ -392,12 +406,22 @@ export class InspectorEngine {
       if (this.waiting && sameDrag(this.waiting.request, request)) this.waiting.superseded = true;
       this.waiting = slot;
     } else this.waiting = null;
+    this.unstarted += 1;
     const run = this.queue.then(() => {
+      this.unstarted -= 1;
       if (this.waiting === slot) this.waiting = null;
       return slot.superseded ? this.ack(request, request.objectIds[0] ?? "", "superseded") : this.apply(request);
     });
     // the answer goes out at once; only the NEXT queued edit (and a flush) waits for the render
-    this.queue = run.then((ack) => (ack.status === "applied" ? this.env.afterRender?.() : undefined)).catch(() => undefined);
+    this.queue = run.then((ack) => {
+      const shown = ack.status === "applied" ? this.env.afterRender?.() : undefined;
+      if (!shown) return undefined;
+      this.rendering += 1;
+      const done = () => {
+        this.rendering -= 1;
+      };
+      return shown.then(done, done);
+    }).catch(() => undefined);
     return run;
   }
 
@@ -405,7 +429,11 @@ export class InspectorEngine {
   /** Runs `work` in the queue's order, after every earlier edit and before any later one (surface actions: rename a nested object, Hole, Unhide All...). */
   enqueue<T>(work: () => T): Promise<T> {
     this.waiting = null;
-    const run = this.queue.then(() => work());
+    this.unstarted += 1;
+    const run = this.queue.then(() => {
+      this.unstarted -= 1;
+      return work();
+    });
     this.queue = run.catch(() => undefined);
     return run;
   }

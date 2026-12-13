@@ -9,6 +9,8 @@ import type { HostEvent } from "@/lib/host/hostProtocol";
 
 const EDITING_COMMAND = /^(edit\.|mode\.|file\.import$|repair\.|meshRepair\.|view\.(hideSelected|unhideAll|hideOthers|visualGroupsOnly)$)/;
 
+export const isEditingCommand = (command: string) => EDITING_COMMAND.test(command);
+
 export function endsEditingSession(event: HostEvent): boolean {
   switch (event.type) {
     case "ui.command":

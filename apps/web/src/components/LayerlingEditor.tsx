@@ -178,6 +178,7 @@ import { attachmentsFingerprint } from "@/lib/projectAttachments";
 import { nativeVisualGroupsAvailable, nativeVisualGroupsWatching, onNativeVisualGroupsInvoke, onNativeVisualGroupsWatch, publishVisualGroupsState, requestVisualGroupChooser, requestVisualGroupPick, type VisualGroupsInvoke } from "@/lib/host/nativeVisualGroups";
 import { commitPendingInspectorEdit } from "@/lib/inspectorPendingEdit";
 import { endsEditingSession } from "@/lib/host/sessionBarrier";
+import { commandChanges, CommandOrder, isEditingKey } from "@/lib/host/commandOrder";
 import { NativeInspector, type SurfaceEnv } from "@/lib/host/nativeInspector";
 import { getInspectorTab, subscribeInspectorTab } from "@/lib/inspectorTabs";
 import { readKeptColors, readRecentColors, rememberRecentColor, toggleKeptColor } from "@/lib/recentColors";
@@ -21243,6 +21244,13 @@ export function LayerlingEditor({
   // ---- Build 0142: the native Inspector bridge (capability inspector.v1; lib/host/nativeInspector.ts). It publishes the selected object's rows while the host watches
   // and carries out object-addressed edits against the CURRENT state: shapes from shapesRef, the selection left alone, one edit after another.
   const nativeInspectorRef = useRef<NativeInspector | null>(null);
+  // U1: host commands and keys take their turn behind Inspector edits that are still on their way.
+  const [commandOrder] = useState(() => new CommandOrder(() => nativeInspectorRef.current?.inspectorEngine ?? null, () => documentStore.replacements, {
+    get: () => documentStore.state.selectedIds,
+    set: (ids) => documentStore.set("selectedIds", [...ids]),
+  }));
+  const keyHandlerRef = useRef<(event: KeyboardEvent) => void>(() => {});
+  const replayingKeyRef = useRef(false);
   // L1-3: THE boundary for operations from the host (menus, toolbar, sidebars): no command has to remember it.
   useEffect(() => {
     if (!nativeDocument) return;
@@ -21250,9 +21258,14 @@ export function LayerlingEditor({
     const attach = (bridge: HostBridge | null) => {
       off?.();
       off = bridge ? bridge.setCommandBarrier((event, deliver) => {
-        if (!endsEditingSession(event)) return deliver();
-        commitPendingInspectorEdit(); // a typed value belongs to the session: committed before the session ends
-        editSessions.independently(deliver);
+        const run = () => {
+          if (!endsEditingSession(event)) return deliver();
+          commitPendingInspectorEdit(); // a typed value belongs to the session: committed before the session ends
+          editSessions.independently(deliver);
+        };
+        const changes = commandChanges(event);
+        if (changes === null) run();
+        else commandOrder.run(changes, run);
       }) : null;
     };
     attach(getHostBridge());
@@ -21261,7 +21274,7 @@ export function LayerlingEditor({
       stop();
       off?.();
     };
-  }, [editSessions, nativeDocument]);
+  }, [commandOrder, editSessions, nativeDocument]);
   // Stage 1b: what the Inspector's whole-panel contexts need (set every render, after the handlers it names exist).
   const surfaceEnvRef = useRef<SurfaceEnv | null>(null);
   // Build 0147: what the object actions of the native Inspector (Edit Group, Separate Parts) need; set every render after the handlers exist.
@@ -21761,6 +21774,20 @@ export function LayerlingEditor({
         return;
       }
 
+      // U1: a key that edits waits its turn behind Inspector edits still on their way, then runs with the handler of that moment.
+      if (nativeDocument && !replayingKeyRef.current && commandOrder.mustWait && isEditingKey(event)) {
+        event.preventDefault();
+        commandOrder.run(true, () => {
+          replayingKeyRef.current = true;
+          try {
+            keyHandlerRef.current(event);
+          } finally {
+            replayingKeyRef.current = false;
+          }
+        });
+        return;
+      }
+
       // Im Verlaufsblick gehoeren die Tasten dem Blick: Pfeile gehen durch die
       // Staende, Escape kehrt zurueck. Alles andere - Loeschen, Einfuegen,
       // Rueckgaengig - wuerde das Projekt aendern, waehrend es etwas anderes zeigt.
@@ -22171,9 +22198,10 @@ export function LayerlingEditor({
       }
     };
 
+    keyHandlerRef.current = handleKeyDown;
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [nativeDocument, toggleOutliner, closeHistoryView, closeClearanceCheck, closePrintCheck, historyView.openPickedGroup, historyViewIndex, stepHistoryView, clearSketchMeasurement, copySelected, copySketchSelectionToClipboard, noteMode, toggleNoteTool, toggleNotesVisible, cutSelected, cutSketchSelection, deleteSelected, deleteSelectedSketchEntity, duplicateSelected, duplicateSketchSelection, dropSelectedToWorkplane, editSelectedGroup, bundleSelected, groupSelected, hasSelection, nudgeSelected, arrayTool, pasteShape, pasteSketchSelection, pivotPickMode, layFlatPickMode, raiseSelected, redo, rotateSelectedBy, rotateSelectedClosedSketch45, sketchActive, sketchRedo, sketchMeasurement, sketchProfile, chooseSketchTool, openSketchImagePicker, sketchSelection, sketchTool, setActiveSketchTool, sketchUndo, splitSession, setSelectionHoleMode, showHidden, toggleAlignMode, toggleSelectionTransparency, toggleHidden, toggleMirrorMode, edgeModifier, cancelEdgeModifier, startEdgeModifier, toggleLocked, toggleShapeLocked, toggleSelectedSketchImageLock, toggleSketchOutlineLock, toolbarMode, undo, ungroupSelected, // Esc closes these tools, and Ctrl+A picks from the current shapes: a handler from before
+  }, [commandOrder, nativeDocument, toggleOutliner, closeHistoryView, closeClearanceCheck, closePrintCheck, historyView.openPickedGroup, historyViewIndex, stepHistoryView, clearSketchMeasurement, copySelected, copySketchSelectionToClipboard, noteMode, toggleNoteTool, toggleNotesVisible, cutSelected, cutSketchSelection, deleteSelected, deleteSelectedSketchEntity, duplicateSelected, duplicateSketchSelection, dropSelectedToWorkplane, editSelectedGroup, bundleSelected, groupSelected, hasSelection, nudgeSelected, arrayTool, pasteShape, pasteSketchSelection, pivotPickMode, layFlatPickMode, raiseSelected, redo, rotateSelectedBy, rotateSelectedClosedSketch45, sketchActive, sketchRedo, sketchMeasurement, sketchProfile, chooseSketchTool, openSketchImagePicker, sketchSelection, sketchTool, setActiveSketchTool, sketchUndo, splitSession, setSelectionHoleMode, showHidden, toggleAlignMode, toggleSelectionTransparency, toggleHidden, toggleMirrorMode, edgeModifier, cancelEdgeModifier, startEdgeModifier, toggleLocked, toggleShapeLocked, toggleSelectedSketchImageLock, toggleSketchOutlineLock, toolbarMode, undo, ungroupSelected, // Esc closes these tools, and Ctrl+A picks from the current shapes: a handler from before
     // they opened, or before a shape was added, closed nothing and missed new shapes.
     mateTool, holePatternTool, faceTool, supportRibTool, stencilBridgeTool, deleteFaceTool, applyDeleteFaceTool, surfaceFacePick, surfaceRegionDraw, scalePercentTool, selectedShapes, shapes]);
 
