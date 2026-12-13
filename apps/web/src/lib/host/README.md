@@ -57,7 +57,7 @@ Protocol 2 makes the editor a document view for a native host (HundchenLayerling
 |---|---|---|---|
 | editor -> host | `document.request` | `{}` | `document.request.ok {document}`: `{kind:"new", documentId, displayName}` or `{kind:"file", documentId, fileName, byteLength, modifiedAt, url}` |
 | editor -> host | `document.progress` | `{documentId, phase: transfer\|unpack\|build, loaded?, total?}` | `document.progress.ok` |
-| editor -> host | `document.opened` | `{documentId, projectId, projectName, stats, timings, meshRelief:{bodies}, repack:false}` | `document.opened.ok` |
+| editor -> host | `document.opened` | `{documentId, projectId, projectName, stats, timings, meshRelief:{bodies}, repack:false, omitted?, fileIdentity}` | `document.opened.ok` |
 | editor -> host | `document.failed` | `{documentId, code, message}` (`transfer-failed`, `invalid-package`, `unsupported-version`, `out-of-memory`, `cancelled`, `internal`) | `document.failed.ok` |
 | host -> editor | event `document.cancel` | `{documentId}` | `{ok}` |
 
@@ -76,7 +76,7 @@ Capability `document.save` (offered in `hello` next to `document.open`; granted 
 | Direction | Message | Payload |
 |---|---|---|
 | editor -> host | `document.changed` | `{documentId, revision, dirty}`: the persistent content changed or the dirty flag flipped (coalesced per tick) |
-| host -> editor | event `document.save` | `{documentId, saveId, uploadToken, fileName, reason}` |
+| host -> editor | event `document.save` | `{documentId, saveId, uploadToken, fileName, reason, fileIdentity}` |
 | editor -> host | `document.save.progress` | `{documentId, saveId, phase: wait|snapshot|serialize|compress|upload, loaded?, total?}` |
 | editor -> host | POST `layerling://app/__host__/save/<uploadToken>?offset=N` | raw bytes, 8 MiB sequential chunks; `200 {"next": N+len}`; wrong offset `409` |
 | editor -> host | `document.save.commit` | `{documentId, saveId, revision, signature, byteLength, sha256, stats, timings, thumbnail}`; the host answers `save-rejected` when byte count, SHA-256 or ZIP structure do not verify |
@@ -84,6 +84,8 @@ Capability `document.save` (offered in `hello` next to `document.open`; granted 
 | host -> editor | events `document.save.cancel`, `document.saved {revision, signature, fileName}`, `document.renamed {fileName}`, `document.externalChange` | |
 
 The editor packages **its current state only** (one history entry, ZIP level 1, the document's own project id, camera/saved views/rulers/tape passed explicitly, a best-effort `thumbnail.png`) with the unchanged `exportLylProject`, from an immutable snapshot taken in one synchronous block; edits made while it packages stay unsaved. The dirty flag is `signature != savedSignature`, where the signature is built from the current history entry's existing fingerprint plus attachments, document settings (not preferences, see `documentRevision.ts`), saved views, rulers and tape: undoing back to the saved content is clean again; camera moves and selection never count. The native file name is authoritative (`document.renamed`); the editor's project-name field is read-only without a rename callback.
+
+**File identity (`.hly` format 2).** The host owns it. `fileIdentity` is `{documentId, revisionId}`, both lowercase UUID strings (its `documentId` is the persistent one in the file, not the message's per-window `documentId`). `document.save` must carry it unless `reason` is `export-layerling` (otherwise the event is refused with `bad-request`); the page writes exactly those values into `project.json`. `document.opened` reports the file's own `fileIdentity`, or `null` (new document, format 1, `.lyl` import). Opening changes nothing.
 
 Fixtures: `fixtures/v3/`.
 

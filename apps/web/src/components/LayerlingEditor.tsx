@@ -5328,7 +5328,7 @@ export function LayerlingEditor({
   useEffect(() => {
     if (!nativeDocument || !nativeApiRef) return;
     const api: NativeSaveApi = {
-      createPackage: async ({ fileName, signal, onPhase, recovery, layerling }): Promise<NativePackage> => {
+      createPackage: async ({ fileName, signal, onPhase, recovery, layerling, fileIdentity }): Promise<NativePackage> => {
         const tracker = nativeTrackerRef.current;
         if (!tracker) throw new NativeSaveError("internal", "The editor is not ready to save.");
         // Build 0121: an open group is an unresolved editing transaction; its parts are loose objects, so a package taken now would lose the group.
@@ -5396,10 +5396,12 @@ export function LayerlingEditor({
         const stats = summarizeShapes(saved.shapes);
         const t2 = performance.now();
         onPhase("serialize");
+        // The host owns the identity: a native package is never written with one made up here.
+        if (!layerling && !fileIdentity) throw new NativeSaveError("internal", "The app did not say which document this save belongs to.");
         // Build 0152: the document is written in Hundchen's own identity; Export writes a Layerling file instead (the document is not touched).
         const bytes = layerling
           ? await exportForLayerling(input)
-          : await exportLylProject({ ...input, identity: "hundchen", writerVersion: nativeWriterVersion() });
+          : await exportLylProject({ ...input, identity: "hundchen", fileIdentity, writerVersion: nativeWriterVersion() });
         const t3 = performance.now();
         return { bytes, revision, signature, stats, thumbnail: png !== null, waitMs: t1 - t0, snapshotMs: t2 - t1, serializeMs: t3 - t2 };
       },

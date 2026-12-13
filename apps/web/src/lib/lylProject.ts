@@ -1,4 +1,5 @@
 import { checkedTypefaceData, customFontName, isCustomFontId, textCharacters, typefaceSubset } from "@/lib/customFonts";
+import { parseFileIdentity, type FileIdentity } from "@/lib/fileIdentity";
 import { customFontEntry, registerCustomFont } from "@/lib/textFonts";
 import { strFromU8, strToU8 } from "fflate";
 import { boundedProjectZip } from "@/lib/boundedProjectZip";
@@ -58,9 +59,13 @@ function knownSchema(schema: unknown) {
 // is never compared with the LYL_* numbers below. Version 1 means "everything this reader understands" (attachments of every
 // type, Visual Groups, fonts, views); a new number is only for content an older Hundchen would get wrong.
 export const HLY_SCHEMA_ID = "com.ironpaw.hundchenlayers.document";
-export const HLY_FORMAT_VERSION = 1;
-export const HLY_MINIMUM_READER_VERSION = 1;
-export const HLY_NEWEST_READABLE_FORMAT_VERSION = 1;
+// Version 2 adds the persistent file identity (documentId, revisionId; see fileIdentity.ts) and `requiredFeatures`. Version 1 is
+// still read; it has no identity, and gets one only when it is next saved.
+export const HLY_FORMAT_VERSION = 2;
+export const HLY_MINIMUM_READER_VERSION = 2;
+export const HLY_NEWEST_READABLE_FORMAT_VERSION = 2;
+/** The names this reader understands in `requiredFeatures`: none yet. A document naming any other is refused whole. */
+const HLY_KNOWN_FEATURES: readonly string[] = [];
 export const HLY_MEDIA_TYPE = "application/vnd.ironpaw.hundchenlayers+zip";
 
 /** The Layerling feature level a document is read at: its own number for a Layerling file, everything for a Hundchen document. */
@@ -238,6 +243,10 @@ export type LylProjectDocumentV1 = {
   schema: typeof LYL_SCHEMA_ID | typeof LEGACY_LYL_SCHEMA_ID | typeof HLY_SCHEMA_ID;
   formatVersion: 1 | 2 | 3 | 4 | 5;
   minimumReaderVersion: number;
+  /** The next three: native documents of format 2 only, never in a Layerling package. */
+  documentId?: string;
+  revisionId?: string;
+  requiredFeatures?: string[];
   createdWithVersion: string;
   metadata: {
     projectId?: string;
@@ -322,6 +331,8 @@ export type LylProjectExportInput = {
   compressionLevel?: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
   /** Build 0152: "hundchen" writes the native `.hly` identity; the default writes a Layerling package. */
   identity?: "layerling" | "hundchen";
+  /** The identity the host gave this save (native documents only). Left out (tests, tools), fresh ids are made. */
+  fileIdentity?: FileIdentity;
   /**
    * "latest": keep the serialized text of the newest state only. The Mac app writes one state at a time; keeping the text of every saved state for as
    * long as its Undo entry lived cost about 38 MB a step on a large design. Left out, every state's text is remembered (the browser packages them all).
@@ -335,6 +346,8 @@ export type LylProjectExportInput = {
 
 export type LylRestoredProject = {
   sourceProjectId?: string;
+  /** The persistent identity a native document of format 2 carries; absent for format 1 and Layerling files. */
+  fileIdentity?: FileIdentity;
   projectName: string;
   createdAt: number;
   modifiedAt: number;
@@ -1248,6 +1261,9 @@ export async function exportLylProject(input: LylProjectExportInput) {
   const visualGroups = input.visualGroups ? serializableVisualGroups(input.visualGroups, liveObjectIds(input.shapes)) : undefined;
   const neededVersion = (visualGroups ? Math.max(attachmentsFormatVersion(attachments) ?? 0, LYL_VISUAL_GROUPS_FORMAT_VERSION) : attachmentsFormatVersion(attachments)) as LylProjectDocumentV1["formatVersion"] | undefined;
   const hundchen = input.identity === "hundchen";
+  const fileIdentity = hundchen ? parseFileIdentity(input.fileIdentity ?? { documentId: crypto.randomUUID(), revisionId: crypto.randomUUID() }) : null;
+  // Never write a package that would not open again.
+  if (hundchen && !fileIdentity) throw new Error("The document identity is not valid; nothing was written");
   const document: Omit<LylProjectDocumentV1, "states"> & { states: typeof STATES_PLACEHOLDER } = {
     schema: hundchen ? HLY_SCHEMA_ID : LYL_SCHEMA_ID,
     // Only a design that has attachments is a version 3 package, or version 4 when one of them is of a
@@ -1256,6 +1272,8 @@ export async function exportLylProject(input: LylProjectExportInput) {
     // at its next save. Every other design is written exactly as before.
     formatVersion: hundchen ? HLY_FORMAT_VERSION : neededVersion ?? LYL_FORMAT_VERSION,
     minimumReaderVersion: hundchen ? HLY_MINIMUM_READER_VERSION : neededVersion ?? LYL_MINIMUM_READER_VERSION,
+    // Keep these before metadata, assets and states: the identity is then within the first 4 KB of project.json.
+    ...(fileIdentity ? { documentId: fileIdentity.documentId, revisionId: fileIdentity.revisionId, requiredFeatures: [] } : {}),
     createdWithVersion: hundchen ? input.writerVersion || "Hundchen Layers" : LYL_CREATED_WITH_VERSION,
     metadata: {
       ...(input.projectId ? { projectId: input.projectId } : {}),
@@ -2165,6 +2183,13 @@ async function validateDocumentAndAssets(raw: unknown, files: ArchiveFiles) {
       throw new Error(`This document uses Hundchen format ${document.formatVersion}, which requires a newer Hundchen Layers. It was not opened.`);
     }
     if (document.formatVersion < 1 || document.minimumReaderVersion < 1) throw new Error("This Hundchen document has an invalid format version");
+    const required: unknown = document.requiredFeatures;
+    if (required !== undefined || document.formatVersion >= 2) {
+      if (!Array.isArray(required) || !required.every((name) => typeof name === "string")) throw new Error("This Hundchen document has an invalid list of required features");
+      const unknown = (required as string[]).filter((name) => !HLY_KNOWN_FEATURES.includes(name));
+      if (unknown.length) throw new Error(`This document needs features this Hundchen Layers does not have (${unknown.join(", ")}), so it requires a newer Hundchen Layers. It was not opened.`);
+    }
+    if (document.formatVersion >= 2 && !parseFileIdentity(document)) throw new Error("This Hundchen document has a missing or invalid documentId or revisionId");
   } else if (document.formatVersion > LYL_NEWEST_READABLE_FORMAT_VERSION) {
     throw new Error(`This project uses project format ${document.formatVersion}, which requires a newer layerling version`);
   }
@@ -2546,8 +2571,10 @@ async function restoreV1(document: LylProjectDocumentV1, assetById: Map<string, 
     return { id: record.id, name: record.fileName, mediaType: asset.mediaType, bytes, byteLength: bytes.byteLength, sha256: asset.sha256 };
   });
   if (hydrated.entries.length !== history.length || hydrated.index !== document.history.index) throw new Error("Undo history could not be restored without data loss");
+  const fileIdentity = document.schema === HLY_SCHEMA_ID && document.formatVersion >= 2 ? parseFileIdentity(document) : null;
   return {
     sourceProjectId: document.metadata.projectId,
+    ...(fileIdentity ? { fileIdentity } : {}),
     projectName: document.metadata.projectName,
     createdAt: parseIsoTimestamp(document.metadata.createdAt, "metadata.createdAt"),
     modifiedAt: parseIsoTimestamp(document.metadata.modifiedAt, "metadata.modifiedAt"),

@@ -277,9 +277,9 @@ export class App {
     return out;
   }
   /** What a save taken now would write. Recovery reason: nothing is marked saved. */
-  async save(reason = "recovery"): Promise<Saved> {
+  async save(reason = "recovery", fileIdentity = { documentId: crypto.randomUUID() as string, revisionId: crypto.randomUUID() as string }): Promise<Saved> {
     const saveId = `save-${++this.seq}`;
-    this.send("document.save", { saveId, uploadToken: saveId, fileName: null, reason });
+    this.send("document.save", { saveId, uploadToken: saveId, fileName: null, reason, fileIdentity });
     await this.until(() => this.posts.some((post) => (post.type === "document.save.commit" || post.type === "document.save.failed") && post.payload.saveId === saveId), "the save");
     const answer = this.posts.find((post) => (post.type === "document.save.commit" || post.type === "document.save.failed") && post.payload.saveId === saveId)!;
     if (answer.type === "document.save.failed") throw new Error(`harness: save failed: ${answer.payload.message}`);

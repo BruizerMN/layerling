@@ -1,5 +1,6 @@
 import type { HostBridge } from "@/lib/host/hostBridge";
 import type { SaveFailureCode, SavePhase } from "@/lib/host/hostProtocol";
+import type { FileIdentity } from "@/lib/fileIdentity";
 
 /** What the editor hands over after packaging the document for a native Save. */
 export interface NativePackage {
@@ -15,7 +16,7 @@ export interface NativePackage {
 
 export interface NativeSaveApi {
   /** Waits for a quiet moment, takes the snapshot, packages it (the same exportLylProject as the browser) and returns the .lyl bytes. */
-  createPackage(options: { fileName: string | null; signal: AbortSignal; onPhase: (phase: SavePhase) => void; recovery?: boolean; layerling?: boolean }): Promise<NativePackage>;
+  createPackage(options: { fileName: string | null; signal: AbortSignal; onPhase: (phase: SavePhase) => void; recovery?: boolean; layerling?: boolean; fileIdentity?: FileIdentity }): Promise<NativePackage>;
   /** The host committed the package: its signature is the saved one now. */
   markSaved(signature: string): void;
 }
@@ -81,6 +82,8 @@ export interface SaveEventPayload {
   uploadToken: string;
   fileName: string | null;
   reason: string;
+  /** Absent only for "export-layerling". */
+  fileIdentity?: FileIdentity;
 }
 
 /**
@@ -99,7 +102,7 @@ export async function performNativeSave(bridge: HostBridge, event: SaveEventPayl
   };
   try {
     // reason "recovery": the host keeps this package as a crash-recovery snapshot, not as the document file (no preview picture needed).
-    const pack = await api.createPackage({ fileName: event.fileName, signal: controller.signal, onPhase: (phase) => progress(phase), recovery: event.reason === "recovery", layerling: event.reason === "export-layerling" });
+    const pack = await api.createPackage({ fileName: event.fileName, signal: controller.signal, onPhase: (phase) => progress(phase), recovery: event.reason === "recovery", layerling: event.reason === "export-layerling", fileIdentity: event.fileIdentity });
     if (controller.signal.aborted) throw new NativeSaveError("cancelled", "The save was cancelled.");
     const hashed = sha256Hex(pack.bytes);
     const t0 = now();

@@ -2,6 +2,7 @@ import { DocumentTransferError, fetchDocumentBytes } from "@/lib/host/documentTr
 import type { DocumentDescriptor, FileDocumentDescriptor } from "@/lib/host/hostDocument";
 import type { DocumentFailureCode, DocumentPhase } from "@/lib/host/hostProtocol";
 import { transientProjectId } from "@/lib/host/transientProject";
+import type { FileIdentity } from "@/lib/fileIdentity";
 import type { EditorHistoryEntry } from "@/lib/editorHistory";
 import type { ImportLylOptions, LylRestoredProject } from "@/lib/lylProject";
 import type { VisualGroupsRegistry } from "@/lib/visualGroups";
@@ -25,6 +26,8 @@ export interface NativeDocumentState {
   runtimeProjectId: string;
   /** The project id the document carries (a file's metadata.projectId; made here for a new document). Document metadata, kept apart from the runtime id. */
   documentProjectId: string | null;
+  /** The persistent identity the opened file carries, only to be reported to the host; opening assigns none. */
+  fileIdentity: FileIdentity | null;
   projectName: string;
   createdAt: number;
   modifiedAt: number;
@@ -118,6 +121,7 @@ function newDocumentState(documentId: string, runtimeProjectId: string, displayN
     documentId,
     runtimeProjectId,
     documentProjectId: (deps.createId ?? (() => crypto.randomUUID()))(),
+    fileIdentity: null,
     projectName: displayName,
     createdAt: stamp,
     modifiedAt: stamp,
@@ -183,6 +187,7 @@ async function openFileDocument(
     runtimeProjectId,
     // An imported design is a new document: it does not carry the Layerling file's identity.
     documentProjectId: importing ? (deps.createId ?? (() => crypto.randomUUID()))() : restored.sourceProjectId ?? null,
+    fileIdentity: importing ? null : restored.fileIdentity ?? null,
     projectName: restored.projectName,
     createdAt: restored.createdAt,
     modifiedAt: restored.modifiedAt,

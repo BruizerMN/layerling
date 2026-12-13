@@ -221,7 +221,7 @@ export function NativeDocumentShell() {
         // Reported when the editor is on screen (reportOpened below), not now: "open" means ready to edit.
         pendingReportRef.current = {
           shownAt: performance.now(),
-          payload: { documentId: state.documentId, projectId: state.documentProjectId, projectName: state.projectName, stats: state.stats, timings: state.timings, meshRelief: state.meshRelief, repack: false, ...(state.omitted ? { omitted: state.omitted } : {}) },
+          payload: { documentId: state.documentId, projectId: state.documentProjectId, fileIdentity: state.fileIdentity, projectName: state.projectName, stats: state.stats, timings: state.timings, meshRelief: state.meshRelief, repack: false, ...(state.omitted ? { omitted: state.omitted } : {}) },
         };
       } catch (error) {
         fail(bridge, documentId, error);

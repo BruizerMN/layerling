@@ -1,4 +1,5 @@
 import { parseDocumentDescriptor, type FileDocumentDescriptor } from "@/lib/host/hostDocument";
+import { parseFileIdentity, type FileIdentity } from "@/lib/fileIdentity";
 
 /**
  * The host protocol: the narrow, versioned contract between the Layerling editor and a native host (the macOS app).
@@ -214,6 +215,8 @@ export interface DocumentOpenedRequest {
     repack: false;
     /** Build 0152: what an imported Layerling file carried that was left out; the host tells the person. */
     omitted?: string[];
+    /** The identity the opened file carries (format 2); null for a new document, format 1 and an imported Layerling file. */
+    fileIdentity: FileIdentity | null;
   };
 }
 export interface DocumentFailedRequest {
@@ -531,8 +534,9 @@ export type HostEvent =
   | { session: string; protocol: number; id: string; type: "ping"; payload: Record<string, never> }
   /** Protocol 2: the host is closing or reloading the document; the editor abandons an open in progress. */
   | { session: string; protocol: number; id: string; type: "document.cancel"; payload: { documentId: string } }
-  /** Protocol 3: package the document now. `fileName` (no extension) is the native name the design takes. `uploadToken` names this save's upload endpoint. */
-  | { session: string; protocol: number; id: string; type: "document.save"; payload: { documentId: string; saveId: string; uploadToken: string; fileName: string | null; reason: string } }
+  /** Protocol 3: package the document now. `fileName` (no extension) is the native name the design takes. `uploadToken` names this save's upload endpoint.
+   *  `fileIdentity` is written into the package as it is; required unless `reason` is "export-layerling" (a Layerling file has none). */
+  | { session: string; protocol: number; id: string; type: "document.save"; payload: { documentId: string; saveId: string; uploadToken: string; fileName: string | null; reason: string; fileIdentity?: FileIdentity } }
   | { session: string; protocol: number; id: string; type: "document.save.cancel"; payload: { documentId: string; saveId: string } }
   /** The save was committed to the file: `signature` is now the saved one. */
   | { session: string; protocol: number; id: string; type: "document.saved"; payload: { documentId: string; saveId: string; revision: number; signature: string; fileName: string | null } }
@@ -645,7 +649,14 @@ export function parseHostEvent(value: unknown): HostEvent | { invalid: string } 
   const base = { session: value.session, protocol: value.protocol, id: value.id };
   if (value.type === "document.save") {
     if (!isText(documentId) || !isText(saveId) || !isText(value.payload.uploadToken)) return { invalid: "document.save needs documentId, saveId and uploadToken" };
-    return { ...base, type: "document.save", payload: { documentId, saveId, uploadToken: value.payload.uploadToken, fileName: typeof value.payload.fileName === "string" ? value.payload.fileName : null, reason: typeof value.payload.reason === "string" ? value.payload.reason : "save" } };
+    const reason = typeof value.payload.reason === "string" ? value.payload.reason : "save";
+    let fileIdentity: FileIdentity | undefined;
+    if (reason !== "export-layerling") {
+      const parsed = parseFileIdentity(value.payload.fileIdentity);
+      if (!parsed) return { invalid: "document.save needs fileIdentity with lowercase UUIDs documentId and revisionId" };
+      fileIdentity = parsed;
+    }
+    return { ...base, type: "document.save", payload: { documentId, saveId, uploadToken: value.payload.uploadToken, fileName: typeof value.payload.fileName === "string" ? value.payload.fileName : null, reason, ...(fileIdentity ? { fileIdentity } : {}) } };
   }
   if (value.type === "ui.command") {
     if (!(isText(documentId) && typeof value.payload.command === "string" && (UI_COMMANDS as readonly string[]).includes(value.payload.command))) return { invalid: "ui.command needs documentId and a known command" };

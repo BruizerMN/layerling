@@ -102,5 +102,16 @@ describe("protocol 3 messages", () => {
     expect(parseHostEvent({ ...fx("renamed.event.json"), payload: { documentId: "d" } })).toHaveProperty("invalid");
     expect(parseHostEvent({ ...fx("save.event.json"), payload: { documentId: "d", saveId: "s" } })).toHaveProperty("invalid");
     expect(parseHostEvent({ ...fx("save.event.json"), type: "document.explode" })).toHaveProperty("invalid");
+    // The file identity: required for every native package, refused when malformed; a Layerling export has none.
+    const save = fx("save.event.json");
+    const payload = save.payload as Record<string, unknown>;
+    const identity = payload.fileIdentity as { documentId: string; revisionId: string };
+    expect(parseHostEvent(save)).toMatchObject({ payload: { fileIdentity: identity } });
+    for (const fileIdentity of [undefined, null, "x", {}, { documentId: identity.documentId }, { ...identity, revisionId: "1234" }, { ...identity, documentId: identity.documentId.toUpperCase() }]) {
+      expect(parseHostEvent({ ...save, payload: { ...payload, fileIdentity } })).toHaveProperty("invalid");
+    }
+    expect(parseHostEvent({ ...save, payload: { ...payload, reason: "recovery", fileIdentity: undefined } })).toHaveProperty("invalid");
+    const exported = parseHostEvent({ ...save, payload: { ...payload, reason: "export-layerling", fileIdentity: undefined } });
+    expect((exported as { payload: object }).payload).not.toHaveProperty("fileIdentity");
   });
 });
