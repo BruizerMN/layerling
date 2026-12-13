@@ -44,7 +44,7 @@ import { textDisplayGeometry } from "@/lib/textFill";
 import { loadedManifoldRuntime, manifoldRevision, requestManifoldRuntime } from "@/lib/manifoldHandle";
 import { buildGroupDisplayMesh, restoreGroupedChildren } from "@/lib/editorBooleans";
 import { boundsForShapesOfVertices } from "@/lib/editorMeshCore";
-import { customFontRevision } from "@/lib/textFonts";
+import { customFontRevision, customFontRevisionSnapshot } from "@/lib/textFonts";
 import { rulerTicks } from "@/lib/rulerDimensions";
 import { horizontalPlacementWorkplane, placementWorkplaneIsBase, placementWorkplaneQuaternion, type PlacementWorkplane } from "@/lib/placementWorkplane";
 import { groundFootprintForFrame, type SelectionFrame } from "@/lib/liftGeometry";
@@ -294,7 +294,22 @@ export function clamp(value: number, min: number, max: number) {
 }
 
 
-export function tapeShapeTopologyKey(shape: WorkplaneShape): string {
+/** What a tape key reads besides the shape itself: the two things that can change while the shape does not. */
+export type TapeRevisions = { manifold: number; font: (id: string | undefined) => number };
+const tapeRevisions = (): TapeRevisions => ({ manifold: manifoldRevision(), font: customFontRevisionSnapshot() });
+
+/**
+ * Puts the tape's key on a built object. The key describes the shape's whole tree and is dear to make on a large design,
+ * so it is made when the tape asks for it, not on every draw of every object. Shapes are immutable values and the
+ * revisions are taken now, so it comes out as it would have if made now.
+ */
+export function keyForTape(object: THREE.Object3D, shape: WorkplaneShape) {
+  const at = tapeRevisions();
+  let key: string | undefined;
+  Object.defineProperty(object.userData, "tapeTopologyKey", { configurable: true, enumerable: true, get: () => (key ??= tapeShapeTopologyKey(shape, at)) });
+}
+
+export function tapeShapeTopologyKey(shape: WorkplaneShape, at: TapeRevisions = tapeRevisions()): string {
   const positions = shape.importedMesh?.positions ?? [];
   const positionSample = positions.length > 0
     ? Array.from({ length: Math.min(12, positions.length) }, (_, index) => positions[Math.floor(index * (positions.length - 1) / Math.max(1, Math.min(12, positions.length) - 1))]?.toFixed(4) ?? "0").join(",")
@@ -515,7 +530,7 @@ export function tapeShapeTopologyKey(shape: WorkplaneShape): string {
     gridfinityOpeningCornerSize: shape.gridfinityOpeningCornerSize,
     gridfinityOutline: shape.gridfinityOutline,
     // Label shelves, finger scoops and dividers are joined by Manifold, and a side's notch and an outline plate's sockets are cut by it; until it has loaded the bin is drawn without them (#455, #554, #1061).
-    labelKernel: shape.gridfinityLabelBack || shape.gridfinityLabelFront || shape.gridfinityLabelLeft || shape.gridfinityLabelRight || shape.gridfinityScoopBack || shape.gridfinityScoopFront || shape.gridfinityScoopLeft || shape.gridfinityScoopRight || (shape.gridfinityCompartmentsX ?? 1) > 1 || (shape.gridfinityCompartmentsZ ?? 1) > 1 || (shape.gridfinityOpenings?.length ?? 0) > 0 || (shape.gridfinityOutline?.length ?? 0) > 0 ? manifoldRevision() : undefined,
+    labelKernel: shape.gridfinityLabelBack || shape.gridfinityLabelFront || shape.gridfinityLabelLeft || shape.gridfinityLabelRight || shape.gridfinityScoopBack || shape.gridfinityScoopFront || shape.gridfinityScoopLeft || shape.gridfinityScoopRight || (shape.gridfinityCompartmentsX ?? 1) > 1 || (shape.gridfinityCompartmentsZ ?? 1) > 1 || (shape.gridfinityOpenings?.length ?? 0) > 0 || (shape.gridfinityOutline?.length ?? 0) > 0 ? at.manifold : undefined,
     knurlPattern: shape.knurlPattern,
     knurlCount: shape.knurlCount,
     knurlDepth: shape.knurlDepth,
@@ -571,7 +586,7 @@ export function tapeShapeTopologyKey(shape: WorkplaneShape): string {
     text: shape.text,
     font: shape.font,
     // A font of one's own can gain letters (a design's few, then the whole file): draw again then; a bin's letters (#1308) by their own font.
-    fontRevision: customFontRevision(shape.kind === "gridfinity" ? shape.gridfinityLabelFont : shape.font),
+    fontRevision: at.font(shape.kind === "gridfinity" ? shape.gridfinityLabelFont : shape.font),
     textStroke: shape.textStroke,
     textSilhouette: shape.textSilhouette,
     textStretch: shape.textStretch,
@@ -582,7 +597,7 @@ export function tapeShapeTopologyKey(shape: WorkplaneShape): string {
     textKeyring: shape.textKeyring,
     textEdge: shape.textEdge,
     // A fill is built by the 2D kernel; until it has loaded the text is drawn plain (#215).
-    fillKernel: shape.textStroke || shape.textSilhouette || shape.textKeyring || shape.textEdge ? manifoldRevision() : undefined,
+    fillKernel: shape.textStroke || shape.textSilhouette || shape.textKeyring || shape.textEdge ? at.manifold : undefined,
     textCurved: shape.textCurved,
     textRadius: shape.textRadius,
     textSize: shape.textSize,
@@ -591,7 +606,7 @@ export function tapeShapeTopologyKey(shape: WorkplaneShape): string {
     mesh: [positions.length, positionSample],
     brep: [brep.length, brepSample],
     treatments: shape.edgeTreatments,
-  }) + nestedSignatures(shape.groupedShapes, (child) => [child.id], tapeShapeTopologyKey);
+  }) + nestedSignatures(shape.groupedShapes, (child) => [child.id], (child) => tapeShapeTopologyKey(child, at));
 }
 
 /**
@@ -1176,7 +1191,7 @@ export function updateShapeObjectTransform(object: THREE.Group, shape: Workplane
   object.name = shape.name;
   object.userData.shapeId = shape.id;
   object.userData.tapeDimensions = [shapeWidth(shape), shape.height, shapeDepth(shape)] satisfies [number, number, number];
-  object.userData.tapeTopologyKey = tapeShapeTopologyKey(shape);
+  keyForTape(object, shape);
   object.position.set(shape.x, (shape.elevation ?? 0) + shape.height / 2, shape.z);
   object.rotation.set(
     THREE.MathUtils.degToRad(shape.rotationX ?? 0),
@@ -1189,7 +1204,7 @@ export function updateShapeObjectTransform(object: THREE.Group, shape: Workplane
 
 export function syncShapeObjectDimensions(object: THREE.Group, shape: WorkplaneShape) {
   object.userData.tapeDimensions = [shapeWidth(shape), shape.height, shapeDepth(shape)] satisfies [number, number, number];
-  object.userData.tapeTopologyKey = tapeShapeTopologyKey(shape);
+  keyForTape(object, shape);
   const surface = object.children.find((child): child is THREE.Mesh => child instanceof THREE.Mesh && Boolean(child.userData.shapeSurface));
   // A painted body's mesh is built at its size (paintedBodyGeometry): it is no unit body to stretch.
   if (!surface || surface.geometry.userData.paintColors) return;
@@ -2101,7 +2116,7 @@ export function createShapeObject(
   group.userData.selectionOutlineColor = selectionOutlineColor;
   group.userData.acceleratedPicking = acceleratedPicking;
   group.userData.tapeDimensions = [shapeWidth(shape), shape.height, shapeDepth(shape)] satisfies [number, number, number];
-  group.userData.tapeTopologyKey = tapeShapeTopologyKey(shape);
+  keyForTape(group, shape);
   group.position.set(shape.x, (shape.elevation ?? 0) + shape.height / 2, shape.z);
   group.rotation.set(
     THREE.MathUtils.degToRad(shape.rotationX ?? 0),
