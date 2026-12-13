@@ -316,7 +316,8 @@ describe("E. editing sessions", () => {
     await opened();
     app.inspectorShown();
     await app.settle(500);
-    app.type(app.field("Height"), "37");
+    await app.commitField("A", "height", "37");
+    await app.flush(); // the app's barrier before every menu command
     app.command("edit.delete");
     await app.settle(900);
     await app.undo();

@@ -112,11 +112,10 @@ describe("B. an asynchronous command's final write is judged at the boundary (QR
     await opened([box("Q", { qrCode: { text: "one", errorCorrection: "M", style: "code", codeHeight: 2 } } as never), box("B", { x: 90 })], ["Q"]);
     app.inspectorShown();
     await app.settle(600);
-    const card = document.querySelector(".qr-code-card")!;
-    app.type(card.querySelector("textarea")!, "two");
+    expect(app.row("Q", "qr.text").confirm).toBe("Make again");
+    const making = app.inspector("Q", "qr.text", "setValue", { text: "two" });
     await app.settle();
-    [...card.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Make again")!.click();
-    await app.settle();
+    expect(app.answered(making)).toBe(false); // the builder is held: the edit below lands during the wait
     during(app);
     await app.settle(300);
     gate.open!();

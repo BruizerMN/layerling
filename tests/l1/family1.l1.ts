@@ -321,7 +321,7 @@ describe("the lock after a typed value or a drag (L1-V01, L1-V02)", () => {
     await opened();
     app.inspectorShown();
     await app.settle(500);
-    app.type(app.field("Height"), "37");
+    await app.commitField("A", "height", "37");
     app.setLocked("A", true);
     await app.settle(700);
     expect(await walk("height")).toEqual(["37 locked", "37", "20", "37", "37 locked"]);

@@ -45,17 +45,16 @@ describe("L1-5 randomized: QR Make again against an independent model", () => {
       app.select("Q");
       await app.settle(400);
       gate.wait = new Promise<void>((resolve) => { gate.open = resolve; });
-      const card = document.querySelector(".qr-code-card")!;
       const text = `t${step}`;
-      app.type(card.querySelector("textarea")!, text);
+      const making = app.inspector("Q", "qr.text", "setValue", { text });
       await app.settle();
-      [...card.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Make again")!.click();
-      await app.settle();
+      expect(app.answered(making), `seed ${seed} step ${step} pending`).toBe(false);
       const event = ["none", "renameQ", "renameB", "selectB", "resizeQ"][Math.floor(random() * 5)];
       if (event === "renameQ") { model.qName = `Q${step}`; app.rename("Q", model.qName); }
       if (event === "renameB") { model.bName = `B${step}`; app.rename("B", model.bName); }
       if (event === "selectB") app.select("B");
-      if (event === "resizeQ") { model.qWidth = 20 + step; app.inspector("Q", "width", "setValue", { text: String(model.qWidth) }); }
+      // From the Scale panel: an Inspector edit would wait in the page's queue behind the pending Make again.
+      if (event === "resizeQ") { const wide = 20 + step; (window as any).__layerlingViewportHandlers.current.scalePercent(["Q"], (wide / model.qWidth) * 100, "each"); model.qWidth = wide; }
       await app.settle(300);
       gate.open!();
       await app.settle(700);

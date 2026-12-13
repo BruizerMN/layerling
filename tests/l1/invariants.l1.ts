@@ -18,6 +18,7 @@ vi.mock("@/lib/editorQrCode", async (original) => {
 });
 
 let app: App;
+const scale = (percent: number) => (window as any).__layerlingViewportHandlers.current.scalePercent(["Q"], percent, "each");
 /** What the Undo walk does today: Undo reads past the end of a history that a late effect put back, and throws. */
 // The deleted B is back: the Lock was built from the scene as last rendered (L1-4).
 const RECORDED_V14 = ["A, B, C locked", "A, C", "A, B, C"];
@@ -107,11 +108,10 @@ describe("I7: an asynchronous operation does not overwrite an edit made while it
     app.select("Q");
     app.inspectorShown();
     await app.settle(600);
-    const card = document.querySelector(".qr-code-card")!;
-    app.type(card.querySelector("textarea")!, "two");
+    expect(app.row("Q", "qr.text").confirm).toBe("Make again");
+    const making = app.inspector("Q", "qr.text", "setValue", { text: "two" });
     await app.settle();
-    [...card.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Make again")!.click();
-    await app.settle();
+    expect(app.answered(making)).toBe(false); // the builder is held: the edit below lands during the wait
     if (editWhilePending) {
       if (typeof editWhilePending === "function") editWhilePending(app); else app.rename("Q", "Renamed");
       await app.settle(300);
@@ -132,7 +132,8 @@ describe("I7: an asynchronous operation does not overwrite an edit made while it
     expect(await run(true)).toEqual({ name: "Renamed", text: "two", width: 20, revision: 2 });
   });
   it("Make again REFUSES when the code itself was changed in what the rebuild depends on (its size) while it was being built: the edit stays, no step (P9, P18)", async () => {
-    expect(await run((a) => { a.inspectorShown(); a.inspector("Q", "width", "setValue", { text: "30" }); })).toMatchObject({ name: "Q", text: "one", width: 30 });
+    // The resize comes from the Scale panel: an Inspector edit cannot overtake a pending Make again, the page's Inspector queue holds it until the rebuild is done.
+    expect(await run(() => scale(150))).toMatchObject({ name: "Q", text: "one", width: 30 });
   });
   it("control: with nothing edited meanwhile", async () => {
     expect(await run(false)).toEqual({ name: "Q", text: "two", width: 20, revision: 1 });

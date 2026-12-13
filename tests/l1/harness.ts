@@ -174,8 +174,8 @@ export class App {
   }
 
   // ---- what the person (through the host) does ----
-  /** What the app sends with the native Inspector's development gate off: it presents the panes; one object stays the page's own Inspector. */
-  inspectorShown() { this.send("inspector.watch", { watching: true, handles: ["tabs", "project", "empty", "tool", "nested", "multi"] }); }
+  /** What the app sends while its Inspector is shown: the native Inspector presents every context, one object's rows included (the page draws no Inspector). */
+  inspectorShown() { this.send("inspector.watch", { watching: true, handles: ["tabs", "project", "empty", "tool", "nested", "multi", "object"] }); }
   select(...ids: string[]) { this.send("objects.invoke", { op: "select", args: { ids, mode: "replace" } }); }
   /** Reads the CURRENT objects (it looks the object up where the editor keeps them) and writes one name: an ordinary, unrelated edit. */
   rename(id: string, name: string) { this.send("objects.invoke", { op: "rename", args: { id, name } }); }
@@ -215,20 +215,44 @@ export class App {
     await pause(quiet);
   }
 
-  /** The DOM of the page's own (web) Inspector, for typing as a person does. */
-  field(label: string): HTMLInputElement {
-    const rows = [...this.container.querySelectorAll<HTMLElement>("label.range-property")];
-    const input = rows.find((row) => row.querySelector(".range-property-name")?.textContent === label)?.querySelector<HTMLInputElement>("input:not([type=range])");
-    if (!input) throw new Error(`harness: no Inspector field "${label}" (fields: ${rows.map((row) => row.querySelector(".range-property-name")?.textContent).join(", ")})`);
-    return input;
+  // ---- the native Inspector's fields (they live in the Swift app; here is what it sends) ----
+  /*
+   * What is typed in a native field and not yet committed exists only in the app (InspectorFieldSession), so no test here can hold a draft. What these tests
+   * can state is what the page does with the messages the app sends when it ends one. WHEN the app ends one (focus leaving, the object changing, Save and menu
+   * commands through InspectorFlushGate) is the app's own and is covered, if at all, by the native tests.
+   */
+  /** The row of the object the native Inspector was last given: its context, with every later values message applied. */
+  row(objectId: string, rowId: string): Record<string, any> {
+    let found: Record<string, any> | undefined;
+    let ctxId = -1;
+    for (const post of this.posts) {
+      if (post.type === "inspector.context") {
+        ctxId = post.payload.objectIds?.join() === objectId ? post.payload.ctxId : -1;
+        if (ctxId >= 0) found = post.payload.rows.find((row: any) => row.id === rowId);
+      } else if (post.type === "inspector.values" && post.payload.ctxId === ctxId && found) {
+        found = { ...found, ...post.payload.rows.find((row: any) => row.id === rowId) };
+      }
+    }
+    if (!found) throw new Error(`harness: the native Inspector was given no row "${rowId}" for ${objectId}`);
+    return found;
   }
-  /** Types into a field and leaves it focused: nothing is committed yet. */
-  type(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
-    input.focus();
-    const prototype = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-    Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(input, value);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
+  /**
+   * The app commits what was typed in a field (InspectorCoordinator.commit). Resolves at the end of that host message: the next message is a task of its own, so
+   * the page's promises have run by then and React (a task too) has not necessarily. No render is waited for and no answer: the next call follows at once.
+   */
+  async commitField(objectId: string, rowId: string, text: string): Promise<string> {
+    const opId = this.inspector(objectId, rowId, "setValue", { text });
+    for (let i = 0; i < 20; i += 1) await null;
+    return opId;
   }
+  /** The barrier the app puts before a menu command, Save and close (InspectorFlushGate): the page confirms every edit sent so far. */
+  async flush() {
+    const token = `flush${++this.seq}`;
+    this.send("inspector.flush", { token });
+    await this.until(() => this.posts.some((post) => post.type === "inspector.flushed" && post.payload.token === token), `the flush ${token}`);
+  }
+  /** True once the page has answered this edit. */
+  answered(opId: string): boolean { return this.posts.some((post) => post.type === "inspector.ack" && post.payload.opId === opId); }
 
   // ---- observing the document ----
   private watchingObjects = false;

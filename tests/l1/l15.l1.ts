@@ -23,12 +23,12 @@ async function look() {
   const defs = state.rootNodeIds.map((id: string) => state.nodes.find((node: any) => node.nodeId === id).definition);
   return { objects: Object.fromEntries(defs.map((o: any) => [o.id, { name: o.name, text: o.qrCode?.text ?? null, width: o.width }])), revision: saved.revision };
 }
+/** "Make again" from the native Inspector: the row qr.text, confirmed. Pending (unanswered) until the builder is let go. */
 async function start(text: string) {
-  const card = document.querySelector(".qr-code-card")!;
-  app.type(card.querySelector("textarea")!, text);
+  const making = app.inspector("Q", "qr.text", "setValue", { text });
   await app.settle();
-  [...card.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Make again")!.click();
-  await app.settle();
+  expect(app.answered(making)).toBe(false);
+  return making;
 }
 async function opened() {
   gate.wait = new Promise<void>((resolve) => { gate.open = resolve; });
@@ -85,13 +85,18 @@ describe("L1-5: edits made while QR 'Make again' waits", () => {
     expect((await look()).objects).toEqual({ Q: { name: "Q", text: "one", width: 20 }, B: { name: "B", text: null, width: 20 } });
   });
 
-  it("overlapping requests: while one is pending the card offers no second Make again (the interface prevents them); the pending one then applies", async () => {
+  it("overlapping requests: while one is pending the row is published busy and a second Make again waits its turn; the pending one applies first", async () => {
     await opened();
-    await start("two");
-    const card = document.querySelector(".qr-code-card");
-    const again = card ? [...card.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Make again") : undefined;
-    expect(again === undefined || (again as HTMLButtonElement).disabled).toBe(true);
+    const first = await start("two");
+    expect(app.row("Q", "qr.text").busy).toBe(true);
+    const second = app.inspector("Q", "qr.text", "setValue", { text: "three" });
+    await app.settle(300);
+    expect([app.answered(first), app.answered(second)]).toEqual([false, false]);
+    expect((await look()).objects.Q).toEqual({ name: "Q", text: "one", width: 20 });
     await finish();
+    expect([(await app.ack(first)).status, (await app.ack(second)).status]).toEqual(["applied", "applied"]);
+    expect((await look()).objects.Q).toEqual({ name: "Q", text: "three", width: 20 });
+    await app.undo();
     expect((await look()).objects.Q).toEqual({ name: "Q", text: "two", width: 20 });
   });
 });
