@@ -322,6 +322,11 @@ export type LylProjectExportInput = {
   compressionLevel?: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
   /** Build 0152: "hundchen" writes the native `.hly` identity; the default writes a Layerling package. */
   identity?: "layerling" | "hundchen";
+  /**
+   * "latest": keep the serialized text of the newest state only. The Mac app writes one state at a time; keeping the text of every saved state for as
+   * long as its Undo entry lived cost about 38 MB a step on a large design. Left out, every state's text is remembered (the browser packages them all).
+   */
+  retainStates?: "latest";
   /** The Hundchen version written into a native document (`createdWithVersion`). */
   writerVersion?: string;
   /** Weitere Dateien im Paket, etwa der Fehlerbericht; ein Leser uebergeht sie. */
@@ -643,6 +648,9 @@ const serializedStateCache = new WeakMap<object, {
   /** The indexes of the project file when this state is the active one, worked out the first time it is. */
   indexes?: ReturnType<typeof activeProjectIndexes>;
 }>();
+
+/** The one entry whose text a "latest" export keeps (see `retainStates`). */
+let latestRetainedState: object | null = null;
 
 class LylArchiveBuilder {
   readonly files: ArchiveFiles = {};
@@ -1200,6 +1208,10 @@ export async function exportLylProject(input: LylProjectExportInput) {
         const { result: state, used } = await builder.recording(() => serializeState(stateId as string, entry.shapes, builder, sourceAssetsByArchiveId, normalizeNotes(entry.notes)));
         const json = JSON.stringify(state);
         serializedStateCache.set(entry, { stateId, sourceKey, json, used });
+        if (input.retainStates === "latest") {
+          if (latestRetainedState && latestRetainedState !== entry) serializedStateCache.delete(latestRetainedState);
+          latestRetainedState = entry;
+        }
         if (index === hydrated.index) freshActive = state;
         stateTexts.push(json);
       }

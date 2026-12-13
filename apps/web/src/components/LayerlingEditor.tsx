@@ -5386,6 +5386,7 @@ export function LayerlingEditor({
           placementWorkplane: saved.placementWorkplane,
           sketchPlacementWorkplane: saved.placementWorkplane,
           compressionLevel: 1 as const,
+          retainStates: "latest" as const,   // one state per save and per recovery snapshot: nothing older is kept (S2)
           // The camera and the saved views live under the runtime id; the file carries the document's own id (the camera fix).
           view: readDesignView(runtimeId),
           savedViews: readSavedViews(runtimeId),

@@ -86,7 +86,7 @@ describe("a native save of the current state", () => {
     resetCustomFontsForTests();
     const restored = await importLylProject(bytes, { sourceImporter: async () => state.shapes[2].importedMesh! });
     // The scene as the editor holds it (canonical), with the source asset under the id the package gives it.
-    const expected = JSON.parse(JSON.stringify(editorHistoryEntry(state.shapes, []).shapes).replace("\"assetId\":\"asset-", "\"assetId\":\"source-")) as WorkplaneShape[];
+    const expected = JSON.parse(JSON.stringify(editorHistoryEntry(state.shapes, []).shapes)) as WorkplaneShape[];   // a reopened source asset keeps the id an import gives it (S1)
     expect(JSON.parse(JSON.stringify(restored.shapes))).toEqual(expected);
     expect(restored.shapes.map((shape) => shape.id)).toEqual(["b", "t", "m"]);
     expect(restored.attachments?.map((entry) => [entry.name, entry.sha256])).toEqual(state.attachments.map((entry) => [entry.name, entry.sha256]));
