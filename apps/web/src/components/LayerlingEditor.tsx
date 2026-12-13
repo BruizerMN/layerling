@@ -3409,8 +3409,6 @@ export function LayerlingEditor({
     },
     { freeze: freezeDocuments(), changed: DOCUMENT_CHANGE_RULES, foreignWrite: () => foreignWriteRef.current() },
   ));
-  // Multicolor colours worked out behind the view are not delivered across a document replacement (display only).
-  useEffect(() => setPartColorDocumentStore(documentStore), [documentStore]);
   // L1-3: drags, focused fields, gestures and held keys are SESSIONS: their writes are immediate, their history step is theirs.
   const [editSessions] = useState(() => new EditSessions({
     store: documentStore,
@@ -7810,6 +7808,11 @@ export function LayerlingEditor({
       if (incoming.some((shape) => shape.hidden)) hiddenNoticePendingRef.current = true;
     }
   }, [initialAssets, initialAttachments, initialVisualGroups, initialHistory, initialHistoryIndex, initialPlacementElevation, initialPlacementWorkplane, initialShapes, projectId, projectRevision]);
+
+  // Multicolor colours worked out behind the view are not delivered across a document replacement (display only).
+  // Declared AFTER the hydration above: that replaces the store with the opened document on mount, and the store must be
+  // named once it holds that document, or every colour asked for at first draw is taken as belonging to a previous one.
+  useEffect(() => setPartColorDocumentStore(documentStore), [documentStore]);
 
   // A design opened with hidden shapes says so once, with a button to show them (#489). Only once the
   // language and the shapes have settled, or the message would be wiped as out of date.

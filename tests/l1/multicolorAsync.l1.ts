@@ -86,6 +86,21 @@ async function work() {
 }
 
 describe("Multicolor colouring and the document", () => {
+  it("a document opened from a file: the first colours asked for are delivered, none are stale", async () => {
+    // The real viewport asks for colours in its mount effect; the editor then names its document store and, on the same mount,
+    // hydrates the store from the file (a whole-document replacement). Targets asked for before that must not be rejected.
+    await open(true);
+    let answered = 0;
+    while (worker.answer()) {
+      answered += 1;
+      await turns();
+    }
+    await app.settle(400);
+    const stats = asyncPartColorStats()!;
+    expect(answered, "the view asked the worker at mount").toBeGreaterThan(0);
+    expect([stats.rejectedStale, stats.delivered > 0]).toEqual([0, true]);
+  });
+
   it("edits are answered and saved while colours are still on the way, exactly as with the switch off", async () => {
     await open(false);
     const plain = await work();
