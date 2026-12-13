@@ -3940,6 +3940,7 @@ export function LayerlingEditor({
   const inspectorCardRef = useRef<(id: string, name: string, args?: unknown) => InspectorUpdateOutcome | Promise<InspectorUpdateOutcome | "superseded">>(() => ({ status: "refused" }));
   const inspectorCardControlsRef = useRef<{ id: string | null; referenceImage: ReferenceImageControls | null; iconTag: IconTagControls | null; surface: SurfaceTools | null }>({ id: null, referenceImage: null, iconTag: null, surface: null });
   const writeHeldShapeRef = useRef<(shape: WorkplaneShape) => boolean>(() => false);
+  const writeHeldShapesRef = useRef<(shapes: readonly WorkplaneShape[]) => boolean>(() => false);
   const noteDragCancelledRef = useRef<() => void>(() => undefined);
   const cancelInteractionRef = useRef<() => void>(() => undefined);
   const applyShapeUpdateRef = useRef<(id: string, patch: ShapeUpdatePatch) => InspectorUpdateOutcome>(() => ({ status: "refused" }));
@@ -8165,6 +8166,14 @@ export function LayerlingEditor({
       next[at] = shape;
       return { shapes: next };
     }, () => editSessions.begin("interaction", { finish: finishInteractionStep }));
+    return outcome !== "refused";
+  };
+  /** Colour picker: several objects in one write, inside the same hold as a drag, judged by the same command review. */
+  writeHeldShapesRef.current = (shapes) => {
+    if (!inspectorDragRef.current || !projectInteractionActiveRef.current) return false;
+    const replacements = new Map(shapes.map((shape) => [shape.id, shape]));
+    if (!shapes.every((shape) => shapesRef.current.some((candidate) => candidate.id === shape.id))) return false;
+    const outcome = editHeld((current) => ({ shapes: current.map((shape) => replacements.get(shape.id) ?? shape) }), () => editSessions.begin("interaction", { finish: finishInteractionStep }));
     return outcome !== "refused";
   };
   const updateShape = useCallback(
@@ -21300,6 +21309,7 @@ export function LayerlingEditor({
       },
       previewShape: (base, patch) => previewShapeUpdateRef.current(base, patch),
       writeShape: (shape) => writeHeldShapeRef.current(shape),
+      writeShapes: (shapes) => writeHeldShapesRef.current(shapes),
       gestureContext: () => JSON.stringify([selectedIdsRef.current, openGroupsRef.current.map((level) => level.original.id), historyViewStateRef.current !== null]),
       noteGestureCancelled: () => noteDragCancelledRef.current(),
       reportDocumentState: () => { nativeTrackerRef.current?.update(nativeSignature()); },
