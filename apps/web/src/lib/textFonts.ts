@@ -350,6 +350,24 @@ export function customFontEntry(id: string) {
   return entry ? { id: entry.id, name: entry.name, data: entry.data, complete: entry.complete } : null;
 }
 
+let revisionsNow: ((id: string | undefined) => number) | null = null;
+customFontListeners.add(() => {
+  revisionsNow = null;
+});
+
+/**
+ * `customFontRevision` as it answers now, to be asked later: for work that is put off but must come out as if done now.
+ * One snapshot is shared until a font arrives or is registered.
+ */
+export function customFontRevisionSnapshot(): (id: string | undefined) => number {
+  if (!revisionsNow) {
+    const own = new Map([...customFonts].map(([id, entry]) => [id, entry.revision]));
+    const japanese = japaneseRevision * 1000;
+    revisionsNow = (id) => (id ? own.get(id) ?? 0 : 0) + japanese;
+  }
+  return revisionsNow;
+}
+
 /** Changes whenever a font's letters change - a font of one's own, or the Japanese face arriving for all - so cached text shapes are drawn again. */
 export function customFontRevision(id: string | undefined) {
   return (id ? customFonts.get(id)?.revision ?? 0 : 0) + japaneseRevision * 1000;
@@ -364,10 +382,12 @@ export function textFontLabel(id: string | undefined) {
 /** Forgets every font of one's own - for tests, which share this module's state. */
 export function resetCustomFontsForTests() {
   customFonts.clear();
+  revisionsNow = null;
 }
 
 /** Forgets the Japanese face - for tests. */
 export function resetJapaneseTypefaceForTests() {
+  revisionsNow = null;
   japaneseData = null;
   japaneseFont = null;
   japanesePromise = null;
