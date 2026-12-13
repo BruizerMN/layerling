@@ -107,7 +107,7 @@ import { normalizeStencilBridgeTool, readStencilBridgeToolSettings, stencilBridg
 import { faceToolBody } from "@/lib/faceToolBody";
 import { DEFAULT_HOLE_PATTERN, holeTiltRadians, normalizeHolePattern, type HolePatternSettings } from "@/lib/holePattern";
 import { holePatternCustomFootprint, holePatternScrewPatch, holePatternScrewSizes, holePatternShapes, isRoundWallFace, readHolePatternFace, readPerforableFace, type HolePatternFace, type PerforableFace } from "@/lib/holePatternShapes";
-import { judgeTicket, rebuilt, takeTicket, COPIED_DISPLAY_FIELDS, PLACEMENT_FIELDS, type AsyncTicket, type OperandUse, type TicketRefusal } from "@/lib/document/asyncTicket";
+import { judgeTicket, rebuilt, takeTicket, COPIED_DISPLAY_FIELDS, PLACEMENT_FIELDS, type AsyncTicket, type OperandUse, type TicketRefusal, mayMoveSelection } from "@/lib/document/asyncTicket";
 import { faithfulHoneycombParts, honeycombUpgradeHolds, upgradedHoneycomb, type HoneycombKeptReason } from "@/lib/honeycombUpgrade";
 import { groupNeedsThreadRecut, placeRecutGroup, threadRecutParts } from "@/lib/groupThreadRecut";
 import { groupsStretchedInstead, groupsToKeepParts, keptPartsForResize, placeKeptPartsGroup } from "@/lib/groupKeepParts";
@@ -6264,16 +6264,20 @@ export function LayerlingEditor({
    * L1-5 (P18): an asynchronous command's DEPENDENCY TICKET (lib/document/asyncTicket.ts), taken before its wait: the document (this store, not replaced
    * since), the editing context, and each operand as the result is built from it, with how the command uses it and what its result does not depend on.
    */
+  /** U3: what was selected when each ticket was taken. */
+  const selectionAtTicketRef = useRef(new WeakMap<AsyncTicket, readonly string[]>());
   const takeAsyncTicket = useCallback((
     label: string,
     operands: ReadonlyArray<{ base: WorkplaneShape; use: OperandUse; compatible?: readonly string[]; reads?: readonly string[] }>,
     // L1-5 part 2 (P19): the document settings the computation reads, recorded with the values it reads (the editor's own copy of the settings, which is
     // what the computation is handed); judged against the document's settings at the final write.
     settings: ReadonlyArray<keyof WorkplaneWorkspaceSettings> = [],
-  ): AsyncTicket => (
-    takeTicket(label, { store: documentStore, replacements: documentStore.replacements }, contextGenerationRef.current, operands,
-      Object.fromEntries(settings.map((key) => [key, workspaceSettingsRef.current[key]])))
-  ), [documentStore]);
+  ): AsyncTicket => {
+    const ticket = takeTicket(label, { store: documentStore, replacements: documentStore.replacements }, contextGenerationRef.current, operands,
+      Object.fromEntries(settings.map((key) => [key, workspaceSettingsRef.current[key]])));
+    selectionAtTicketRef.current.set(ticket, documentStore.state.selectedIds);
+    return ticket;
+  }, [documentStore]);
   const ticketRefusalText = useCallback((refusal: TicketRefusal, current: readonly WorkplaneShape[]): string => {
     if (refusal.reason === "document") return t("status.asyncDocumentChanged");
     if (refusal.reason === "context") return t("status.contextChanged");
@@ -6313,6 +6317,12 @@ export function LayerlingEditor({
       };
       const plan = compose(current, write, selected);
       if (conflict) return { refused: say(conflict), sticky: true };
+      // U3: a late result does not take the person away from what they have selected since asking for it.
+      const asked = selectionAtTicketRef.current.get(ticket);
+      if (asked && plan && "shapes" in plan && plan.selectedIds && !mayMoveSelection(plan.selectedIds, asked, selected, ticket.operands.map((operand) => operand.id))) {
+        const left = new Set(plan.shapes.map((shape) => shape.id));
+        return { ...plan, selectedIds: selected.filter((id) => left.has(id)) };
+      }
       return plan;
     })
   ), [documentStore, editAfterWait, ticketRefusalText]);

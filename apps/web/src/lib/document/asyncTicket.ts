@@ -122,3 +122,17 @@ export function rebuilt(operand: TicketOperand, current: WorkplaneShape, result:
   }
   return merged as WorkplaneShape;
 }
+
+/**
+ * Whether the final write of an asynchronous command may move the selection (U3). A late result must not take the person
+ * away from what they have deliberately selected since asking for it.
+ *
+ * `planned` is what the write would select, `asked` what was selected when the ticket was taken, `now` what is selected at
+ * the write, `operands` the objects the command worked on. It may move only if the selection is as it was, and it
+ * re-selects an object it worked on only while that object is still selected (the ticket may have been taken after the
+ * person had moved on: an edit that waited its turn).
+ */
+export function mayMoveSelection(planned: readonly string[], asked: readonly string[], now: readonly string[], operands: readonly string[]): boolean {
+  if (asked.length !== now.length || !asked.every((id) => now.includes(id))) return false;
+  return planned.every((id) => !operands.includes(id) || now.includes(id));
+}
