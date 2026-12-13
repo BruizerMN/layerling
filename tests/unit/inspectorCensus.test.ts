@@ -96,6 +96,9 @@ function special(): State[] {
   add("locked", make("box", "L", { locked: true } as never));
   add("image locked", { ...picture, id: "J", locked: true }, { referenceImage: imageControls(null) }, { referenceImage: () => imageControls(null) });
   add("shape locked", make("box", "M", { shapeLocked: true } as never));
+  // Kinds only a file brings (no library entry), native since Stage 5A.
+  for (const kind of ["sketch", "scribble", "icosahedron", "honeycomb"]) add(`kind ${kind}`, make("box", `K-${kind}`, { kind } as never));
+  add("honeycomb hole", make("box", "HH", { kind: "honeycomb", hole: true } as never));
   return out;
 }
 
