@@ -3,6 +3,7 @@
 import { DimmingRegistry } from "@/components/workplane/viewportDimming";
 import * as THREE from "three";
 import { acceleratedRaycast } from "three-mesh-bvh";
+import { publishedColours } from "@/lib/lso/linked";
 import { groupDisplayMergeable, groupShowsPartColors } from "@/lib/groupColors";
 import { partColorCache } from "@/lib/partColor/contentCache";
 import { partColorKey, partFontStamp, type PartColorEnvironment } from "@/lib/partColor/contentKey";
@@ -338,6 +339,15 @@ export function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
 }
 
+
+/**
+ * RESEARCH (LSO bottleneck): the tape's fingerprint of a shape's whole tree, worked out when the tape asks for it, not on
+ * every draw of every object. Shapes are immutable values, so the answer is the same whenever it is asked.
+ */
+export function keyForTape(object: THREE.Object3D, shape: WorkplaneShape) {
+  let key: string | undefined;
+  Object.defineProperty(object.userData, "tapeTopologyKey", { configurable: true, enumerable: true, get: () => (key ??= tapeShapeTopologyKey(shape)) });
+}
 
 export function tapeShapeTopologyKey(shape: WorkplaneShape): string {
   const positions = shape.importedMesh?.positions ?? [];
@@ -764,6 +774,8 @@ export function shapeGeometrySignature(shape: WorkplaneShape): string {
     return JSON.stringify({
       kind: "mesh",
       mesh: shapeResourceId(shape.importedMesh),
+      // LSO research: a linked instance switches between its compiled colours and its own.
+      linkedColours: publishedColours(shape.importedMesh) ? Boolean(shape.multicolor) : undefined,
       // A cut group in its parts' colours carries them in the geometry.
       partColors: !shape.hole && groupShowsPartColors(shape) ? shapeResourceId(shape.groupedShapes) : 0,
       partColorKernel: !shape.hole && groupShowsPartColors(shape) && partsNeedKernel(shape.groupedShapes ?? []) ? manifoldRevision() : undefined,
@@ -1225,7 +1237,7 @@ export function updateShapeObjectTransform(object: THREE.Group, shape: Workplane
   object.name = shape.name;
   object.userData.shapeId = shape.id;
   object.userData.tapeDimensions = [shapeWidth(shape), shape.height, shapeDepth(shape)] satisfies [number, number, number];
-  object.userData.tapeTopologyKey = tapeShapeTopologyKey(shape);
+  keyForTape(object, shape);
   object.position.set(shape.x, (shape.elevation ?? 0) + shape.height / 2, shape.z);
   object.rotation.set(
     THREE.MathUtils.degToRad(shape.rotationX ?? 0),
@@ -1238,7 +1250,7 @@ export function updateShapeObjectTransform(object: THREE.Group, shape: Workplane
 
 export function syncShapeObjectDimensions(object: THREE.Group, shape: WorkplaneShape) {
   object.userData.tapeDimensions = [shapeWidth(shape), shape.height, shapeDepth(shape)] satisfies [number, number, number];
-  object.userData.tapeTopologyKey = tapeShapeTopologyKey(shape);
+  keyForTape(object, shape);
   const surface = object.children.find((child): child is THREE.Mesh => child instanceof THREE.Mesh && Boolean(child.userData.shapeSurface));
   // A painted body's mesh is built at its size (paintedBodyGeometry): it is no unit body to stretch.
   if (!surface || surface.geometry.userData.paintColors) return;
@@ -2165,7 +2177,7 @@ export function createShapeObject(
   group.userData.selectionOutlineColor = selectionOutlineColor;
   group.userData.acceleratedPicking = acceleratedPicking;
   group.userData.tapeDimensions = [shapeWidth(shape), shape.height, shapeDepth(shape)] satisfies [number, number, number];
-  group.userData.tapeTopologyKey = tapeShapeTopologyKey(shape);
+  keyForTape(group, shape);
   group.position.set(shape.x, (shape.elevation ?? 0) + shape.height / 2, shape.z);
   group.rotation.set(
     THREE.MathUtils.degToRad(shape.rotationX ?? 0),
@@ -2665,7 +2677,12 @@ export function createShapeObject(
       addTextShape(group, material, shape, geometryCacheKey);
       break;
     case "mesh":
-      if (shape.importedMesh) {
+      // LSO research: a linked instance draws the source's compiled colours over the one shared geometry.
+      if (shape.importedMesh && shape.multicolor && !shape.hole && publishedColours(shape.importedMesh)) {
+        addMesh(group, linkedColourGeometry(shape.importedMesh), sharedShapeMaterial(shape, true), shape, undefined, undefined, new THREE.Vector3(
+          width / Math.max(0.001, shape.importedMesh.baseWidth), height / Math.max(0.001, shape.importedMesh.baseHeight), depth / Math.max(0.001, shape.importedMesh.baseDepth),
+        ));
+      } else if (shape.importedMesh) {
         const preserveEdgeSize = preservesEdgeTreatmentSize(shape);
         const wantsColors = !preserveEdgeSize && !shape.hole && groupShowsPartColors(shape);
         const mayWait = asyncPartColors && drawingForView && !buildingColourSources;
@@ -3271,6 +3288,21 @@ export function getImportedMeshCache(mesh: NonNullable<WorkplaneShape["importedM
   const next = { geometry, edges: new Map<number, THREE.EdgesGeometry>() };
   importedGeometryCache.set(mesh, next);
   return next;
+}
+
+const linkedColourGeometries = new WeakMap<object, THREE.BufferGeometry>();
+/** LSO research: the shared mesh geometry with the compiled colours as a normalised byte attribute; one per publication. */
+function linkedColourGeometry(mesh: NonNullable<WorkplaneShape["importedMesh"]>) {
+  let geometry = linkedColourGeometries.get(mesh);
+  if (!geometry) {
+    const base = getImportedMeshGeometry(mesh);
+    geometry = new THREE.BufferGeometry();
+    for (const [name, attribute] of Object.entries(base.attributes)) geometry.setAttribute(name, attribute);
+    geometry.setAttribute("color", new THREE.BufferAttribute(publishedColours(mesh)!, 3, true));
+    geometry.userData.cached = true;
+    linkedColourGeometries.set(mesh, geometry);
+  }
+  return geometry;
 }
 
 export function getImportedMeshGeometry(mesh: NonNullable<WorkplaneShape["importedMesh"]>) {

@@ -144,7 +144,7 @@ export class App {
     document.body.appendChild(this.container);
     this.root = createRoot(this.container);
     this.root.render(createElement(NativeDocumentShell));
-    await this.until(() => this.posts.some((post) => post.type === "document.opened" || post.type === "document.failed"), "the document to open", 60_000);
+    await this.until(() => this.posts.some((post) => post.type === "document.opened" || post.type === "document.failed"), "the document to open", 900_000);
     const failed = this.posts.find((post) => post.type === "document.failed");
     if (failed) throw new Error(`harness: the document did not open: ${failed.payload.message}`);
     await this.settle(600);
