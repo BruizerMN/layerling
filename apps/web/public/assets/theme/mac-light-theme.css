@@ -6223,6 +6223,11 @@ html:where([data-theme="light"][data-palette="mac"])[data-simple-mode="on"]:not(
   color: #fff;
 }
 
+:where(html[data-theme="light"][data-palette="mac"]) .custom-color-native i {
+  background: var(--shape-swatch);
+  border: 1px solid rgb(0 0 0 / 25%);
+}
+
 :where(html[data-theme="light"][data-palette="mac"]) .dashboard-welcome-hide {
   color: #808080;
   background: transparent;
