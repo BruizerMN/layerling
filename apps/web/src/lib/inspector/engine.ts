@@ -365,7 +365,7 @@ export class InspectorEngine {
   private passed = new Set<Promise<unknown>>();
   /** Held commands under way, and card edits still waiting for their selection. */
   private busy = 0;
-  private pass: (() => void) | null = null;
+  private passers = new Set<() => void>();
   /** A gesture that is waiting: what is sent after it waits for it, or it would start over the newer value. */
   private gate: { mark: number; open: Promise<void> } | null = null;
   private behindGesture<T>(seq: number, work: () => T): T | Promise<T> {
@@ -373,7 +373,7 @@ export class InspectorEngine {
   }
   private watchers = new Set<() => void>();
   private moved() {
-    this.pass?.();
+    for (const pass of [...this.passers]) pass();
     for (const watch of [...this.watchers]) watch();
   }
   private rebuildingAny(objectId: string): boolean {
@@ -413,8 +413,11 @@ export class InspectorEngine {
   private afterPassed<T>(work: () => T): T | Promise<T> {
     return this.passed.size ? Promise.allSettled([...this.passed]).then(work) : work();
   }
-  /** The queue's wait after an edit: until it is answered and rendered, or until a gesture lets the next one pass its rebuild. */
-  private settledOrPassed(run: Promise<InvokeAck>, target: string): Promise<void> {
+  /**
+   * The queue's wait after an edit: until it is answered and rendered, or until a gesture lets the next one pass its rebuild. Attached to the edit's own answer at
+   * once, with no step in between: the drag coalescing counts on how soon the next edit starts.
+   */
+  private settledOrPassed(run: Promise<InvokeAck>, job: { seq: number; target: string }): Promise<void> {
     return new Promise<void>((resolve) => {
       let over = false;
       const rendered = (shown: Promise<void> | undefined) => {
@@ -425,18 +428,20 @@ export class InspectorEngine {
       };
       const take = () => {
         over = true;
-        if (this.pass === mayPass) this.pass = null;
+        this.passers.delete(mayPass);
       };
       const mayPass = () => {
+        // Only the edit that has started and is the one being waited for: the next in line is later than it.
         const next = this.ahead[0];
-        if (over || !next || next.seq > this.hurried || !next.plain) return;
-        if (!this.rebuildingAny(target) || this.rebuildingAny(next.target)) return;
+        if (over || !next || next.seq <= job.seq || next.seq > this.hurried || !next.plain) return;
+        if (!this.rebuildingAny(job.target) || this.rebuildingAny(next.target)) return;
         take();
         this.passed.add(run);
         const landed = () => { this.passed.delete(run); this.moved(); };
         void run.then(landed, landed);
         rendered(this.env.afterRender?.());
       };
+      this.passers.add(mayPass);
       run.then((ack) => {
         if (over) return;
         take();
@@ -446,8 +451,6 @@ export class InspectorEngine {
         take();
         rendered(undefined);
       });
-      this.pass = mayPass;
-      mayPass();
     });
   }
   /** Resolves when what the editor holds now has been rendered. */
@@ -548,8 +551,7 @@ export class InspectorEngine {
     };
     void run.then(paid, paid);
     // the answer goes out at once; only the NEXT queued edit (and a flush) waits for the render
-    // The wait is set up only once the edit has started, so it can tell what it is waiting for.
-    this.queue = this.queue.then(() => this.settledOrPassed(run, target)).catch(() => undefined);
+    this.queue = this.settledOrPassed(run, job);
     return run;
   }
 
