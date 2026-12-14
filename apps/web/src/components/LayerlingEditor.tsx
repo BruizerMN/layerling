@@ -1,5 +1,6 @@
 "use client";
 import { linkedEditRefused } from "@/lib/lso/rules";
+import { linkedExportFaceColors } from "@/lib/lso/exportColors";
 import { linkedInstances } from "@/lib/lso/protection";
 import { type GroupHoleChange, withHoleDiameters } from "@/lib/groupHoles";
 import { watchAutoTitles } from "@/lib/autoButtonTitles";
@@ -19621,6 +19622,8 @@ export function LayerlingEditor({
           const source = cutSolids[sourceIndex];
           const painted = paintedExportFaceColors(mesh, source);
           if (painted) return painted;
+          const linkedColors = source ? linkedExportFaceColors(mesh, source) : null;
+          if (linkedColors) return linkedColors;
           const solids = source ? multicolorExportSolids(source) : null;
           if (!source || !solids) return undefined;
           const colors = exportFaceColors(mesh, solids, source.color);
@@ -20256,6 +20259,8 @@ export function LayerlingEditor({
       const source = bodiesWritten[sourceIndex];
       const painted = paintedExportFaceColors(mesh, source);
       if (painted) return painted;
+      const linkedColors = source ? linkedExportFaceColors(mesh, source) : null;
+      if (linkedColors) return linkedColors;
       const solids = source ? multicolorExportSolids(source) : null;
       if (!source || !solids) return undefined;
       const colors = exportFaceColors(mesh, solids, source.color);
