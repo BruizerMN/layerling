@@ -13,7 +13,7 @@ does not know a listed name refuses the whole file. Nothing else below is presen
 |---|---|
 | `ancestors` | optional, after `requiredFeatures`: earlier `revisionId`s, newest first, at most 256, as the host gave them |
 | `linkedVersions` | `{ key: version }`, only the versions the written states use. Keys are opaque and local to the file |
-| `links` | `{ linkKey: { documentId, relativePath?, absolutePath?, bookmark?, folder? } }`, only for the links written states use; at most one per `documentId` in the current state |
+| `links` | `{ linkKey: { documentId, relativePath?, absolutePath?, bookmark?, folder? } }`, only for the links written states use. Several links may carry one `documentId` (copies of a file), each with its own version and location |
 | `linkUpdateMode` | `"automatic"` (default) or `"manual"` |
 
 **Version record:** `documentId`, `revisionId`, `designContentHash`, `publishedContentHash`, `algorithm`, `ancestors`,

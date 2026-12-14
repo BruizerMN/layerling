@@ -41,20 +41,21 @@ export function linkState(accepted: VersionRecord, detected: VersionRecord): Lin
 export class UpdateMemory {
   private readonly declined = new Set<string>();
   private readonly automatic = new Set<string>();
-  private static key(version: VersionRecord) {
-    return `${version.documentId} ${version.publishedContentHash}`;
+  // By link: two links to copies of one document are offered, declined and applied each on its own.
+  private static key(link: string, version: VersionRecord) {
+    return `${link} ${version.documentId} ${version.publishedContentHash}`;
   }
-  decline(version: VersionRecord) {
-    this.declined.add(UpdateMemory.key(version));
+  decline(link: string, version: VersionRecord) {
+    this.declined.add(UpdateMemory.key(link, version));
   }
-  isDeclined(version: VersionRecord) {
-    return this.declined.has(UpdateMemory.key(version));
+  isDeclined(link: string, version: VersionRecord) {
+    return this.declined.has(UpdateMemory.key(link, version));
   }
-  noteAutomatic(version: VersionRecord) {
-    this.automatic.add(UpdateMemory.key(version));
+  noteAutomatic(link: string, version: VersionRecord) {
+    this.automatic.add(UpdateMemory.key(link, version));
   }
-  wasAutomatic(version: VersionRecord) {
-    return this.automatic.has(UpdateMemory.key(version));
+  wasAutomatic(link: string, version: VersionRecord) {
+    return this.automatic.has(UpdateMemory.key(link, version));
   }
 }
 
@@ -70,7 +71,7 @@ export function automaticMayAccept(shapes: readonly WorkplaneShape[], link: stri
   if (accepted.some((version) => linkState(version, detected) !== "changed")) return false;
   // A divergent copy or a restored backup is never taken unasked, whatever it looks like.
   if (accepted.some((version) => !descendsFrom(detected, version))) return false;
-  if (memory.isDeclined(detected) || memory.wasAutomatic(detected)) return false;
+  if (memory.isDeclined(link, detected) || memory.wasAutomatic(link, detected)) return false;
   if (circleRefusal(masterId, detected)) return false;
   return protectedInstances(shapes, link).length === 0;
 }

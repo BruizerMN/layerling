@@ -152,6 +152,28 @@ describe("a linked object in the editor", () => {
   });
 });
 
+describe("two copies of one linked document side by side", () => {
+  it("are duplicated, deleted, undone and saved each with its own link", async () => {
+    const first = await window10();
+    const second = await version([{ at: [0, 0, 0], size: [30, 20, 4] }], { revision: 2 });
+    app = await App.open([instance(first, { id: "A", link: "first" }), instance(second, { id: "B2", link: "second", origin: [80, 0, 0] })]);
+    const links = async () => linkedNodes(await app.save()).map((node) => node.definition.linkKey).sort();
+    app.select("A");
+    await app.settle(300);
+    app.command("edit.duplicate");
+    await app.settle(600);
+    expect(await links()).toEqual(["first", "first", "second"]);
+    app.select("B2");
+    await app.settle(300);
+    app.command("edit.delete");
+    await app.settle(600);
+    expect(Object.keys((await app.save()).document.links)).toEqual(["first"]);
+    await app.undo();
+    expect(Object.keys((await app.save()).document.links)).toEqual(["first", "second"]);
+    expect(versions(await app.save())).toHaveLength(2);
+  });
+});
+
 describe("where linked documents are, and how they update (P48)", () => {
   const dirty = () => ([...app.posts].reverse().find((post) => post.type === "document.changed")?.payload as { dirty: boolean } | undefined)?.dirty ?? false;
   const location = async (path: string, byPerson: boolean) => {

@@ -50,12 +50,18 @@ describe("automatic mode", () => {
     expect(await may([free, bundle([instance(await v1())], { locked: true })])).toBe(false);
     expect(await may([free], new UpdateMemory(), "manual")).toBe(false);
     const declined = new UpdateMemory();
-    declined.decline(await v2());
+    declined.decline(L, await v2());
     expect(await may([free], declined)).toBe(false);
     // Accepted once, then undone: the instances show the older version again and it is left that way.
     const applied = new UpdateMemory();
-    applied.noteAutomatic(await v2());
+    applied.noteAutomatic(L, await v2());
     expect(await may([free], applied)).toBe(false);
+  });
+
+  it("remembers Not Now for one link, not for a second link to a copy of the same document", async () => {
+    const memory = new UpdateMemory();
+    memory.decline("another-link", await v2());
+    expect(await may([instance(await v1())], memory)).toBe(true);
   });
 
   it("never takes a version with less information than the one shown, or one that would go in a circle", async () => {

@@ -3,25 +3,28 @@
  * Reading and validating the linked file is the host's work; these take the version it read.
  *
  * A LINK is one source relationship of this document: its key is on every instance that belongs to it, and the file it
- * points at is remembered under that key. A document holds at most one link per linked identity. Pointing instances at
- * another file makes a new link, so Undo brings back the old file as well as the old version.
+ * points at is remembered under that key. Several links may carry the same linked identity (two copies of one file);
+ * each shows its own version. Pointing instances at another file makes a new link, so Undo brings back the old file as
+ * well as the old version, and the instances left behind keep theirs.
  */
 import { circleRefusal } from "@/lib/lso/dependencies";
 import { linkedSize, placedAtOrigin } from "@/lib/lso/placement";
-import { linkedInstances } from "@/lib/lso/protection";
-import { instanceWithVersion, reframed } from "@/lib/lso/replace";
+import { coveredByConfirmation, linkedInstances, protectedInstances, type ProtectedInstance } from "@/lib/lso/protection";
+import { movedInstances as moved, type LinkedChange, type LinkedMove } from "@/lib/lso/declared";
+import { withLinkedVersion } from "@/lib/lso/replace";
 import type { PublishedVersion } from "@/lib/lso/types";
 import { createLocalId } from "@/lib/localIds";
 import type { WorkplaneShape } from "@/types/layerling";
 
 export type LinkRefusal =
   | { reason: "self" | "circle" | "gone" }
-  | { reason: "locked"; id: string; name: string }
+  /** The chosen file is a link this document already has, showing another version of it: the person chooses. */
+  | { reason: "version-conflict"; current: PublishedVersion; instances: { id: string; name: string }[] }
   /**
-   * This document already shows something else of that linked identity: another version of the same file
-   * ("version-conflict"), or the chosen file is a different one ("other-file"). The person chooses.
+   * Protected instances would change: chosen ones being relinked, or others of the target link taking the newer
+   * version. One consolidated confirmation; the locks stay as they are.
    */
-  | { reason: "version-conflict" | "other-file"; current: PublishedVersion; instances: { id: string; name: string }[] };
+  | { reason: "confirm"; protected: ProtectedInstance[] };
 
 export type ConflictChoice = "keep-current" | "use-new-for-all";
 
@@ -37,95 +40,112 @@ export function linkedInstanceShape(link: string, version: PublishedVersion, nam
   return { ...base, ...placedAtOrigin(base, linked, origin) };
 }
 
-/** Moves the named instances to `link` and `version`; groups holding them are re-framed; everything else is untouched. */
-function moved(shapes: readonly WorkplaneShape[], ids: ReadonlySet<string>, link: string, version: PublishedVersion): WorkplaneShape[] {
-  let changed = false;
-  const next = shapes.map((shape) => {
-    if (shape.linked) {
-      if (!ids.has(shape.id) || (shape.linked.link === link && shape.linked.version === version)) return shape;
-      changed = true;
-      return instanceWithVersion(shape, version, link);
-    }
-    if (!shape.groupedShapes?.length) return shape;
-    const parts = moved(shape.groupedShapes, ids, link, version);
-    if (parts === shape.groupedShapes) return shape;
-    changed = true;
-    return reframed(shape, parts);
-  });
-  return changed ? next : (shapes as WorkplaneShape[]);
-}
-
 type Target = {
   version: PublishedVersion;
-  /** The key of the link the chosen file already is, when the host knows it as one; absent for a file new to this document. */
+  /**
+   * The key of the link the chosen file already is, when the host knows it as one. Left out, the file is new to this
+   * document and gets a link of its own, whatever its identity.
+   */
   link?: string;
   onConflict?: ConflictChoice;
+  /** The protected instances the person was told an update of the link's version would touch, and agreed to. */
+  confirmed?: readonly ProtectedInstance[];
 };
 
-/** Which link and version a chosen file comes to, given the instances of the same identity that stay as they are. */
-function settle(shapes: readonly WorkplaneShape[], staying: ReturnType<typeof linkedInstances>, target: Target):
-  | { link: string; version: PublishedVersion; alsoMove: Set<string> }
+/**
+ * Which link and version a chosen file comes to. `staying` are the instances that already belong to that link and are
+ * not themselves being moved; `shapes` comes back with them updated if the person chose the newer version for all.
+ */
+function settle(shapes: readonly WorkplaneShape[], moving: ReadonlySet<string>, target: Target):
+  | { shapes: WorkplaneShape[]; link: string; version: PublishedVersion; moves: LinkedMove[]; protected: ProtectedInstance[] }
   | { refused: LinkRefusal } {
-  const held = staying[0]?.shape.linked;
-  if (!held) return { link: target.link ?? newLinkKey(), version: target.version, alsoMove: new Set() };
-  const sameContent = held.version.publishedContentHash === target.version.publishedContentHash && held.version.designContentHash === target.version.designContentHash;
-  const sameFile = target.link === held.link;
-  // Identical content from anywhere is the version already here; the link stays as it is.
-  if (sameContent) return { link: held.link, version: held.version, alsoMove: new Set() };
-  const instances = staying.map(({ shape }) => ({ id: shape.id, name: shape.name }));
-  if (!target.onConflict) return { refused: { reason: sameFile ? "version-conflict" : "other-file", current: held.version, instances } };
-  if (target.onConflict === "keep-current") return { link: held.link, version: held.version, alsoMove: new Set() };
-  // Another file replaces the relationship for all of them, under a new key.
-  return { link: sameFile ? held.link : target.link ?? newLinkKey(), version: target.version, alsoMove: new Set(staying.map(({ shape }) => shape.id)) };
+  const base = shapes as WorkplaneShape[];
+  const staying = target.link ? linkedInstances(shapes).filter(({ shape }) => shape.linked!.link === target.link && !moving.has(shape.id)) : [];
+  const held = staying[0]?.shape.linked?.version;
+  const asItIs = (link: string, version: PublishedVersion) => ({ shapes: base, link, version, moves: [], protected: [] });
+  if (!held) return asItIs(target.link ?? newLinkKey(), target.version);
+  const link = target.link!;
+  if (held.publishedContentHash === target.version.publishedContentHash && held.designContentHash === target.version.designContentHash) return asItIs(link, held);
+  if (!target.onConflict) return { refused: { reason: "version-conflict", current: held, instances: staying.map(({ shape }) => ({ id: shape.id, name: shape.name })) } };
+  if (target.onConflict === "keep-current") return asItIs(link, held);
+  // For the link's other instances this is an update of linked content, so the rule for updates applies (brief §11.3).
+  const others = staying.map(({ shape }) => shape.id);
+  return {
+    shapes: withLinkedVersion(shapes, link, target.version), link, version: target.version,
+    moves: [{ ids: others, link, version: target.version }],
+    protected: protectedInstances(shapes, link).filter((entry) => !moving.has(entry.id)),
+  };
 }
+
+const confirmation = (needed: ProtectedInstance[], confirmed: readonly ProtectedInstance[] | undefined): LinkRefusal | null =>
+  (coveredByConfirmation(confirmed ?? [], needed) ? null : { reason: "confirm", protected: needed });
+
+/** A command's result: the new objects, and the change to declare to the command boundary so that locks judge it rightly. */
+export type LinkedResult = { shapes: WorkplaneShape[]; change: LinkedChange };
 
 export function insertLinked(
   shapes: readonly WorkplaneShape[],
   input: Target & { name: string; origin: { x: number; y: number; z: number }; masterId: string },
-): { shapes: WorkplaneShape[]; id: string } | { refused: LinkRefusal } {
+): (LinkedResult & { id: string }) | { refused: LinkRefusal } {
   const circle = circleRefusal(input.masterId, input.version);
   if (circle) return { refused: { reason: circle } };
-  const existing = linkedInstances(shapes).filter(({ shape }) => shape.linked!.version.documentId === input.version.documentId);
-  const settled = settle(shapes, existing, input);
+  const settled = settle(shapes, new Set(), input);
   if ("refused" in settled) return settled;
-  const base = settled.alsoMove.size ? moved(shapes, settled.alsoMove, settled.link, settled.version) : (shapes as WorkplaneShape[]);
+  const ask = confirmation(settled.protected, input.confirmed);
+  if (ask) return { refused: ask };
   const added = linkedInstanceShape(settled.link, settled.version, input.name, input.origin);
-  return { shapes: [...base, added], id: added.id };
+  return { shapes: [...settled.shapes, added], id: added.id, change: { moves: settled.moves } };
 }
 
 /**
- * Points the chosen instances at another file's version. Placement, rotation, mirroring, scale, name, colour choice,
- * visibility, locks and grouping stay; the new document's origin stands where the old one's stood. A lock on an instance,
- * or on a group around it, refuses: unlike an update, this changes a relationship this document owns. That holds for the
- * other instances of the same identity too, if they are to move along.
+ * Relink of chosen instances: only they point at the other file. Placement, rotation, mirroring, scale, name, colour
+ * choice, visibility, locks and grouping stay; the new document's origin stands where the old one's stood. A protected
+ * instance (its own lock or a group's around it) is changed only after one consolidated confirmation (P49).
  */
 export function relinkInstances(
   shapes: readonly WorkplaneShape[],
   input: Target & { ids: readonly string[]; masterId: string },
-): { shapes: WorkplaneShape[] } | { refused: LinkRefusal } {
+): LinkedResult | { refused: LinkRefusal } {
   const circle = circleRefusal(input.masterId, input.version);
   if (circle) return { refused: { reason: circle } };
   const chosen = new Set(input.ids);
-  const all = linkedInstances(shapes);
-  if (!input.ids.length || all.filter(({ shape }) => chosen.has(shape.id)).length !== chosen.size) return { refused: { reason: "gone" } };
-  const staying = all.filter(({ shape }) => !chosen.has(shape.id) && shape.linked!.version.documentId === input.version.documentId);
-  const settled = settle(shapes, staying, input);
+  const found = linkedInstances(shapes).filter(({ shape }) => chosen.has(shape.id));
+  if (!chosen.size || found.length !== chosen.size) return { refused: { reason: "gone" } };
+  const settled = settle(shapes, chosen, input);
   if ("refused" in settled) return settled;
-  const moving = new Set([...chosen, ...settled.alsoMove]);
-  for (const { shape, above } of all.filter((entry) => moving.has(entry.shape.id))) {
-    const holder = [...above, shape].find((object) => object.locked || object.shapeLocked);
-    if (holder) return { refused: { reason: "locked", id: holder.id, name: holder.name } };
-  }
-  return { shapes: moved(shapes, moving, settled.link, settled.version) };
+  const relinked = [...new Set(found.map(({ shape }) => shape.linked!.link))]
+    .filter((link) => link !== settled.link)
+    .flatMap((link) => protectedInstances(shapes, link).filter((entry) => chosen.has(entry.id)));
+  const ask = confirmation([...relinked, ...settled.protected], input.confirmed);
+  if (ask) return { refused: ask };
+  return {
+    shapes: moved(settled.shapes, chosen, settled.link, settled.version),
+    change: { moves: [...settled.moves, { ids: [...chosen], link: settled.link, version: settled.version }] },
+  };
+}
+
+/** Relink of a whole relationship: every instance of `from`, hidden and nested ones included. */
+export function relinkLink(
+  shapes: readonly WorkplaneShape[],
+  input: Target & { from: string; masterId: string },
+): LinkedResult | { refused: LinkRefusal } {
+  const ids = linkedInstances(shapes).filter(({ shape }) => shape.linked!.link === input.from).map(({ shape }) => shape.id);
+  return relinkInstances(shapes, { ...input, ids });
 }
 
 /**
- * Pasted objects as this document can take them. A linked object of a document that is already linked here joins that
- * link and shows its version (the destination's is kept, brief §12.3: existing instances never change); one that would
+ * Pasted objects as this document can take them. A pasted link whose file this document is known to link already
+ * (`sameFile`) joins that link and shows its version: the destination's is kept (brief §12.3), and existing instances
+ * never change. Otherwise the pasted relationship stands beside the others, even for the same identity. One that would
  * make this document link itself, directly or through another, is left out.
  */
-export function reconcilePasted(existing: readonly WorkplaneShape[], pasted: readonly WorkplaneShape[], masterId: string | null): { shapes: WorkplaneShape[]; keptVersion: number; refused: number } {
-  const held = new Map(linkedInstances(existing).map(({ shape }) => [shape.linked!.version.documentId, shape.linked!]));
+export function reconcilePasted(
+  existing: readonly WorkplaneShape[],
+  pasted: readonly WorkplaneShape[],
+  masterId: string | null,
+  sameFile: (pastedLink: string, heldLink: string) => boolean = () => false,
+): { shapes: WorkplaneShape[]; keptVersion: number; refused: number } {
+  const held = new Map(linkedInstances(existing).map(({ shape }) => [shape.linked!.link, shape.linked!]));
   let keptVersion = 0;
   let refused = 0;
   let shapes = pasted.filter((shape) => {
@@ -134,14 +154,10 @@ export function reconcilePasted(existing: readonly WorkplaneShape[], pasted: rea
     return !circles;
   });
   for (const { shape } of linkedInstances(shapes)) {
-    const here = held.get(shape.linked!.version.documentId);
-    if (!here) {
-      // Pasted links of one identity agree among themselves too.
-      held.set(shape.linked!.version.documentId, shape.linked!);
-      continue;
-    }
-    if (here.link === shape.linked!.link && here.version === shape.linked!.version) continue;
-    if (here.version.publishedContentHash !== shape.linked!.version.publishedContentHash) keptVersion += 1;
+    const { link, version } = shape.linked!;
+    const here = held.get(link) ?? [...held.values()].find((entry) => entry.version.documentId === version.documentId && sameFile(link, entry.link));
+    if (!here || (here.link === link && here.version === version)) continue;
+    if (here.version.publishedContentHash !== version.publishedContentHash) keptVersion += 1;
     shapes = moved(shapes, new Set([shape.id]), here.link, here.version);
   }
   return { shapes: shapes as WorkplaneShape[], keptVersion, refused };

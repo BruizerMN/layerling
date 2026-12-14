@@ -1,5 +1,6 @@
 "use client";
 import { linkedEditRefused } from "@/lib/lso/rules";
+import { linkedChangeJudged, type LinkedChange } from "@/lib/lso/declared";
 import { linkedExportFaceColors } from "@/lib/lso/exportColors";
 import { publicationBuilder } from "@/components/workplane/viewportShapeObjects";
 import { clipboardVersions, copiedHint, rememberCopiedHints, withClipboardVersions } from "@/lib/lso/clipboard";
@@ -3143,7 +3144,7 @@ type EditPlan =
   /** `effects`: associated changes (Visual Group membership) queued with `afterCommit`; they happen only if the commit does. */
   /** `transition` (L1-6b): a SESSION TRANSITION, judged by its declaration (`transitionRefused`), with the open `levels` after it and its `prepare` (a session's
    *  history frame), which runs only once the transition has been judged. Only `editTransition` makes such a plan. */
-  | { shapes: readonly WorkplaneShape[]; selectedIds?: string[]; message?: string; effects?: () => void; keyRunKey?: string; amendNewest?: boolean; amends?: Amendment; replaces?: readonly Replacement[]; staleMessage?: string; notes?: (current: readonly WorkplaneNote[]) => WorkplaneNote[]; keepLocks?: boolean; upgrade?: RepresentationUpgrade; plates?: { workspace: WorkplaneWorkspaceSettings; map: readonly (number | null)[] }; transition?: TransitionDeclaration; levels?: OpenGroupLevel[]; prepare?: () => void }
+  | { shapes: readonly WorkplaneShape[]; selectedIds?: string[]; message?: string; effects?: () => void; keyRunKey?: string; amendNewest?: boolean; amends?: Amendment; replaces?: readonly Replacement[]; staleMessage?: string; notes?: (current: readonly WorkplaneNote[]) => WorkplaneNote[]; keepLocks?: boolean; upgrade?: RepresentationUpgrade; linkedChange?: LinkedChange; plates?: { workspace: WorkplaneWorkspaceSettings; map: readonly (number | null)[] }; transition?: TransitionDeclaration; levels?: OpenGroupLevel[]; prepare?: () => void }
   /** `refused: ""`: the reason was already shown. */
   | { refused: string; sticky?: boolean }
   | null;
@@ -6058,6 +6059,8 @@ export function LayerlingEditor({
   };
   /** P18: the objects of a representation upgrade that `editShapes` declared and `reviewEdit` judged, while that one commit runs (otherwise null). */
   const upgradeJudgedRef = useRef<ReadonlySet<string> | null>(null);
+  /** The declared update or relink of linked objects that `reviewEdit` judged, while that one commit runs. */
+  const linkedChangeRef = useRef<LinkedChange | null>(null);
   const commitShapes = useCallback(
     (next: WorkplaneShape[], nextSelection: string | string[] | null | typeof KEEP_SELECTION = selectedIds, message?: string, keyRunKey?: string, amendNewest = false): boolean => {
     return documentStore.transact("commit", () => {
@@ -6090,7 +6093,8 @@ export function LayerlingEditor({
       if (!openGroupTransitionRef.current) {
         const upgraded = upgradeJudgedRef.current;
         const was = upgraded ? new Map(shapesRef.current.map((shape) => [shape.id, shape])) : null;
-        const held = shapeLockBroken(shapesRef.current, upgraded && was ? canonicalNext.map((shape) => (upgraded.has(shape.id) && was.has(shape.id) ? was.get(shape.id)! : shape)) : canonicalNext);
+        const seen = upgraded && was ? canonicalNext.map((shape) => (upgraded.has(shape.id) && was.has(shape.id) ? was.get(shape.id)! : shape)) : canonicalNext;
+        const held = shapeLockBroken(shapesRef.current, linkedChangeRef.current ? linkedChangeJudged(shapesRef.current, seen, linkedChangeRef.current) : seen);
         // A Linked Smart Object is never turned into geometry of this document, whatever tool got this far (lib/lso/rules.ts).
         const linked = held ? null : linkedEditRefused(shapesRef.current, canonicalNext);
         if (held || linked) {
@@ -6217,7 +6221,7 @@ export function LayerlingEditor({
       ? editableIds(levels.map((level) => level.childIds), new Set(current.map((shape) => shape.id)))
       : null;
     const plates = plan.plates ? { before: workspaceSettingsRef.current, after: plan.plates.workspace, map: plan.plates.map } : undefined;
-    const review = reviewEdit(current, plan.shapes, { members, canonicalize: canonicalizeChanged, replaces: plan.replaces, keepLocks: plan.keepLocks, upgrade: plan.upgrade, plateLayout: plates });
+    const review = reviewEdit(current, plan.shapes, { members, canonicalize: canonicalizeChanged, replaces: plan.replaces, keepLocks: plan.keepLocks, upgrade: plan.upgrade, plateLayout: plates, linkedChange: plan.linkedChange });
     // A plate operation that moves no body (add, rename, another size with nothing on the later plates) still changes the document: its plates.
     if (review.outcome === "unchanged" && !(plates && !samePlateLayout(plateLayoutOf(plates.before), plateLayoutOf(plates.after)))) return "unchanged";
     if (review.outcome === "refused") {
@@ -6263,6 +6267,7 @@ export function LayerlingEditor({
       }
       // A declared upgrade passed `reviewEdit` (which checked each named object); the commit's own Lock Properties check is told which, for this commit only.
       upgradeJudgedRef.current = plan.upgrade ? new Set(plan.upgrade.ids) : null;
+      linkedChangeRef.current = plan.linkedChange ?? null;
       amendmentRef.current = plan.amends ?? null;
       if (levelTransition) openGroupTransitionRef.current = true;
       let committed: boolean;
@@ -6270,6 +6275,7 @@ export function LayerlingEditor({
         committed = commitShapes(plan.shapes as WorkplaneShape[], plan.selectedIds ?? KEEP_SELECTION, plan.message, plan.keyRunKey, plan.amendNewest === true);
       } finally {
         upgradeJudgedRef.current = null;
+        linkedChangeRef.current = null;
         amendmentRef.current = null;
         if (levelTransition) openGroupTransitionRef.current = false;
       }
@@ -8583,7 +8589,12 @@ export function LayerlingEditor({
           elevation: cleanNearZero((shape.elevation ?? 0) + centering.y),
         }))
         : pasteNudged(copies, sourceClipboard);
-      const linked = reconcilePasted(current as WorkplaneShape[], pasted, linkStateRef.current.masterId);
+      // The same file, as far as this page can tell: the copy was found where a link here was found.
+      const sameFile = (pastedLink: string, heldLink: string) => {
+        const [a, b] = [copiedHint(pastedLink)?.absolutePath, linkStateRef.current.hints[heldLink]?.absolutePath];
+        return Boolean(a) && a === b;
+      };
+      const linked = reconcilePasted(current as WorkplaneShape[], pasted, linkStateRef.current.masterId, sameFile);
       for (const { shape } of linkedInstances(linked.shapes)) {
         const hint = copiedHint(shape.linked!.link);
         if (hint && !linkStateRef.current.hints[shape.linked!.link]) linkStateRef.current = { ...linkStateRef.current, hints: { ...linkStateRef.current.hints, [shape.linked!.link]: hint } };

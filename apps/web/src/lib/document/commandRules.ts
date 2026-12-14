@@ -7,6 +7,7 @@
  * them is wider than before.
  */
 import { linkedEditRefused } from "@/lib/lso/rules";
+import { linkedChangeJudged, type LinkedChange } from "@/lib/lso/declared";
 import { plateCenterX, plateCount, plateOfShape, shapeMovedAlongX } from "@/lib/buildPlates";
 import { prepareContextCommit } from "@/lib/editingContext";
 import { honeycombUpgradeHolds } from "@/lib/honeycombUpgrade";
@@ -233,7 +234,7 @@ export type EditReview =
 export function reviewEdit(
   current: readonly WorkplaneShape[],
   next: readonly WorkplaneShape[],
-  options: { members: ReadonlySet<string> | null; canonicalize: (shape: WorkplaneShape) => WorkplaneShape; replaces?: readonly Replacement[]; keepLocks?: boolean; plateLayout?: PlateLayoutDeclaration; upgrade?: RepresentationUpgrade },
+  options: { members: ReadonlySet<string> | null; canonicalize: (shape: WorkplaneShape) => WorkplaneShape; replaces?: readonly Replacement[]; keepLocks?: boolean; plateLayout?: PlateLayoutDeclaration; upgrade?: RepresentationUpgrade; linkedChange?: LinkedChange },
 ): EditReview {
   // A plate operation is judged even when no body moves (a removed plate that holds a locked body is refused whatever the bodies' change looks like).
   if (options.plateLayout) {
@@ -247,7 +248,9 @@ export function reviewEdit(
   // What the lock rules see: under a plate-layout declaration a locked body that only rode with its plate counts as unchanged (and nothing else does).
   const plated = options.plateLayout ? (plateLayoutJudged(current, prepared.shapes, options.plateLayout) as { judged: WorkplaneShape[] }).judged : prepared.shapes;
   // A declared upgrade: an object that passes its check counts as unchanged for the lock rules (Lock Object and Lock Properties); nothing else does.
-  const judged = options.upgrade ? upgradeJudged(current, plated, options.upgrade) : plated;
+  const upgraded = options.upgrade ? upgradeJudged(current, plated, options.upgrade) : plated;
+  // A declared update or relink of linked objects, already confirmed where that is needed: it counts as unchanged too.
+  const judged = options.linkedChange ? linkedChangeJudged(current, upgraded, options.linkedChange) : upgraded;
   // `keepLocks` (L1-4 family 6b): a write that is not an unlock (an asynchronous command's final write) may not take a lock off. Without it, a result built
   // from a copy taken BEFORE a lock would pass as "unlocked in the same change" and silently drop the lock (L1-V76).
   if (options.keepLocks) {
@@ -256,7 +259,7 @@ export function reviewEdit(
   }
   const linked = linkedEditRefused(current, prepared.shapes);
   if (linked) return { outcome: "refused", reason: "linked", shape: linked };
-  const held = shapeLockBroken(current as WorkplaneShape[], options.upgrade ? judged : prepared.shapes);
+  const held = shapeLockBroken(current as WorkplaneShape[], options.upgrade || options.linkedChange ? judged : prepared.shapes);
   if (held) return { outcome: "refused", reason: "shapeLock", shape: held };
   const locked = objectLockBroken(current, judged);
   if (locked) return { outcome: "refused", reason: "objectLock", shape: locked };

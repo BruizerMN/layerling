@@ -67,6 +67,17 @@ describe("saving linked objects", () => {
     expect(restored.linkUpdateMode).toBe("manual");
   });
 
+  it("keeps two links to copies of one document apart, sharing identical geometry", async () => {
+    const red = await version([{ at: [0, 0, 0], size: [8, 8, 8], color: "#ff0000" }]);
+    const recoloured = await version([{ at: [0, 0, 0], size: [8, 8, 8], color: "#0000ff" }], { revision: 2 });
+    const shapes = [instance(red, { id: "a", link: "first" }), instance(recoloured, { id: "b", link: "second" })];
+    const saved = await exportLylProject(input(shapes, { linkHints: { first: { relativePath: "A.hly" }, second: { relativePath: "B.hly" } } }));
+    expect(open(saved).project.links).toEqual({ first: { relativePath: "A.hly", documentId: DOC_A }, second: { relativePath: "B.hly", documentId: DOC_A } });
+    expect(assets(saved)).toEqual(["compiled-appearance", "compiled-appearance", "compiled-geometry"]);
+    const restored = await importLylProject(saved);
+    expect(restored.shapes.map((shape) => [shape.linked!.link, shape.linked!.version.revisionId])).toEqual([["first", red.revisionId], ["second", recoloured.revisionId]]);
+  });
+
   it("writes only the versions the saved states use, and writes an older one again after Undo", async () => {
     const [old, next] = [await v1(), await v2()];
     const before = [instance(old, { id: "a" })];

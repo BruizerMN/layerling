@@ -724,6 +724,10 @@ function sameNumberList(a: readonly number[] | undefined, b: readonly number[] |
 export function workplaneShapesEqual(a: WorkplaneShape, b: WorkplaneShape) {
   return (
     a.id === b.id &&
+    // A linked object's version can change (an update, a relink) with its box unchanged.
+    a.linked?.link === b.linked?.link &&
+    a.linked?.version === b.linked?.version &&
+    a.linked?.scale === b.linked?.scale &&
     a.name === b.name &&
     a.kind === b.kind &&
     a.color === b.color &&
