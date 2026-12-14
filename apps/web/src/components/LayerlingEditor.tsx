@@ -21073,6 +21073,8 @@ export function LayerlingEditor({
     [insertLylDesign, selectFiles],
   );
 
+  /** U1: told of every selection made through the editor, so that a waiting command keeps to its own and leaves this one. */
+  const selectedByHandRef = useRef<(ids: readonly string[]) => void>(() => {});
   // Objects Sidebar navigational focus (Build 0116): an object inside a closed group that the sidebar points at. A page-only, unsaved state (a path): not a selection, no document change,
   // no Undo step. Any selection command (a click in the Workspace, the sidebar, a command) ends it; establishing it is the one selection change that does not.
   const [nestedFocusPath, setNestedFocusPath] = useState<NestedFocusPath | null>(null);
@@ -21085,6 +21087,7 @@ export function LayerlingEditor({
     // commit that arrives with, or just after, a selection from the Objects Sidebar) never works from an older selection and never puts it back.
     const next = selectedIdsAfter(selectedIdsRef.current, id, mode);
     setSelectedIds(next);
+    selectedByHandRef.current(next);
   }, []);
 
   // ---- Visual Groups palette (native app only): what it shows is published while it is open; what it asks for runs through the functions above ----
@@ -21247,9 +21250,11 @@ export function LayerlingEditor({
   // U1: host commands and keys take their turn behind Inspector edits that are still on their way.
   const [commandOrder] = useState(() => new CommandOrder(() => nativeInspectorRef.current?.inspectorEngine ?? null, () => documentStore.replacements, {
     get: () => documentStore.state.selectedIds,
-    set: (ids) => documentStore.set("selectedIds", [...ids]),
+    // Only what is still there: a selection put back after a held command leaves out what the command removed.
+    set: (ids) => documentStore.set("selectedIds", ids.filter((id) => documentStore.state.shapes.some((shape) => shape.id === id))),
   }));
   const keyHandlerRef = useRef<(event: KeyboardEvent) => void>(() => {});
+  selectedByHandRef.current = (ids) => commandOrder.selectedByHand(ids);
   const replayingKeyRef = useRef(false);
   // L1-3: THE boundary for operations from the host (menus, toolbar, sidebars): no command has to remember it.
   useEffect(() => {
@@ -21511,7 +21516,7 @@ export function LayerlingEditor({
       align: alignSelectionTo, mirror: mirrorSelectionAcross, layFlat: layFlatOnFace, carryDrop: dropCarried, arrange: buildPlates.arrange,
       wrap: wrapSelectionAroundCylinder, textBlock: makeTextBlock, iconTags: makeIconTags, removeTexture: removeSelectedSurfaceTexture,
       portScrews: choosePortPresetWithScrewHoles, vaseAccessories: layOutVaseAccessories, scalePercent: scaleSelectionByPercent, moveInList: moveShapeInList,
-      addShape, plateMove: buildPlates.move, plateRemove: buildPlates.remove, toPlate: buildPlates.moveSelectionToPlate,
+      addShape, select: selectShape, plateMove: buildPlates.move, plateRemove: buildPlates.remove, toPlate: buildPlates.moveSelectionToPlate,
       // L1-4 (P18): the rest of the plates bar (Add, Rename) and the workplane settings (another plate size), for the plate transactions.
       honeycombKept: () => Object.fromEntries(honeycombKeptRef.current),
       // A24 (P23): writes the plate list directly (the test of the L1-V92 restoration: no product path changes the plates inside a session any more).

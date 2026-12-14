@@ -91,6 +91,33 @@ describe("the order", () => {
     await new Promise((resolve) => setTimeout(resolve, 40));
     expect(acted).toEqual(["duplicate b", "delete copy"]);
   });
+  it("acts on what was asked for and then gives back what was selected by hand since", async () => {
+    const q = queue();
+    const selection = chosen(["q"]);
+    const order = new CommandOrder(() => q, () => 1, selection);
+    const acted: string[] = [];
+    q.hold();
+    order.run(true, () => { acted.push(`delete ${selection.get()}`); selection.set([]); });
+    selection.set(["b"]);
+    order.selectedByHand(["b"]); // a click in the 3D view
+    q.release();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect([acted, selection.get()]).toEqual([["delete q"], ["b"]]);
+  });
+  it("takes a command asked for after such a click to be for what was clicked", async () => {
+    const q = queue();
+    const selection = chosen(["q"]);
+    const order = new CommandOrder(() => q, () => 1, selection);
+    const acted: string[] = [];
+    q.hold();
+    order.run(true, () => acted.push(`hide ${selection.get()}`));
+    selection.set(["b"]);
+    order.selectedByHand(["b"]);
+    order.run(true, () => acted.push(`lock ${selection.get()}`));
+    q.release();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect([acted, selection.get()]).toEqual([["hide q", "lock b"], ["b"]]);
+  });
   it("is one per window: a busy Inspector elsewhere holds nothing here", () => {
     const busy = queue();
     busy.hold();

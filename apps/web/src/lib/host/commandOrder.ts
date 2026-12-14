@@ -47,8 +47,13 @@ export type Selection = { get(): readonly string[]; set(ids: readonly string[]):
 
 export class CommandOrder {
   private held = 0;
-  /** The selection the next held command was asked for: that of the first one, then what each held command leaves. */
+  /** What a held command acts on when the person has selected nothing by hand since the one before: what that one leaves. */
   private expected: readonly string[] = [];
+  /** Selections made by hand while commands waited: how many, how many there were at the latest command, and the latest. */
+  private hands = 0;
+  private handsAtLatest = 0;
+  private hand: readonly string[] = [];
+  private running = false;
 
   /**
    * @param document a value that changes when the whole document is replaced: a command held for one document is never run
@@ -61,30 +66,59 @@ export class CommandOrder {
     return this.held > 0 || Boolean(this.queue()?.owesEdits);
   }
 
+  /**
+   * The person selected (a click in the 3D view does not come this way as a command). Told rather than guessed: the
+   * selection also moves for other reasons, and those must not count as theirs.
+   */
+  selectedByHand(ids: readonly string[]): void {
+    if (this.running || this.held === 0) return;
+    this.hands += 1;
+    this.hand = ids;
+  }
+
   run(changes: boolean, work: () => void): void {
     const queue = this.queue();
+    const now = () => {
+      this.running = true;
+      try {
+        work();
+      } finally {
+        this.running = false;
+      }
+    };
     if (!queue || (this.held === 0 && !(changes && queue.owesEdits))) {
-      work();
+      now();
       return;
     }
     const askedFor = this.document();
-    if (this.held === 0) this.expected = this.selection.get();
+    // Asked for after a selection by hand: this command is for that. Otherwise for what the one before leaves.
+    const own = this.held === 0 ? this.selection.get() : this.hands !== this.handsAtLatest ? this.hand : null;
+    const hands = this.hands;
+    this.handsAtLatest = hands;
     this.held += 1;
     void queue.enqueue(async () => {
       this.held -= 1;
       if (this.document() !== askedFor) return;
-      // An edit that landed in the meantime (a late rebuild selects its own object) must not change what the command acts
-      // on: only other held commands, and the selections made between them, do that.
-      const now = this.selection.get();
-      if (now.length !== this.expected.length || now.some((id, index) => id !== this.expected[index])) {
-        this.selection.set(this.expected);
-        await new Promise((resolve) => setTimeout(resolve, 0));
+      // Nothing that happened meanwhile (a late rebuild, a later click) may change what the command acts on.
+      const target = own ?? this.expected;
+      if (!same(this.selection.get(), target)) {
+        this.selection.set(target);
+        await turn();
       }
-      work();
+      now();
       // The next edit in the queue works from what this command left, once it has been rendered.
       await queue.rendered();
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await turn();
       this.expected = this.selection.get();
+      // What was selected by hand after this command was asked for stays selected, less whatever the command removed.
+      if (this.hands !== hands) {
+        this.selection.set(this.hand);
+        await turn();
+      }
     });
   }
 }
+
+const same = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id) => b.includes(id));
+/** Lets the editor render what was just written. */
+const turn = () => new Promise<void>((resolve) => setTimeout(resolve, 0));

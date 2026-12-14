@@ -88,6 +88,16 @@ describe("an edit still on its way is not overtaken", () => {
     expect([Object.keys(after).sort(), selection()]).toEqual([["C", "Q"], ["C"]]);
   });
 
+  it("and a click in the 3D view while a command waits is not lost to it", async () => {
+    await typedBehindARebuild();
+    app.command("edit.delete");
+    // The very function the viewport calls on a click: it does not come through the command gate.
+    (window as unknown as { __layerlingViewportHandlers: { current: { select(id: string): void } } }).__layerlingViewportHandlers.current.select("C");
+    await app.settle(300);
+    await finish();
+    expect([Object.keys(await app.scene()).sort(), selection()]).toEqual([["C", "Q"], ["C"]]);
+  });
+
   it("selecting is answered at once while only edits are waiting, and the edit still goes to its own object", async () => {
     const typed = await typedBehindARebuild();
     app.select("C");
