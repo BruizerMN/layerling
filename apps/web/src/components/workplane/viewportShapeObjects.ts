@@ -1,5 +1,6 @@
 "use client";
 
+import type { PublicationBuilder } from "@/lib/lso/compile";
 import { EMPTY_LINKED_SIZE, isEmptyVersion, versionBox } from "@/lib/lso/placement";
 import { DimmingRegistry } from "@/components/workplane/viewportDimming";
 import * as THREE from "three";
@@ -3616,6 +3617,13 @@ export function buildPartColoredMeshGeometry(
   // stored positions, which may sit a hair higher or lower.
   return colorByOwnership(getImportedMeshGeometry(mesh), lowestY(mesh.positions), solids);
 }
+
+/** The builder a document's publication is compiled with (lib/lso/compile.ts): exactly what the view draws, colours worked out now. */
+export const publicationBuilder: PublicationBuilder = {
+  create: (shape) => createShapeObject(shape, false, undefined, false),
+  dispose: (object) => disposeObject(object),
+  coloursUnavailable: (shape) => !shape.hole && Boolean(shape.importedMesh && shape.groupedShapes?.length) && groupShowsPartColors(shape) && !loadedManifoldRuntime() && partsNeedKernel(shape.groupedShapes!),
+};
 
 const partObjects: PartObjects = {
   create: (part) => {

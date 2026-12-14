@@ -1,0 +1,141 @@
+/**
+ * Working out what a document publishes for the documents that link it (brief §3): what it displays, as triangles and
+ * colours in its own frame, one body per visible solid top-level object. A bundle and a plain group drawn merged give
+ * their parts as separate bodies (never a union); a cut body is its own stored mesh; a linked object inside is baked from
+ * the version this document accepted. No hierarchy, history or modelling data goes out. Hidden objects, holes, reference
+ * images and rulers give nothing, but hidden links are still listed as dependencies.
+ *
+ * The viewport's own object builder is passed in, so a body cannot differ from how it is drawn.
+ */
+import * as THREE from "three";
+import { expandBundles } from "@/lib/editorBooleans";
+import { dependenciesOf } from "@/lib/lso/dependencies";
+import { boundsOf, publishedContentHash } from "@/lib/lso/publication";
+import { PublishedVersion, type PublishedBody } from "@/lib/lso/types";
+import type { WorkplaneShape } from "@/types/layerling";
+
+export type PublicationBuilder = {
+  /** The object as the view draws it, colours worked out now. */
+  create: (shape: WorkplaneShape) => THREE.Object3D;
+  dispose: (object: THREE.Object3D) => void;
+  /** True when this body's own colours cannot be worked out here and now. */
+  coloursUnavailable: (shape: WorkplaneShape) => boolean;
+};
+
+export type CompileInput = {
+  shapes: readonly WorkplaneShape[];
+  documentId: string;
+  revisionId: string;
+  designContentHash: string;
+  algorithm: string;
+};
+
+const PLAIN = new Set<WorkplaneShape["groupOperation"]>([undefined, "group"]);
+
+/** The objects that become bodies, each placed in the document's frame. */
+export function publishedRoots(shapes: readonly WorkplaneShape[]): WorkplaneShape[] {
+  // A plain group without a stored body and without holes is its parts, drawn merged: they go out one by one.
+  const opened = (list: readonly WorkplaneShape[]): WorkplaneShape[] => expandBundles(list).flatMap((shape) => (
+    shape.groupedShapes?.length && !shape.importedMesh && !shape.hole && PLAIN.has(shape.groupOperation) && shape.groupedShapes.every((part) => !part.hole)
+      ? opened([{ ...shape, groupOperation: "bundle" }])
+      : [shape]
+  ));
+  return opened(shapes.filter((shape) => !shape.hidden && !shape.imagePlate && shape.kind !== "ruler")).filter((shape) => !shape.hidden && !shape.hole && !shape.imagePlate);
+}
+
+type Soup = { positions: number[]; normals: number[]; colors: number[] };
+
+function bake(object: THREE.Object3D, fallback: string, into: Soup) {
+  const corner = new THREE.Vector3();
+  const normal = new THREE.Vector3();
+  const tint = new THREE.Color();
+  object.updateMatrixWorld(true);
+  object.traverse((node) => {
+    if (!(node instanceof THREE.Mesh) || !node.visible || !node.userData.shapeSurface) return;
+    const source = node.geometry as THREE.BufferGeometry;
+    const position = source.getAttribute("position") as THREE.BufferAttribute | undefined;
+    if (!position) return;
+    const sourceNormal = source.getAttribute("normal") as THREE.BufferAttribute | undefined;
+    const vertexColor = source.getAttribute("color") as THREE.BufferAttribute | undefined;
+    const materials = Array.isArray(node.material) ? node.material : [node.material];
+    const total = source.index ? source.index.count : position.count;
+    const ranges = Array.isArray(node.material) && source.groups.length ? source.groups : [{ start: 0, count: total, materialIndex: 0 }];
+    const normalMatrix = new THREE.Matrix3().getNormalMatrix(node.matrixWorld);
+    // A mirrored object's triangles are wound back, so what goes out is consistently outward.
+    const corners = node.matrixWorld.determinant() < 0 ? [0, 2, 1] : [0, 1, 2];
+    for (const range of ranges) {
+      const material = (materials[range.materialIndex ?? 0] ?? materials[0]) as THREE.MeshStandardMaterial;
+      const perCorner = Boolean(vertexColor) && material?.vertexColors === true;
+      const end = Math.min(range.start + range.count, total);
+      for (let first = range.start; first + 2 < end; first += 3) {
+        for (const step of corners) {
+          const at = source.index ? source.index.getX(first + step) : first + step;
+          corner.fromBufferAttribute(position, at).applyMatrix4(node.matrixWorld);
+          into.positions.push(corner.x, corner.y, corner.z);
+          if (sourceNormal) normal.fromBufferAttribute(sourceNormal, at).applyMatrix3(normalMatrix).normalize();
+          else normal.set(0, 1, 0);
+          into.normals.push(normal.x, normal.y, normal.z);
+          if (perCorner) tint.fromBufferAttribute(vertexColor!, at);
+          else if (material?.color) tint.copy(material.color);
+          else tint.set(fallback);
+          into.colors.push(tint.r, tint.g, tint.b);
+        }
+      }
+    }
+  });
+}
+
+/**
+ * The compilation, one body at a time, so that the caller can leave the page its turns between bodies. A body that cannot
+ * be built is published as unavailable and named; it is never left out silently.
+ */
+export function* compileSteps(input: CompileInput, builder: PublicationBuilder): Generator<void, { geometry: { positions: Float64Array; normals: Float32Array }; appearance: Float32Array; bodies: PublishedBody[] }> {
+  const soup: Soup = { positions: [], normals: [], colors: [] };
+  const bodies: PublishedBody[] = [];
+  for (const shape of publishedRoots(input.shapes)) {
+    const first = soup.positions.length / 3;
+    let geometry: PublishedBody["geometry"] = "ok";
+    let appearance: PublishedBody["appearance"] = "ok";
+    try {
+      if (builder.coloursUnavailable(shape)) appearance = "unavailable";
+      const object = builder.create(shape);
+      try {
+        bake(object, shape.color, soup);
+      } finally {
+        builder.dispose(object);
+      }
+    } catch {
+      soup.positions.length = soup.normals.length = soup.colors.length = first * 3;
+      geometry = appearance = "unavailable";
+    }
+    const vertexCount = soup.positions.length / 3 - first;
+    if (vertexCount === 0 && geometry === "ok") geometry = "unavailable";
+    bodies.push({ name: shape.name, firstVertex: first, vertexCount, color: shape.color, geometry, appearance });
+    yield;
+  }
+  return { geometry: { positions: Float64Array.from(soup.positions), normals: Float32Array.from(soup.normals) }, appearance: Float32Array.from(soup.colors), bodies };
+}
+
+export async function compilePublication(input: CompileInput, builder: PublicationBuilder, between: () => Promise<void> | void = () => undefined): Promise<PublishedVersion> {
+  const steps = compileSteps(input, builder);
+  let step = steps.next();
+  while (!step.done) {
+    await between();
+    step = steps.next();
+  }
+  const { geometry, appearance, bodies } = step.value;
+  return new PublishedVersion(
+    {
+      documentId: input.documentId,
+      revisionId: input.revisionId,
+      designContentHash: input.designContentHash,
+      publishedContentHash: await publishedContentHash(geometry, appearance, bodies),
+      bodies,
+      dependencies: dependenciesOf(input.shapes),
+      bounds: boundsOf(geometry.positions),
+      algorithm: input.algorithm,
+    },
+    geometry,
+    appearance,
+  );
+}
