@@ -15861,6 +15861,7 @@ export function LayerlingEditor({
     shapesRef, selectedIdsRef, notesRef, historyViewStateRef, projectAssetsRef, workspaceSettingsRef, snapGridRef, projectInfoRef, placementWorkplaneRef,
     newShapeOrigin: buildPlates.newShapeOrigin,
     layerlingFilesOnly: Boolean(nativeDocument),
+    addVisualGroups: (groups) => updateVisualGroups((current) => ({ items: [...current.items, ...groups] })),
   });
   const noticeError = (error: unknown) => setNotice(error instanceof Error ? localizedError(error.message) : String(error));
   // Import Layerling Files (Build 0070, host protocol `designInsert.v1`): the host chose the files and hands over one-file resource urls; the bodies go into
@@ -15887,7 +15888,7 @@ export function LayerlingEditor({
       if (current.sketch) return refuseAll("Sketch mode is active. Switch to the 3D editor and try again");
       if (designInsertBusyRef.current) return refuseAll("Another import is still running");
       designInsertBusyRef.current = true;
-      void current.insertDesignFiles(files.map((file) => ({ fileName: file.fileName, load: () => fetchDocumentBytes(file) })))
+      void current.insertDesignFiles(files.map((file) => ({ fileName: file.fileName, load: () => fetchDocumentBytes(file) })), undefined, event.payload.source)
         .then((outcome) => answer(outcome.imported, outcome.failures))
         .catch((error) => refuseAll(error instanceof Error && error.message ? error.message : "The import failed unexpectedly"))
         .finally(() => { designInsertBusyRef.current = false; });

@@ -571,7 +571,7 @@ export type HostEvent =
   /** `visualGroups.v1`: the palette is open (the page publishes `visualGroups.state`) or closed. */
   | { session: string; protocol: number; id: string; type: "visualGroups.watch"; payload: { documentId: string; watching: boolean } }
   /** `designInsert.v1`: put the bodies of these files into the open design (one undo step) and answer with `designInsert.result` for `requestId`. */
-  | { session: string; protocol: number; id: string; type: "designInsert.insert"; payload: { documentId: string; requestId: string; files: FileDocumentDescriptor[] } }
+  | { session: string; protocol: number; id: string; type: "designInsert.insert"; payload: { documentId: string; requestId: string; files: FileDocumentDescriptor[]; source?: "layerling" | "hundchen" } }
   /** Build 0003 (`ui.v1`): the Document Settings window opened or closed; the page sends `settings.state` while it is open. */
   | { session: string; protocol: number; id: string; type: "settings.watch"; payload: { documentId: string; watching: boolean } }
   /** The file was changed by another application (not reloaded automatically). */
@@ -737,7 +737,8 @@ export function parseHostEvent(value: unknown): HostEvent | { invalid: string } 
       if ("invalid" in descriptor || descriptor.kind !== "file") return { invalid: `designInsert.insert file: ${"invalid" in descriptor ? descriptor.invalid : "not a file descriptor"}` };
       files.push(descriptor);
     }
-    return { ...base, type: "designInsert.insert", payload: { documentId, requestId: value.payload.requestId, files } };
+    if (value.payload.source !== undefined && value.payload.source !== "layerling" && value.payload.source !== "hundchen") return { invalid: "designInsert.insert source" };
+    return { ...base, type: "designInsert.insert", payload: { documentId, requestId: value.payload.requestId, files, ...(value.payload.source === "hundchen" ? { source: value.payload.source } : {}) } };
   }
   if (value.type === "settings.watch") {
     return isText(documentId) && typeof value.payload.watching === "boolean" ? { ...base, type: "settings.watch", payload: { documentId, watching: value.payload.watching } } : { invalid: "settings.watch needs documentId and watching" };

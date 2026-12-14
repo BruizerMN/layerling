@@ -1,4 +1,6 @@
 import { placeInsertedDesign } from "@/lib/customShapePackage";
+import { adaptImportedDesign, type HundchenExtras } from "@/lib/importDesign";
+import type { VisualGroup } from "@/lib/visualGroups";
 import type { ProjectAsset, WorkplaneNote, WorkplaneShape } from "@/types/layerling";
 
 /*
@@ -16,7 +18,7 @@ export interface DesignInsertSource {
   load: () => Promise<ArrayBuffer | Uint8Array>;
 }
 
-export interface RestoredDesign {
+export interface RestoredDesign extends HundchenExtras {
   shapes: WorkplaneShape[];
   notes?: WorkplaneNote[];
   assets: ProjectAsset[];
@@ -30,6 +32,8 @@ export interface DesignInsertBatch {
   /** Their notes, numbered on from the notes already in the design and from each other. */
   notes: WorkplaneNote[];
   assets: ProjectAsset[];
+  /** The Visual Groups of Hundchen designs, ready to be added after the ones already there. */
+  groups: VisualGroup[];
   /** Notes that did not fit under the notes limit. */
   dropped: number;
   imported: Array<{ fileName: string; objectCount: number; omitted?: string[] }>;
@@ -44,6 +48,12 @@ export interface DesignInsertBatch {
  */
 export const LAYERLING_INSERT_OPTIONS = { accept: "layerling", currentStateOnly: true } as const;
 
+/** Import Hundchen Layers (F2): a Hundchen document only, its current state. */
+export const HUNDCHEN_INSERT_OPTIONS = { accept: "native", currentStateOnly: true } as const;
+
+/** What kind of file an insert takes. */
+export type DesignInsertKind = "layerling" | "hundchen";
+
 export const EMPTY_DESIGN_REASON = "The file contains no objects to import";
 
 function reasonFrom(error: unknown): string {
@@ -56,8 +66,9 @@ export async function buildDesignInsertBatch(
   existingNotes: readonly WorkplaneNote[],
   parse: (bytes: ArrayBuffer | Uint8Array) => Promise<RestoredDesign>,
   cancelled: () => boolean = () => false,
+  kind: DesignInsertKind = "layerling",
 ): Promise<DesignInsertBatch> {
-  const batch: DesignInsertBatch = { shapes: [], notes: [], assets: [], dropped: 0, imported: [], failures: [], cancelled: false };
+  const batch: DesignInsertBatch = { shapes: [], notes: [], assets: [], groups: [], dropped: 0, imported: [], failures: [], cancelled: false };
   for (const source of sources) {
     if (cancelled()) { batch.cancelled = true; break; }
     let restored: RestoredDesign;
@@ -74,11 +85,14 @@ export async function buildDesignInsertBatch(
     }
     try {
       const placed = placeInsertedDesign(restored, [...existingNotes, ...batch.notes]);
-      batch.shapes.push(...placed.shapes);
+      const extras = kind === "hundchen" ? adaptImportedDesign(restored, placed.shapes) : null;
+      const omitted = [...(restored.omitted ?? []), ...(extras?.omitted ?? [])];
+      batch.shapes.push(...(extras?.shapes ?? placed.shapes));
+      batch.groups.push(...(extras?.groups ?? []));
       batch.notes.push(...placed.notes);
       batch.dropped += placed.dropped;
       batch.assets.push(...restored.assets);
-      batch.imported.push({ fileName: source.fileName, objectCount: placed.shapes.length, ...(restored.omitted?.length ? { omitted: restored.omitted } : {}) });
+      batch.imported.push({ fileName: source.fileName, objectCount: placed.shapes.length, ...(omitted.length ? { omitted } : {}) });
     } catch (error) {
       batch.failures.push({ fileName: source.fileName, reason: reasonFrom(error) });
     }
@@ -101,6 +115,8 @@ export interface DesignInsertRun {
   historyViewActive: () => boolean;
   /** Puts the prepared bodies into the design in ONE commit (one undo step); false when the editor did not take them. */
   commit: (batch: DesignInsertBatch, label: string) => boolean;
+  /** Which files these are; Layerling ones when not said. */
+  kind?: DesignInsertKind;
 }
 
 export interface DesignInsertOutcome {
@@ -114,7 +130,7 @@ export async function runDesignInsert(run: DesignInsertRun): Promise<DesignInser
   if (run.historyViewActive()) return refuseAll("The history view is open. Close it and try again");
   const startProject = run.projectId();
   const changed = () => run.projectId() !== startProject;
-  const batch = await buildDesignInsertBatch(sources, run.existingNotes(), run.parse, changed);
+  const batch = await buildDesignInsertBatch(sources, run.existingNotes(), run.parse, changed, run.kind);
   if (batch.cancelled || changed()) return refuseAll("The design was closed or replaced while the files were being read, so nothing was imported");
   if (run.historyViewActive()) return refuseAll("The history view was opened while the files were being read, so nothing was imported");
   if (batch.shapes.length === 0) return { imported: [], failures: batch.failures };

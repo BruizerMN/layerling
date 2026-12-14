@@ -16,7 +16,8 @@ import {
   serverCustomShapeId,
   type ServerCustomShapes,
 } from "@/lib/customShapesServer";
-import { runDesignInsert, type DesignInsertSource, LAYERLING_INSERT_OPTIONS } from "@/lib/designInsertBatch";
+import { runDesignInsert, type DesignInsertKind, type DesignInsertSource, HUNDCHEN_INSERT_OPTIONS, LAYERLING_INSERT_OPTIONS } from "@/lib/designInsertBatch";
+import type { VisualGroup } from "@/lib/visualGroups";
 import { customShapeFingerprint, packCustomShape, placeCustomShape, placeInsertedDesign, type PackedCustomShape } from "@/lib/customShapePackage";
 import { t } from "@/lib/i18n";
 import { createLocalId } from "@/lib/localIds";
@@ -87,6 +88,8 @@ export interface CustomShapesOptions {
   newShapeOrigin?: (workplane: PlacementWorkplane) => PlacementPoint;
   /** Build 0152 (native app): a file brought in from disk must be a Layerling file, checked strictly. */
   layerlingFilesOnly?: boolean;
+  /** Adds imported Visual Groups after the ones already there. */
+  addVisualGroups?: (groups: VisualGroup[]) => void;
 }
 
 /**
@@ -293,16 +296,20 @@ export function useCustomShapes(options: CustomShapesOptions) {
    * Nothing is added when the design was closed or replaced, or the history view was opened, while the files were being read: then every file is reported as
    * not imported. Never throws; every source appears exactly once in the answer. It raises no editor notices (see `DesignInsertRun`): the host shows the report.
    */
-  const insertDesignFiles = useCallback((sources: DesignInsertSource[], asked: readonly string[] = selectedIdsRef.current) => runDesignInsert({
+  const insertDesignFiles = useCallback((sources: DesignInsertSource[], asked: readonly string[] = selectedIdsRef.current, kind: DesignInsertKind = "layerling") => runDesignInsert({
     sources,
+    kind,
     existingNotes: () => notesRef.current,
-    parse: (bytes) => importLylProject(bytes, options.layerlingFilesOnly ? LAYERLING_INSERT_OPTIONS : {}),
+    parse: (bytes) => importLylProject(bytes, kind === "hundchen" ? HUNDCHEN_INSERT_OPTIONS : options.layerlingFilesOnly ? LAYERLING_INSERT_OPTIONS : {}),
     projectId: () => projectInfoRef.current.projectId,
     historyViewActive: () => Boolean(historyViewStateRef.current),
     commit: (batch, label) => {
       const firstId = batch.shapes[0].id;
       addInsertedBodies(batch.assets, { shapes: batch.shapes, notes: batch.notes, dropped: batch.dropped }, t("status.insertedDesign", { count: batch.shapes.length, name: label }), asked);
-      return shapesRef.current.some((shape) => shape.id === firstId);
+      const added = shapesRef.current.some((shape) => shape.id === firstId);
+      // Visual Groups are not part of the Undo history (their own rule): Undo takes the bodies back, and Redo brings them back into their groups.
+      if (added && batch.groups.length) options.addVisualGroups?.(batch.groups);
+      return added;
     },
   }), [editShapes]); // eslint-disable-line react-hooks/exhaustive-deps
 
