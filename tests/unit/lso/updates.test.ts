@@ -65,6 +65,12 @@ describe("automatic mode", () => {
     expect(automaticMayAccept([free], DOC_A, circular, "automatic", new UpdateMemory(), MASTER)).toBe(false);
   });
 
+  it("never takes a version that is not a later save of the one shown, such as a diverged copy", async () => {
+    const free = instance(await v1());
+    const copy = await version([{ at: [0, 0, 0], size: [13, 10, 10] }], { revision: 7, ancestors: [] });
+    expect(automaticMayAccept([free], DOC_A, copy, "automatic", new UpdateMemory(), MASTER)).toBe(false);
+  });
+
   it("does not treat a change that alters nothing visible as an update", async () => {
     const accepted = await v1();
     const same = await version([{ at: [0, 0, 0], size: [10, 10, 10] }], { revision: 2, design: "1234" });

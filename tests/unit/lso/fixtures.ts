@@ -12,7 +12,7 @@ export const DOC_B = "22222222-2222-4222-8222-222222222222";
 export const MASTER = "99999999-9999-4999-8999-999999999999";
 
 /** `at` is the corner with the smallest numbers, in the linked document's frame. */
-export async function version(boxes: Box[], options: { documentId?: string; revision?: number; design?: string; dependencies?: Dependency[] } = {}): Promise<PublishedVersion> {
+export async function version(boxes: Box[], options: { documentId?: string; revision?: number; design?: string; dependencies?: Dependency[]; ancestors?: string[] } = {}): Promise<PublishedVersion> {
   const positions: number[] = [];
   const normals: number[] = [];
   const colors: number[] = [];
@@ -26,13 +26,16 @@ export async function version(boxes: Box[], options: { documentId?: string; revi
     for (let corner = 0; corner < geometry.getAttribute("position").count; corner += 1) colors.push(color.r, color.g, color.b);
     bodies.push({ name: `Body ${index + 1}`, firstVertex: first, vertexCount: positions.length / 3 - first, color: box.color ?? "#d41721", geometry: box.geometry ?? "ok", appearance: box.appearance ?? "ok" });
   });
-  const geometry = { positions: Float64Array.from(positions), normals: Float32Array.from(normals) };
+  const revisionId = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const geometry = { positions: Float32Array.from(positions), normals: Float32Array.from(normals) };
   const appearance = Float32Array.from(colors);
   const hash = await publishedContentHash(geometry, appearance, bodies);
   return new PublishedVersion(
     {
       documentId: options.documentId ?? DOC_A,
-      revisionId: `00000000-0000-4000-8000-${String(options.revision ?? 1).padStart(12, "0")}`,
+      revisionId: revisionId(options.revision ?? 1),
+      // As if saved one revision after another, unless the test says otherwise.
+      ancestors: options.ancestors ?? Array.from({ length: (options.revision ?? 1) - 1 }, (_, index) => revisionId((options.revision ?? 1) - 1 - index)),
       designContentHash: (options.design ?? hash).padStart(64, "0"),
       publishedContentHash: hash,
       bodies,

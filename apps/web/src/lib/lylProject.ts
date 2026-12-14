@@ -1,4 +1,8 @@
-import { linkedInstances } from "@/lib/lso/protection";
+import { LINKED_FEATURE, PUBLICATION_PATHS, designContentHash, hintsFor, readHints, readUpdateMode, versionKey, versionsIn, type LinkHints, type StoredVersion } from "@/lib/lso/stored";
+import { PUBLISHED_SCHEMA, encodeAppearance, encodeGeometry, readVersion, type PublishedManifest } from "@/lib/lso/publication";
+import type { PublishedVersion } from "@/lib/lso/types";
+import type { UpdateMode } from "@/lib/lso/updates";
+import { PREFERENCE_WORKSPACE_KEYS } from "@/lib/host/documentRevision";
 import { checkedTypefaceData, customFontName, isCustomFontId, textCharacters, typefaceSubset } from "@/lib/customFonts";
 import { parseFileIdentity, type FileIdentity } from "@/lib/fileIdentity";
 import { customFontEntry, registerCustomFont } from "@/lib/textFonts";
@@ -65,8 +69,8 @@ export const HLY_SCHEMA_ID = "com.ironpaw.hundchenlayers.document";
 export const HLY_FORMAT_VERSION = 2;
 export const HLY_MINIMUM_READER_VERSION = 2;
 export const HLY_NEWEST_READABLE_FORMAT_VERSION = 2;
-/** The names this reader understands in `requiredFeatures`: none yet. A document naming any other is refused whole. */
-const HLY_KNOWN_FEATURES: readonly string[] = [];
+/** The names this reader understands in `requiredFeatures`: linked objects (docs/LSO-FORMAT.md). A document naming any other is refused whole. */
+const HLY_KNOWN_FEATURES: readonly string[] = [LINKED_FEATURE];
 export const HLY_MEDIA_TYPE = "application/vnd.ironpaw.hundchenlayers+zip";
 
 /** The Layerling feature level a document is read at: its own number for a Layerling file, everything for a Hundchen document. */
@@ -115,16 +119,16 @@ export const LYL_LIMITS = {
 
 const SHAPE_KINDS = new Set([
   "box", "roundedBox", "cylinder", "slot", "ellipse", "sphere", "sketch", "scribble", "cone", "pyramid", "roof", "text", "roundRoof",
-  "halfSphere", "paraboloid", "curvedCone", "torus", "tube", "bentTube", "star", "heart", "crescent", "sector", "gear", "hirth", "pulley", "honeycomb", "hinge", "knurl", "dovetail", "screwBoss", "snapFit", "rib", "counterbore", "countersink", "doubleCountersink", "finishingWasher", "teardrop", "port", "loft", "vase", "thread", "spring", "gridfinity", "ring", "wedge", "polygon", "icosahedron", "ruler", "mesh",
+  "halfSphere", "paraboloid", "curvedCone", "torus", "tube", "bentTube", "star", "heart", "crescent", "sector", "gear", "hirth", "pulley", "honeycomb", "hinge", "knurl", "dovetail", "screwBoss", "snapFit", "rib", "counterbore", "countersink", "doubleCountersink", "finishingWasher", "teardrop", "port", "loft", "vase", "thread", "spring", "gridfinity", "ring", "wedge", "polygon", "icosahedron", "ruler", "mesh", "linked",
 ]);
 
 const FEATURE_TYPES = new Set([
   "group", "boolean-subtraction", "boolean-intersection", "mirror", "sketch-extrusion", "sketch-revolve", "sketch-sweep", "fillet", "chamfer", "chamfillet", "shell", "delete-face", "offset",
 ]);
 
-type LylAssetKind = "source" | "derived-mesh" | "brep" | "image" | "display-edges" | "attachment";
+type LylAssetKind = "source" | "derived-mesh" | "brep" | "image" | "display-edges" | "attachment" | "compiled-geometry" | "compiled-appearance";
 
-const LYL_ASSET_KINDS: readonly LylAssetKind[] = ["source", "derived-mesh", "brep", "image", "display-edges", "attachment"];
+const LYL_ASSET_KINDS: readonly LylAssetKind[] = ["source", "derived-mesh", "brep", "image", "display-edges", "attachment", "compiled-geometry", "compiled-appearance"];
 
 /** A file the design carries: its name, and the asset that holds its bytes (two names may share one asset). */
 export type LylAttachmentV3 = { id: string; fileName: string; assetId: string };
@@ -154,7 +158,7 @@ export type LylImportedMeshReferenceV1 = {
 export type LylShapeNodeV1 = {
   nodeId: string;
   objectId: string;
-  objectType: "native" | "imported" | "group" | "sketch";
+  objectType: "native" | "imported" | "group" | "sketch" | "linked-instance";
   workplaneId: string;
   definition: Record<string, unknown>;
   importedMesh?: LylImportedMeshReferenceV1;
@@ -248,6 +252,10 @@ export type LylProjectDocumentV1 = {
   documentId?: string;
   revisionId?: string;
   requiredFeatures?: string[];
+  /** Only in a document that holds linked objects: their versions by local key, where the files were, and how they update. */
+  linkedVersions?: Record<string, StoredVersion>;
+  links?: LinkHints;
+  linkUpdateMode?: UpdateMode;
   createdWithVersion: string;
   metadata: {
     projectId?: string;
@@ -343,6 +351,14 @@ export type LylProjectExportInput = {
   writerVersion?: string;
   /** Weitere Dateien im Paket, etwa der Fehlerbericht; ein Leser uebergeht sie. */
   extraFiles?: Record<string, Uint8Array>;
+  /** Where the linked documents were found, and how their updates are taken; written only with linked objects. */
+  linkHints?: LinkHints;
+  linkUpdateMode?: UpdateMode;
+  /**
+   * What this document shows to documents that link it, compiled from the very shapes being written. Native documents only.
+   * Its identity, ancestry and design hash are filled in here; left out, the package carries no publication at all.
+   */
+  publication?: PublishedVersion | null;
 };
 
 export type LylRestoredProject = {
@@ -363,6 +379,8 @@ export type LylRestoredProject = {
   visualGroups?: VisualGroupsRegistry;
   /** Build 0152: kinds of non-geometric information a newer Layerling file carried that were left out. */
   omitted?: string[];
+  linkHints?: LinkHints;
+  linkUpdateMode?: UpdateMode;
   workspace: WorkplaneWorkspaceSettings;
   snapGrid: GridSize;
   placementElevation: number;
@@ -452,6 +470,8 @@ function extensionForAsset(kind: LylAssetKind, mediaType: string, sourceFormat?:
   if (kind === "display-edges") return "lyledges";
   if (kind === "brep") return "brep";
   if (kind === "attachment") return attachmentTypeForMediaType(mediaType)?.extension ?? "bin";
+  if (kind === "compiled-geometry") return "lsogeo";
+  if (kind === "compiled-appearance") return "lsocol";
   if (mediaType.includes("png")) return "png";
   if (mediaType.includes("jpeg")) return "jpg";
   if (mediaType.includes("webp")) return "webp";
@@ -785,6 +805,12 @@ class LylArchiveBuilder {
     return this.addCachedAsset(mesh, "derived-mesh", () => encodeMeshCache(mesh), "application/vnd.layerling.mesh");
   }
 
+  async addVersion(version: PublishedVersion) {
+    const geometry = await this.addCachedAsset(version.geometry, "compiled-geometry", () => encodeGeometry(version.geometry), "application/vnd.ironpaw.hundchenlayers.compiled-geometry");
+    const appearance = await this.addCachedAsset(version.appearance, "compiled-appearance", () => encodeAppearance(version.appearance), "application/vnd.ironpaw.hundchenlayers.compiled-appearance");
+    return { ...version.record(), geometryAssetId: geometry.id, appearanceAssetId: appearance.id };
+  }
+
   addDisplayEdges(edges: CadDisplayEdge[]) {
     return this.addCachedAsset(edges, "display-edges", () => encodeDisplayEdges(edges), "application/vnd.layerling.edges");
   }
@@ -872,9 +898,14 @@ async function serializeShapeNode(
     imagePlate,
     sketchProfile,
     cadDisplayEdges,
+    linked,
     ...baseDefinition
   } = canonicalizeShape(shape);
   const definition: Record<string, unknown> = { ...baseDefinition };
+  if (linked) {
+    definition.linkedVersion = await versionKey(linked.version);
+    definition.linkScale = linked.scale;
+  }
   // Display edges are the largest part of a CAD object and stay identical across
   // undo states, so they live in a deduplicated asset instead of in every state.
   const cadDisplayEdgesAssetId = cadDisplayEdges?.length ? (await builder.addDisplayEdges(cadDisplayEdges)).id : undefined;
@@ -957,7 +988,9 @@ async function serializeShapeNode(
     });
   }
 
-  const objectType = groupedShapeNodeIds.length
+  const objectType = linked
+    ? "linked-instance"
+    : groupedShapeNodeIds.length
     ? "group"
     : sketchProfile
       ? "sketch"
@@ -1187,8 +1220,8 @@ export async function exportLylProject(input: LylProjectExportInput) {
   });
   const builder = new LylArchiveBuilder();
   const stateShapes = exportEntries.map((entry) => entry.shapes);
-  // No stored form for linked objects yet (LSO-FORMAT-AND-HOST-PROPOSAL): refusing to write is the only way not to lose one.
-  if (stateShapes.some((shapes) => linkedInstances(shapes).length)) throw new Error("This document holds linked objects, which cannot be saved yet. Nothing was written.");
+  const linkedVersions = await versionsIn(stateShapes);
+  if (linkedVersions.length && input.identity !== "hundchen") throw new Error("Linked objects exist only in Hundchen documents. Nothing was written.");
   const designFonts = embeddedFonts(stateShapes);
   await builder.addSources(input.assets, referencedSourceAssetIds(stateShapes));
   // The files of the design (#820) become assets of the kind "attachment", and the document lists them
@@ -1265,6 +1298,8 @@ export async function exportLylProject(input: LylProjectExportInput) {
   const neededVersion = (visualGroups ? Math.max(attachmentsFormatVersion(attachments) ?? 0, LYL_VISUAL_GROUPS_FORMAT_VERSION) : attachmentsFormatVersion(attachments)) as LylProjectDocumentV1["formatVersion"] | undefined;
   const hundchen = input.identity === "hundchen";
   const fileIdentity = hundchen ? parseFileIdentity(input.fileIdentity ?? { documentId: crypto.randomUUID(), revisionId: crypto.randomUUID() }) : null;
+  const linkedTable: Record<string, StoredVersion> = {};
+  for (const [key, version] of linkedVersions) linkedTable[key] = await builder.addVersion(version);
   // Never write a package that would not open again.
   if (hundchen && !fileIdentity) throw new Error("The document identity is not valid; nothing was written");
   const document: Omit<LylProjectDocumentV1, "states"> & { states: typeof STATES_PLACEHOLDER } = {
@@ -1276,7 +1311,7 @@ export async function exportLylProject(input: LylProjectExportInput) {
     formatVersion: hundchen ? HLY_FORMAT_VERSION : neededVersion ?? LYL_FORMAT_VERSION,
     minimumReaderVersion: hundchen ? HLY_MINIMUM_READER_VERSION : neededVersion ?? LYL_MINIMUM_READER_VERSION,
     // Keep these before metadata, assets and states: the identity is then within the first 4 KB of project.json.
-    ...(fileIdentity ? { documentId: fileIdentity.documentId, revisionId: fileIdentity.revisionId, requiredFeatures: [] } : {}),
+    ...(fileIdentity ? { documentId: fileIdentity.documentId, revisionId: fileIdentity.revisionId, requiredFeatures: linkedVersions.length ? [LINKED_FEATURE] : [], ...(fileIdentity.ancestors?.length ? { ancestors: fileIdentity.ancestors } : {}) } : {}),
     createdWithVersion: hundchen ? input.writerVersion || "Hundchen Layers" : LYL_CREATED_WITH_VERSION,
     metadata: {
       ...(input.projectId ? { projectId: input.projectId } : {}),
@@ -1300,6 +1335,7 @@ export async function exportLylProject(input: LylProjectExportInput) {
     ...(attachmentRecords.length > 0 ? { attachments: attachmentRecords } : {}),
     ...(designFonts.length ? { fonts: designFonts } : {}),
     ...(visualGroups ? { visualGroups } : {}),
+    ...(linkedVersions.length ? { linkedVersions: linkedTable, links: hintsFor(linkedVersions, input.linkHints), linkUpdateMode: input.linkUpdateMode ?? "automatic" } : {}),
     editor: {
       workspace: normalizeWorkspaceSettings(input.workspace),
       snapGrid: normalizeSnapGrid(input.snapGrid),
@@ -1341,6 +1377,24 @@ export async function exportLylProject(input: LylProjectExportInput) {
     offset += bytes.length;
   }
   builder.files["project.json"] = projectJson;
+  if (input.publication && fileIdentity) {
+    const state = freshActive ?? (JSON.parse(stateTexts[activeStateIndex]) as LylStateV1);
+    const geometry = encodeGeometry(input.publication.geometry);
+    const appearance = encodeAppearance(input.publication.appearance);
+    const manifest: PublishedManifest = {
+      schema: PUBLISHED_SCHEMA,
+      ...input.publication.record(),
+      documentId: fileIdentity.documentId,
+      revisionId: fileIdentity.revisionId,
+      ancestors: fileIdentity.ancestors ?? [],
+      designContentHash: await designContentHash({ state, linkedVersions: linkedTable, visualGroups, workspace: designWorkspace(document.editor.workspace) }),
+      geometrySha256: await sha256Hex(geometry),
+      appearanceSha256: await sha256Hex(appearance),
+    };
+    builder.files[PUBLICATION_PATHS.manifest] = strToU8(JSON.stringify(manifest));
+    builder.files[PUBLICATION_PATHS.geometry] = geometry;
+    builder.files[PUBLICATION_PATHS.appearance] = appearance;
+  }
   for (const [path, bytes] of Object.entries(input.extraFiles ?? {})) {
     if (path in builder.files || !safeArchivePath(path)) throw new Error(`Cannot add '${path}' to the project package`);
     builder.files[path] = bytes;
@@ -2256,6 +2310,12 @@ async function validateDocumentAndAssets(raw: unknown, files: ArchiveFiles) {
       if (nodeById.has(nodeId)) throw new Error(`State '${stateId}' contains duplicate node ID '${nodeId}'`);
       const definition = objectRecord(node.definition, `node '${nodeId}'.definition`);
       const objectId = validateShapeDefinition(definition, `node '${nodeId}'`);
+      if (definition.kind === "linked" || definition.linkedVersion !== undefined) {
+        const entry = typeof definition.linkedVersion === "string" && Object.prototype.hasOwnProperty.call(document.linkedVersions ?? {}, definition.linkedVersion) ? document.linkedVersions![definition.linkedVersion] : undefined;
+        if (document.schema !== HLY_SCHEMA_ID || definition.kind !== "linked" || !entry || !(finiteNumber(definition.linkScale, `object '${objectId}'.linkScale`) > 0)) throw new Error(`Linked object '${objectId}' is not described completely`);
+        if (!(document.requiredFeatures ?? []).includes(LINKED_FEATURE)) throw new Error("This document holds linked objects without saying so, and was not opened");
+        if (assetById.get(entry.geometryAssetId)?.kind !== "compiled-geometry" || assetById.get(entry.appearanceAssetId)?.kind !== "compiled-appearance") throw new Error(`Linked object '${objectId}' is missing its saved shape or colour information`);
+      }
       if (node.objectId !== objectId) throw new Error(`Node '${nodeId}' objectId does not match its shape definition`);
       if (node.importedMesh) {
         const source = node.importedMesh.sourceAssetId ? assetById.get(node.importedMesh.sourceAssetId) : undefined;
@@ -2394,6 +2454,52 @@ async function defaultSourceImporter(asset: ProjectAsset, options: { stl?: StlRe
   throw new Error("Layerling cannot reconstruct this source asset format");
 }
 
+/** The linked versions of the package being restored, read once and shared by all their instances in all states. */
+const linkedVersionsOf = new WeakMap<ArchiveFiles, Map<string, PublishedVersion>>();
+
+async function readLinkedVersions(document: LylProjectDocumentV1, assetById: Map<string, LylAssetRecordV1>, files: ArchiveFiles) {
+  const versions = new Map<string, PublishedVersion>();
+  for (const [key, entry] of Object.entries(document.linkedVersions ?? {})) {
+    const geometry = assetById.get(entry.geometryAssetId);
+    const appearance = assetById.get(entry.appearanceAssetId);
+    if (geometry?.kind !== "compiled-geometry" || appearance?.kind !== "compiled-appearance") throw new Error("This document is missing saved linked shape or colour information");
+    versions.set(key, await readVersion({ ...entry, schema: PUBLISHED_SCHEMA, geometrySha256: geometry.sha256, appearanceSha256: appearance.sha256 }, files[geometry.path], files[appearance.path]));
+  }
+  linkedVersionsOf.set(files, versions);
+}
+
+/** The workspace settings that are part of a design, without the person's way of looking at it. */
+function designWorkspace(workspace: WorkplaneWorkspaceSettings) {
+  return Object.fromEntries(Object.entries(workspace).filter(([key]) => !PREFERENCE_WORKSPACE_KEYS.has(key)));
+}
+
+export type LinkedFileContent =
+  | { status: "ok"; version: PublishedVersion }
+  /** The file has no publication of its current design: what was accepted before stays. */
+  | { status: "unavailable"; documentId?: string; revisionId?: string };
+
+/**
+ * What a linked document publishes, read from its file. The file is checked as a whole first; a publication that does not
+ * belong to the identity, revision and design saved beside it counts as none.
+ */
+export async function readLinkedFile(input: ArrayBuffer | Uint8Array): Promise<LinkedFileContent> {
+  const { files, validated } = await readPackagedLyl(projectInputBytes(input), false, "native");
+  const { document } = validated;
+  const unavailable = { status: "unavailable" as const, documentId: document.documentId, revisionId: document.revisionId };
+  const [manifestBytes, geometry, appearance] = [files[PUBLICATION_PATHS.manifest], files[PUBLICATION_PATHS.geometry], files[PUBLICATION_PATHS.appearance]];
+  if (!manifestBytes || !geometry || !appearance) return unavailable;
+  try {
+    const manifest = JSON.parse(strFromU8(manifestBytes)) as PublishedManifest;
+    if (manifest.documentId !== document.documentId || manifest.revisionId !== document.revisionId) return unavailable;
+    const state = document.states.find((candidate) => candidate.id === document.sceneStateId)!;
+    const design = await designContentHash({ state, linkedVersions: document.linkedVersions, visualGroups: document.visualGroups, workspace: designWorkspace(document.editor.workspace) });
+    if (manifest.designContentHash !== design) return unavailable;
+    return { status: "ok", version: await readVersion(manifest, geometry, appearance) };
+  } catch {
+    return unavailable;
+  }
+}
+
 async function restoreShapeFromNode(
   nodeId: string,
   nodeById: Map<string, LylShapeNodeV1>,
@@ -2411,6 +2517,13 @@ async function restoreShapeFromNode(
   if (!node) throw new Error(`Missing shape node '${nodeId}'`);
   restoring.add(nodeId);
   const definition = { ...node.definition } as Record<string, unknown>;
+  if (typeof definition.linkedVersion === "string") {
+    const version = linkedVersionsOf.get(files)?.get(definition.linkedVersion);
+    if (!version) throw new Error(`Linked object '${node.objectId}' is missing its saved version`);
+    definition.linked = { version, scale: definition.linkScale as number };
+    delete definition.linkedVersion;
+    delete definition.linkScale;
+  }
   const serializedPlate = definition.imagePlate as (Record<string, unknown> & { assetId?: string }) | undefined;
   if (serializedPlate?.assetId) {
     const record = assetById.get(serializedPlate.assetId);
@@ -2534,6 +2647,7 @@ async function restoreV1(document: LylProjectDocumentV1, assetById: Map<string, 
   const sourceImporter = options.sourceImporter ?? defaultSourceImporter;
   const restoredStates = new Map<string, WorkplaneShape[]>();
   const restoredNotes = new Map<string, WorkplaneNote[]>();
+  await readLinkedVersions(document, assetById, files);
   for (const state of document.states) {
     const nodeById = new Map(state.nodes.map((node) => [node.nodeId, node]));
     const shapes = await Promise.all(state.rootNodeIds.map((nodeId) => restoreShapeFromNode(
@@ -2578,6 +2692,7 @@ async function restoreV1(document: LylProjectDocumentV1, assetById: Map<string, 
   return {
     sourceProjectId: document.metadata.projectId,
     ...(fileIdentity ? { fileIdentity } : {}),
+    ...(document.linkedVersions ? { linkHints: readHints(document.links), linkUpdateMode: readUpdateMode(document.linkUpdateMode) } : {}),
     projectName: document.metadata.projectName,
     createdAt: parseIsoTimestamp(document.metadata.createdAt, "metadata.createdAt"),
     modifiedAt: parseIsoTimestamp(document.metadata.modifiedAt, "metadata.modifiedAt"),
@@ -2711,6 +2826,8 @@ function sceneOnlyLylDocument(raw: unknown): { document: Record<string, unknown>
   collectStrings(scene, referenced);
   collectStrings(document.attachments, referenced);
   collectStrings(document.editor, referenced);
+  // Every version listed is one a written state uses, and its assets are named there, not on the objects.
+  collectStrings(document.linkedVersions, referenced);
   const assets = document.assets.filter((asset) => typeof asset?.id === "string" && referenced.has(asset.id));
   return {
     document: {

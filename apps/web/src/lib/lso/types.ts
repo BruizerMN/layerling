@@ -8,7 +8,7 @@
  */
 
 /** Triangle soup, three corners a triangle, in the linked document's frame (its own origin, millimetres). */
-export type PublishedGeometry = { readonly positions: Float64Array; readonly normals: Float32Array };
+export type PublishedGeometry = { readonly positions: Float32Array; readonly normals: Float32Array };
 
 /** Linear RGB per corner, as the linked document displays it with its own colours. */
 export type PublishedAppearance = Float32Array;
@@ -40,7 +40,15 @@ export type VersionRecord = {
   readonly bounds: Bounds;
   /** The colouring rules the appearance was worked out under. */
   readonly algorithm: string;
+  /** Earlier revisions of the linked document that this one came from, newest first, as the host recorded them. */
+  readonly ancestors: readonly string[];
 };
+
+export const MAX_ANCESTORS = 256;
+
+/** Whether `candidate` is `accepted` itself or a later save of it. Anything else is another copy, never taken unasked. */
+export const descendsFrom = (candidate: VersionRecord, accepted: VersionRecord) =>
+  candidate.documentId === accepted.documentId && (candidate.revisionId === accepted.revisionId || candidate.ancestors.includes(accepted.revisionId));
 
 export class PublishedVersion implements VersionRecord {
   readonly documentId: string;
@@ -51,6 +59,7 @@ export class PublishedVersion implements VersionRecord {
   readonly dependencies: readonly Dependency[];
   readonly bounds: Bounds;
   readonly algorithm: string;
+  readonly ancestors: readonly string[];
 
   constructor(
     record: VersionRecord,
@@ -65,6 +74,7 @@ export class PublishedVersion implements VersionRecord {
     this.dependencies = record.dependencies;
     this.bounds = record.bounds;
     this.algorithm = record.algorithm;
+    this.ancestors = record.ancestors;
     Object.freeze(this);
   }
 
@@ -73,8 +83,8 @@ export class PublishedVersion implements VersionRecord {
   }
 
   record(): VersionRecord {
-    const { documentId, revisionId, designContentHash, publishedContentHash, bodies, dependencies, bounds, algorithm } = this;
-    return { documentId, revisionId, designContentHash, publishedContentHash, bodies, dependencies, bounds, algorithm };
+    const { documentId, revisionId, designContentHash, publishedContentHash, bodies, dependencies, bounds, algorithm, ancestors } = this;
+    return { documentId, revisionId, designContentHash, publishedContentHash, bodies, dependencies, bounds, algorithm, ancestors };
   }
 
   /**

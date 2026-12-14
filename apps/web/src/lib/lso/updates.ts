@@ -7,7 +7,7 @@
  */
 import { circleRefusal } from "@/lib/lso/dependencies";
 import { coveredByConfirmation, linkedInstances, protectedInstances, type ProtectedInstance } from "@/lib/lso/protection";
-import type { PublishedVersion, VersionRecord } from "@/lib/lso/types";
+import { descendsFrom, type PublishedVersion, type VersionRecord } from "@/lib/lso/types";
 import type { WorkplaneShape } from "@/types/layerling";
 
 export type UpdateMode = "automatic" | "manual";
@@ -63,6 +63,8 @@ export function automaticMayAccept(shapes: readonly WorkplaneShape[], documentId
   const accepted = acceptedVersions(shapes).get(documentId);
   if (!accepted?.length) return false;
   if (accepted.some((version) => linkState(version, detected) !== "changed")) return false;
+  // A divergent copy or a restored backup is never taken unasked, whatever it looks like.
+  if (accepted.some((version) => !descendsFrom(detected, version))) return false;
   if (memory.isDeclined(detected) || memory.wasAutomatic(detected)) return false;
   if (circleRefusal(masterId, detected)) return false;
   return protectedInstances(shapes, documentId).length === 0;

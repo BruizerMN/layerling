@@ -28,6 +28,7 @@ export type CompileInput = {
   revisionId: string;
   designContentHash: string;
   algorithm: string;
+  ancestors?: readonly string[];
 };
 
 const PLAIN = new Set<WorkplaneShape["groupOperation"]>([undefined, "group"]);
@@ -89,7 +90,7 @@ function bake(object: THREE.Object3D, fallback: string, into: Soup) {
  * The compilation, one body at a time, so that the caller can leave the page its turns between bodies. A body that cannot
  * be built is published as unavailable and named; it is never left out silently.
  */
-export function* compileSteps(input: CompileInput, builder: PublicationBuilder): Generator<void, { geometry: { positions: Float64Array; normals: Float32Array }; appearance: Float32Array; bodies: PublishedBody[] }> {
+export function* compileSteps(input: CompileInput, builder: PublicationBuilder): Generator<void, { geometry: { positions: Float32Array; normals: Float32Array }; appearance: Float32Array; bodies: PublishedBody[] }> {
   const soup: Soup = { positions: [], normals: [], colors: [] };
   const bodies: PublishedBody[] = [];
   for (const shape of publishedRoots(input.shapes)) {
@@ -113,7 +114,7 @@ export function* compileSteps(input: CompileInput, builder: PublicationBuilder):
     bodies.push({ name: shape.name, firstVertex: first, vertexCount, color: shape.color, geometry, appearance });
     yield;
   }
-  return { geometry: { positions: Float64Array.from(soup.positions), normals: Float32Array.from(soup.normals) }, appearance: Float32Array.from(soup.colors), bodies };
+  return { geometry: { positions: Float32Array.from(soup.positions), normals: Float32Array.from(soup.normals) }, appearance: Float32Array.from(soup.colors), bodies };
 }
 
 export async function compilePublication(input: CompileInput, builder: PublicationBuilder, between: () => Promise<void> | void = () => undefined): Promise<PublishedVersion> {
@@ -134,6 +135,7 @@ export async function compilePublication(input: CompileInput, builder: Publicati
       dependencies: dependenciesOf(input.shapes),
       bounds: boundsOf(geometry.positions),
       algorithm: input.algorithm,
+      ancestors: input.ancestors ?? [],
     },
     geometry,
     appearance,

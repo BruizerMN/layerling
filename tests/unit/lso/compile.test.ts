@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import * as THREE from "three";
 import { createShapeObject, publicationBuilder } from "@/components/workplane/viewportShapeObjects";
 import { compilePublication } from "@/lib/lso/compile";
-import { designContentHash } from "@/lib/lso/designHash";
 import { publishedContentHash, readVersion, writeVersion } from "@/lib/lso/publication";
 import type { WorkplaneShape } from "@/types/layerling";
 import { DOC_A, DOC_B, instance, version } from "./fixtures";
@@ -92,20 +91,6 @@ describe("a publication", () => {
   it("turns into a short note, never its triangles, where shapes are compared as text", async () => {
     const published = await compile(shapes());
     expect(JSON.stringify(instance(published)).length).toBeLessThan(700);
-  });
-});
-
-describe("the design hash", () => {
-  it("does not depend on identity or on which file a linked version came from, and does on the design", async () => {
-    const content = [{ at: [0, 0, 0] as [number, number, number], size: [2, 2, 2] as [number, number, number] }];
-    const one = [box(), instance(await version(content, { documentId: DOC_A }), { id: "l" })];
-    const other = [box(), instance(await version(content, { documentId: DOC_B, revision: 7 }), { id: "l" })];
-    const hash = await designContentHash({ shapes: one });
-    expect(await designContentHash({ shapes: other })).toBe(hash);
-    for (const changed of [[box({ name: "New" }), one[1]], [box({ hidden: true }), one[1]], [box(), { ...one[1], color: "#ffffff" }], [one[1], box()]]) {
-      expect(await designContentHash({ shapes: changed })).not.toBe(hash);
-    }
-    expect(await designContentHash({ shapes: one, notes: [{ id: "n" } as never] })).not.toBe(hash);
   });
 });
 

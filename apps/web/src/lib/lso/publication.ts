@@ -4,7 +4,7 @@
  * Geometry and appearance are two assets, so a document that was only recoloured re-uses the geometry, and colour never
  * belongs to a mesh that another version might share.
  */
-import { PublishedVersion, type Bounds, type Dependency, type PublishedAppearance, type PublishedBody, type PublishedGeometry, type VersionRecord } from "@/lib/lso/types";
+import { MAX_ANCESTORS, PublishedVersion, type Bounds, type Dependency, type PublishedAppearance, type PublishedBody, type PublishedGeometry, type VersionRecord } from "@/lib/lso/types";
 
 export const PUBLISHED_SCHEMA = "hundchen.published/1";
 const GEOMETRY_MAGIC = "LSOGEO1\n";
@@ -42,21 +42,21 @@ function read(bytes: Uint8Array, magic: string, bytesPerVertex: number, what: st
 
 export function encodeGeometry({ positions, normals }: PublishedGeometry): Uint8Array {
   const count = positions.length / 3;
-  const { out, view } = header(GEOMETRY_MAGIC, count, count * 36);
-  for (let index = 0; index < positions.length; index += 1) view.setFloat64(16 + index * 8, positions[index], true);
-  const at = 16 + positions.length * 8;
+  const { out, view } = header(GEOMETRY_MAGIC, count, count * 24);
+  for (let index = 0; index < positions.length; index += 1) view.setFloat32(16 + index * 4, positions[index], true);
+  const at = 16 + positions.length * 4;
   for (let index = 0; index < normals.length; index += 1) view.setFloat32(at + index * 4, normals[index], true);
   return out;
 }
 
 export function decodeGeometry(bytes: Uint8Array): PublishedGeometry {
-  const { count, view } = read(bytes, GEOMETRY_MAGIC, 36, "Linked geometry");
-  const positions = new Float64Array(count * 3);
+  const { count, view } = read(bytes, GEOMETRY_MAGIC, 24, "Linked geometry");
+  const positions = new Float32Array(count * 3);
   for (let index = 0; index < positions.length; index += 1) {
-    positions[index] = view.getFloat64(16 + index * 8, true);
+    positions[index] = view.getFloat32(16 + index * 4, true);
     if (!Number.isFinite(positions[index])) throw new Error("Linked geometry is not readable");
   }
-  const at = 16 + positions.length * 8;
+  const at = 16 + positions.length * 4;
   const normals = new Float32Array(count * 3);
   for (let index = 0; index < normals.length; index += 1) {
     normals[index] = view.getFloat32(at + index * 4, true);
@@ -82,7 +82,7 @@ export function decodeAppearance(bytes: Uint8Array): PublishedAppearance {
   return colors;
 }
 
-export function boundsOf(positions: Float64Array): Bounds {
+export function boundsOf(positions: ArrayLike<number>): Bounds {
   if (!positions.length) return { min: [0, 0, 0], max: [0, 0, 0] };
   const min: [number, number, number] = [Infinity, Infinity, Infinity];
   const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
@@ -122,6 +122,7 @@ export async function publishedContentHash(
 }
 
 export type PublishedManifest = VersionRecord & { schema: typeof PUBLISHED_SCHEMA; geometrySha256: string; appearanceSha256: string };
+/* The stored layout of all of this, byte for byte: docs/LSO-FORMAT.md. */
 
 export async function writeVersion(version: PublishedVersion): Promise<{ manifest: PublishedManifest; geometry: Uint8Array; appearance: Uint8Array }> {
   const geometry = encodeGeometry(version.geometry);
@@ -144,6 +145,14 @@ function validDependency(value: unknown): value is Dependency {
 
 /** A version read back, refused whole if anything about it does not agree with its own bytes. */
 export async function readVersion(manifest: unknown, geometryBytes: Uint8Array, appearanceBytes: Uint8Array): Promise<PublishedVersion> {
+  const m = manifest as PublishedManifest;
+  if (await sha256Hex(geometryBytes) !== m?.geometrySha256) throw new Error("Linked object information is damaged: geometry does not match");
+  if (await sha256Hex(appearanceBytes) !== m?.appearanceSha256) throw new Error("Linked object information is damaged: colours do not match");
+  return parseVersion(manifest, geometryBytes, appearanceBytes);
+}
+
+/** As `readVersion`, without the checksums: for bytes that never left this application (the clipboard). */
+export function parseVersion(manifest: unknown, geometryBytes: Uint8Array, appearanceBytes: Uint8Array): PublishedVersion {
   const fail = (why: string): never => {
     throw new Error(`Linked object information is damaged: ${why}`);
   };
@@ -152,10 +161,9 @@ export async function readVersion(manifest: unknown, geometryBytes: Uint8Array, 
   if (!text(m.documentId, 64) || !text(m.revisionId, 64) || !text(m.algorithm, 128)) fail("identity");
   if (!HASH_PATTERN.test(m.designContentHash) || !HASH_PATTERN.test(m.publishedContentHash)) fail("hashes");
   if (!Array.isArray(m.dependencies) || !m.dependencies.every(validDependency)) fail("dependencies");
+  if (!Array.isArray(m.ancestors) || m.ancestors.length > MAX_ANCESTORS || !m.ancestors.every((entry) => text(entry, 64))) fail("ancestors");
   if (!m.bounds || !triple(m.bounds.min) || !triple(m.bounds.max)) fail("bounds");
   if (!Array.isArray(m.bodies)) fail("bodies");
-  if (await sha256Hex(geometryBytes) !== m.geometrySha256) fail("geometry does not match");
-  if (await sha256Hex(appearanceBytes) !== m.appearanceSha256) fail("colours do not match");
   const geometry = decodeGeometry(geometryBytes);
   const appearance = decodeAppearance(appearanceBytes);
   if (appearance.length !== geometry.positions.length) fail("colours and geometry differ in size");
@@ -168,6 +176,6 @@ export async function readVersion(manifest: unknown, geometryBytes: Uint8Array, 
     next += body.vertexCount;
   }
   if (next !== total) fail("body ranges");
-  const { documentId, revisionId, designContentHash, publishedContentHash, bodies, dependencies, algorithm } = m;
-  return new PublishedVersion({ documentId, revisionId, designContentHash, publishedContentHash, bodies, dependencies, bounds: boundsOf(geometry.positions), algorithm }, geometry, appearance);
+  const { documentId, revisionId, designContentHash, publishedContentHash, bodies, dependencies, algorithm, ancestors } = m;
+  return new PublishedVersion({ documentId, revisionId, designContentHash, publishedContentHash, bodies, dependencies, bounds: boundsOf(geometry.positions), algorithm, ancestors }, geometry, appearance);
 }

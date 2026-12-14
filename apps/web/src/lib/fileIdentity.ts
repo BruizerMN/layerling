@@ -6,14 +6,17 @@
 export interface FileIdentity {
   documentId: string;
   revisionId: string;
+  /** Earlier revisions this document came from, newest first, at most 256. The host keeps the list, as it does the ids. */
+  ancestors?: string[];
 }
 
 const LOWERCASE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** A copy holding only the two ids, or null when either is not a lowercase UUID string. */
+/** A copy holding only the ids, or null when either is not a lowercase UUID string. An ancestor list is kept when every entry is one. */
 export function parseFileIdentity(value: unknown): FileIdentity | null {
   if (typeof value !== "object" || value === null) return null;
-  const { documentId, revisionId } = value as Record<string, unknown>;
+  const { documentId, revisionId, ancestors } = value as Record<string, unknown>;
   if (typeof documentId !== "string" || !LOWERCASE_UUID.test(documentId) || typeof revisionId !== "string" || !LOWERCASE_UUID.test(revisionId)) return null;
-  return { documentId, revisionId };
+  const earlier = Array.isArray(ancestors) && ancestors.every((entry) => typeof entry === "string" && LOWERCASE_UUID.test(entry)) ? (ancestors.slice(0, 256) as string[]) : [];
+  return { documentId, revisionId, ...(earlier.length ? { ancestors: earlier } : {}) };
 }
