@@ -21266,10 +21266,13 @@ export function LayerlingEditor({
   // U1: host commands and keys take their turn behind Inspector edits that are still on their way.
   const [commandOrder] = useState(() => new CommandOrder(() => nativeInspectorRef.current?.inspectorEngine ?? null, () => documentStore.replacements, {
     get: () => documentStore.state.selectedIds,
-    // Only what is still there: a selection put back after a held command leaves out what the command removed.
-    set: (ids) => documentStore.set("selectedIds", ids.filter((id) => documentStore.state.shapes.some((shape) => shape.id === id))),
+    // Only what is still there (what the command removed is left out), and through the one gated setter: a selection put back never reaches
+    // outside the editing context.
+    set: (ids) => gatedSelectRef.current(ids.filter((id) => documentStore.state.shapes.some((shape) => shape.id === id))),
   }));
   const keyHandlerRef = useRef<(event: KeyboardEvent) => void>(() => {});
+  const gatedSelectRef = useRef<(ids: string[]) => void>(() => {});
+  gatedSelectRef.current = (ids) => setSelectedIds(ids);
   selectedByHandRef.current = (ids) => commandOrder.selectedByHand(ids);
   const replayingKeyRef = useRef(false);
   // L1-3: THE boundary for operations from the host (menus, toolbar, sidebars): no command has to remember it.
