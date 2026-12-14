@@ -1,4 +1,6 @@
 export type ShapeKind =
+  /** A Linked Smart Object: what it looks like belongs to another document (lib/lso). */
+  | "linked"
   | "box"
   | "roundedBox"
   | "cylinder"
@@ -1631,6 +1633,11 @@ export type WorkplaneShape = {
   vasePartOf?: string;
   /** A Swallowtail key laid out for a Gridfinity plate (its id, #1061): laying them out again replaces it. */
   gridfinityKeyOf?: string;
+  /**
+   * A Linked Smart Object's accepted version of the linked document and its scale (lib/lso/types). Immutable and shared
+   * by every instance of that version; the shape's width, height and depth are derived from it (lib/lso/placement).
+   */
+  linked?: import("@/lib/lso/types").LinkedReference;
   importedMesh?: {
     positions: number[];
     normals?: number[];

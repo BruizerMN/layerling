@@ -1,5 +1,6 @@
 "use client";
 
+import { EMPTY_LINKED_SIZE, isEmptyVersion, versionBox } from "@/lib/lso/placement";
 import { DimmingRegistry } from "@/components/workplane/viewportDimming";
 import * as THREE from "three";
 import { acceleratedRaycast } from "three-mesh-bvh";
@@ -708,7 +709,7 @@ export function shapeMaterialSignature(shape: WorkplaneShape): string {
     letterColor: gridfinityLabelColor(shape),
     hole: shape.hole ? `${strongHoles ? "strong" : "plain"}:${holeOpacitySetting}` : false,
     transparent: Boolean(shape.transparent),
-    multicolor: shape.groupedShapes?.length ? groupShowsPartColors(shape) : undefined,
+    multicolor: shape.groupedShapes?.length ? groupShowsPartColors(shape) : shape.linked ? linkedShowsOwnColors(shape) : undefined,
     // A group turned into a bundle (or back) changes the colour of its selection outline.
     selectionOutline: selectionOutlineColorForShape(shape),
     imagePlate: shapeResourceId(shape.imagePlate),
@@ -733,6 +734,8 @@ export function polygonSidesForShape(shape: WorkplaneShape) {
 }
 
 export function shapeGeometrySignature(shape: WorkplaneShape): string {
+  // A linked instance: one geometry per published content, at the linked document's own size; the mesh is scaled to the shape's.
+  if (shape.linked) return `linked:${shape.linked.version.publishedContentHash}`;
   // A painted body is drawn from its mesh with the paint cut in, in millimetres (paintedBodyGeometry): its strokes,
   // its size and whether the kernel was there to cut them are part of it too.
   if (shapeShowsPaint(shape)) {
@@ -1262,7 +1265,9 @@ export function syncShapeObjectDimensions(object: THREE.Group, shape: WorkplaneS
   let scale: THREE.Vector3 | null = null;
   let offsetX = 0;
   let offsetZ = 0;
-  if (shape.importedMesh && !preservesEdgeTreatmentSize(shape)) {
+  if (shape.linked) {
+    scale = linkedMeshScale(shape);
+  } else if (shape.importedMesh && !preservesEdgeTreatmentSize(shape)) {
     scale = new THREE.Vector3(
       width / Math.max(0.001, shape.importedMesh.baseWidth),
       shape.height / Math.max(0.001, shape.importedMesh.baseHeight),
@@ -2266,6 +2271,9 @@ export function createShapeObject(
   }
 
   switch (shape.kind) {
+    case "linked":
+      addLinkedShape(group, material, shape, geometryCacheKey);
+      break;
     case "box":
       addMesh(
         group,
@@ -3165,6 +3173,42 @@ function bandedLineGeometry(
   const turned = new THREE.BufferGeometry();
   turned.setAttribute("position", new THREE.BufferAttribute(positions, 3));
   return turned;
+}
+
+/** A linked instance with Multicolor off is drawn in its own colour; on (the default), in the linked document's colours. */
+export function linkedShowsOwnColors(shape: WorkplaneShape): boolean {
+  return Boolean(shape.linked) && shape.multicolor !== false && !shape.hole;
+}
+
+function linkedMeshScale(shape: WorkplaneShape): THREE.Vector3 {
+  const { size } = versionBox(shape.linked!.version);
+  return new THREE.Vector3(shapeWidth(shape) / size[0], shape.height / size[1], shapeDepth(shape) / size[2]);
+}
+
+/**
+ * The published surfaces of a linked version, centred and standing on y = 0, with their colours. One geometry per published
+ * content whatever the number of instances; turning Multicolor on or off only changes the material. A linked document with
+ * nothing in it is shown as a faint box that can be picked and moved.
+ */
+function addLinkedShape(group: THREE.Group, material: THREE.Material, shape: WorkplaneShape, key: string) {
+  const version = shape.linked!.version;
+  if (isEmptyVersion(version)) {
+    const placeholder = sharedShapeGeometry("linked:empty", () => new THREE.BoxGeometry(EMPTY_LINKED_SIZE, EMPTY_LINKED_SIZE, EMPTY_LINKED_SIZE));
+    addMesh(group, placeholder, sharedShapeMaterial({ ...shape, transparent: true }), shape, undefined, undefined, linkedMeshScale(shape));
+    return;
+  }
+  const geometry = sharedShapeGeometry(key, () => {
+    const { foot } = versionBox(version);
+    const source = version.geometry.positions;
+    const positions = new Float32Array(source.length);
+    for (let index = 0; index < source.length; index += 1) positions[index] = source[index] - foot[index % 3];
+    const built = new THREE.BufferGeometry();
+    built.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    built.setAttribute("normal", new THREE.BufferAttribute(version.geometry.normals.slice(), 3));
+    built.setAttribute("color", new THREE.BufferAttribute(version.appearance.slice(), 3));
+    return built;
+  });
+  addMesh(group, geometry, linkedShowsOwnColors(shape) ? sharedShapeMaterial(shape, true) : material, shape, undefined, undefined, linkedMeshScale(shape));
 }
 
 export function addMesh(

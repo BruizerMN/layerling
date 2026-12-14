@@ -189,7 +189,8 @@ export function normalizePaintStrokes(value: unknown): PaintStroke[] {
  * group of separate parts (their parts are painted on their own) or a group showing its parts' colours.
  */
 export function canPaintShape(shape: WorkplaneShape) {
-  if (shape.hole || isNonSolidShape(shape) || shape.kind === "ruler") return false;
+  // A linked object's surfaces belong to the linked document.
+  if (shape.hole || isNonSolidShape(shape) || shape.kind === "ruler" || shape.linked) return false;
   if (!shape.groupedShapes?.length) return true;
   return Boolean(shape.importedMesh) && shape.groupOperation !== "bundle" && !groupShowsPartColors(shape);
 }

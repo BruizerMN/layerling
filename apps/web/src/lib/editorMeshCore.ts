@@ -1,4 +1,5 @@
 
+import { linkedLocalMesh } from "@/lib/lso/mesh";
 import type manifoldModule from "manifold-3d";
 import type { ManifoldToplevel } from "manifold-3d";
 import * as THREE from "three";
@@ -849,6 +850,8 @@ function groupedThreadAtStretch(thread: WorkplaneShape, [sx, sy, sz]: readonly [
 }
 
 export function meshForShape(shape: WorkplaneShape): MeshData {
+  if (shape.linked) return transformMesh({ name: sanitizeName(shape.name), ...linkedLocalMesh(shape) }, shape);
+
   if (shape.kind === "mesh" && shape.importedMesh) {
     return importedMeshForShape(shape);
   }
