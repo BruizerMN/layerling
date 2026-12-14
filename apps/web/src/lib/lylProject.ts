@@ -1,3 +1,4 @@
+import { linkedInstances } from "@/lib/lso/protection";
 import { checkedTypefaceData, customFontName, isCustomFontId, textCharacters, typefaceSubset } from "@/lib/customFonts";
 import { parseFileIdentity, type FileIdentity } from "@/lib/fileIdentity";
 import { customFontEntry, registerCustomFont } from "@/lib/textFonts";
@@ -1186,6 +1187,8 @@ export async function exportLylProject(input: LylProjectExportInput) {
   });
   const builder = new LylArchiveBuilder();
   const stateShapes = exportEntries.map((entry) => entry.shapes);
+  // No stored form for linked objects yet (LSO-FORMAT-AND-HOST-PROPOSAL): refusing to write is the only way not to lose one.
+  if (stateShapes.some((shapes) => linkedInstances(shapes).length)) throw new Error("This document holds linked objects, which cannot be saved yet. Nothing was written.");
   const designFonts = embeddedFonts(stateShapes);
   await builder.addSources(input.assets, referencedSourceAssetIds(stateShapes));
   // The files of the design (#820) become assets of the kind "attachment", and the document lists them

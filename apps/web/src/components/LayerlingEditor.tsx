@@ -1,5 +1,6 @@
 "use client";
 import { linkedEditRefused } from "@/lib/lso/rules";
+import { linkedInstances } from "@/lib/lso/protection";
 import { type GroupHoleChange, withHoleDiameters } from "@/lib/groupHoles";
 import { watchAutoTitles } from "@/lib/autoButtonTitles";
 import { deleteSketchDraft, loadSketchDraft, saveSketchDraft, sketchHasWork, type SketchDraft } from "@/lib/sketchDraftStore";
@@ -699,6 +700,12 @@ function writeSharedClipboard(shapes: WorkplaneShape[], copiedAt: number): Promi
     return Promise.resolve({ written: false, clipboardApi: "unavailable", selectionFallback: "not tried" });
   }
   pageClipboard = { copiedAt, shapes };
+  // A linked object's surfaces cannot be written as clipboard text yet: such a copy stays in this window, and no older
+  // copy is left behind elsewhere to be pasted in its place.
+  if (linkedInstances(shapes).length) {
+    try { window.localStorage.removeItem(SHARED_CLIPBOARD_STORAGE_KEY); } catch { /* nothing kept there */ }
+    return Promise.resolve({ written: false, clipboardApi: "unavailable", selectionFallback: "not tried" });
+  }
   const serialized = encodeClipboardPayload(serializeShapesForSync(shapes), copiedAt);
   try {
     if (serialized.length > LOCAL_CLIPBOARD_LIMIT) {
@@ -6059,20 +6066,14 @@ export function LayerlingEditor({
         const upgraded = upgradeJudgedRef.current;
         const was = upgraded ? new Map(shapesRef.current.map((shape) => [shape.id, shape])) : null;
         const held = shapeLockBroken(shapesRef.current, upgraded && was ? canonicalNext.map((shape) => (upgraded.has(shape.id) && was.has(shape.id) ? was.get(shape.id)! : shape)) : canonicalNext);
-        if (held) {
-          lastCommitRefusalRef.current = t("status.shapeLockHeld", { name: displayShapeName(held) });
-          setNotice(t("status.shapeLockHeld", { name: displayShapeName(held) }));
+        // A Linked Smart Object is never turned into geometry of this document, whatever tool got this far (lib/lso/rules.ts).
+        const linked = held ? null : linkedEditRefused(shapesRef.current, canonicalNext);
+        if (held || linked) {
+          lastCommitRefusalRef.current = held ? t("status.shapeLockHeld", { name: displayShapeName(held) }) : t("status.linkedObjectRefused", { name: displayShapeName(linked!) });
+          setNotice(lastCommitRefusalRef.current);
           markCommit(false);
           return false;
         }
-      }
-      // A Linked Smart Object is never turned into geometry of this document, whatever tool got this far (lib/lso/rules.ts).
-      const linked = linkedEditRefused(shapesRef.current, canonicalNext);
-      if (linked) {
-        lastCommitRefusalRef.current = t("status.linkedObjectRefused", { name: displayShapeName(linked) });
-        setNotice(lastCommitRefusalRef.current, true);
-        markCommit(false);
-        return false;
       }
       // Build 0150, L1-3, L1-4: a change that passed every check ends what is in progress FIRST (a drag, a field, a held
       // key): that work is one step, this change another. Refused or empty commits end nothing. What follows is worked

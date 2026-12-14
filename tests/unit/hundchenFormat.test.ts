@@ -268,7 +268,9 @@ describe("the frozen Layerling schema", () => {
     const frozen = require("../../apps/web/src/lib/layerlingBaseSchema.json");
     const fields = (schema: any, key: string) => Object.keys(schema.defs[schema.roots[key].id].props);
     // A field added to a shape or note here is not a Layerling field: decide how export treats it, then update this test.
-    expect(fields(generated, "shape")).toEqual(fields(frozen, "shape"));
+    // Hundchen's own: a linked object is not a Layerling object, and no export may write one as if it were (tests/unit/lso/saving.test.ts).
+    const HUNDCHEN_ONLY = ["linked"];
+    expect(fields(generated, "shape").filter((field: string) => !HUNDCHEN_ONLY.includes(field))).toEqual(fields(frozen, "shape"));
     expect(fields(generated, "note")).toEqual(fields(frozen, "note"));
   }, 120_000);
 });
