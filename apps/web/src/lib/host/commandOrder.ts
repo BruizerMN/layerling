@@ -76,6 +76,37 @@ export class CommandOrder {
     this.hand = ids;
   }
 
+  /**
+   * A card command (QR text, SBC board, text block, wrap...) works on the selected object. When an edit for `id` gets its
+   * turn and something else is selected, `id` is selected just long enough to start it, and then what was selected is put
+   * back. Null when `id` is already the selection. The returned function puts it back; the promise is null when the
+   * document was replaced meanwhile, and the edit is then dropped. What lands later is judged as usual and leaves the
+   * selection alone (U3).
+   */
+  borrow(id: string): Promise<(() => void) | null> | null {
+    const before = [...this.selection.get()];
+    if (same(before, [id])) return null;
+    const askedFor = this.document();
+    const hands = this.hands;
+    // A command arriving while the selection is lent must not act on it: it waits, and acts on what was selected.
+    if (this.held === 0) {
+      this.expected = before;
+      this.handsAtLatest = hands;
+    }
+    this.held += 1;
+    this.selection.set([id]);
+    return turn().then(() => {
+      if (this.document() !== askedFor) {
+        this.held -= 1;
+        return null;
+      }
+      return () => {
+        this.held -= 1;
+        this.selection.set(this.hands !== hands ? this.hand : before);
+      };
+    });
+  }
+
   run(changes: boolean, work: () => void): void {
     const queue = this.queue();
     const now = () => {

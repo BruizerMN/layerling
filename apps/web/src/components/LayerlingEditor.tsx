@@ -21326,6 +21326,7 @@ export function LayerlingEditor({
       updateShape: (id, patch) => applyShapeUpdateRef.current(id, patch),
       beginDeferred: (base) => beginDeferredWriteRef.current(base),
       card: (id, name, args) => inspectorCardRef.current(id, name, args),
+      selectFor: (id) => commandOrder.borrow(id),
       surfaceTools: (id) => (inspectorCardControlsRef.current.id === id ? inspectorCardControlsRef.current.surface : null),
       surfaceOpen: (open) => setSurfaceTextureOpen(open),
       referenceImage: (id) => (inspectorCardControlsRef.current.id === id ? inspectorCardControlsRef.current.referenceImage : null),

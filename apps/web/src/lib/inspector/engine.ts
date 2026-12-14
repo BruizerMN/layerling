@@ -69,6 +69,11 @@ export interface InspectorEnv {
   surfaceOpen?(open: boolean): void;
   /** Package B: the editor's own card commands (wrap, name tags, QR code...) for one object. They go through the L1 boundary and say what became of them. */
   card?(id: string, name: string, args?: unknown): UpdateOutcome | Promise<UpdateOutcome | "superseded">;
+  /**
+   * U1: card commands work on the selected object. Selects `id` for the start of one when something else is selected
+   * (null when `id` already is); see CommandOrder.borrow.
+   */
+  selectFor?(id: string): Promise<(() => void) | null> | null;
   /** Package B: light up a bent tube segment in the Workspace (null: none). */
   highlightSegment?(id: string, index: number | null): void;
   /** Package B: which object rows are waiting for a result, whenever that set changes. */
@@ -301,6 +306,8 @@ const CLUSTERS: Record<string, [string, number]> = {
 };
 
 interface EngineRow {
+  /** From the cards: its command works on the selected object. */
+  card?: boolean;
   id: string;
   type: RowType;
   section: RowSection;
@@ -338,6 +345,8 @@ export class InspectorEngine {
    */
   private unstarted = 0;
   private rendering = 0;
+  /** Edits not yet finished, by object: what was set up for that object is kept until they are (U1). */
+  private owed = new Map<string, number>();
   /** True while an edit sent earlier has still to be applied or shown (U1). */
   get owesEdits(): boolean {
     return this.unstarted > 0 || this.rendering > 0;
@@ -375,8 +384,13 @@ export class InspectorEngine {
       tools?.onRegionDraw?.(false);
       this.env.surfaceOpen?.(false);
     }
-    this.loftSections.clear();
-    this.drafts.clear();
+    // An object with edits still on their way keeps what was set up for them (a wrap diameter, the loft section shown).
+    for (const id of [...this.loftSections.keys()]) if (!this.owed.has(id)) this.loftSections.delete(id);
+    for (const [id, drafts] of [...this.drafts]) {
+      const texture = drafts["texture"] as TextureDraft | undefined;
+      if (!this.owed.has(id)) this.drafts.delete(id);
+      else if (texture?.open) this.drafts.set(id, { ...drafts, texture: { ...texture, open: false } });
+    }
   }
 
   /** The host closed the texture palette: picking ends, what was set up stays while the object stays shown. */
@@ -411,6 +425,8 @@ export class InspectorEngine {
     if (this.gesture && request.gesture?.id === this.gesture.id) this.arm(this.gesture);
     if (this.gesture && request.gesture?.id === this.gesture.id && request.gesture.phase === "cancel") this.gesture.cancelRequested = true;
     const slot = { request, superseded: false };
+    const target = request.objectIds[0] ?? "";
+    this.owed.set(target, (this.owed.get(target) ?? 0) + 1);
     if (replaceable(request)) {
       if (this.waiting && sameDrag(this.waiting.request, request)) this.waiting.superseded = true;
       this.waiting = slot;
@@ -421,6 +437,12 @@ export class InspectorEngine {
       if (this.waiting === slot) this.waiting = null;
       return slot.superseded ? this.ack(request, request.objectIds[0] ?? "", "superseded") : this.apply(request);
     });
+    const paid = () => {
+      const left = (this.owed.get(target) ?? 1) - 1;
+      if (left > 0) this.owed.set(target, left);
+      else this.owed.delete(target);
+    };
+    void run.then(paid, paid);
     // the answer goes out at once; only the NEXT queued edit (and a flush) waits for the render
     this.queue = run.then((ack) => {
       const shown = ack.status === "applied" ? this.env.afterRender?.() : undefined;
@@ -585,7 +607,7 @@ export class InspectorEngine {
     for (const card of cards) {
       push(card.config, card.section, card.disabled);
       // The page's cards keep no typed formula for their fields.
-      Object.assign(out[out.length - 1], { title: card.title, onRelease: card.onRelease, noSlider: card.noSlider, noFormula: true });
+      Object.assign(out[out.length - 1], { card: true, title: card.title, onRelease: card.onRelease, noSlider: card.noSlider, noFormula: true });
     }
     // Keep Proportions (the viewport's proportion lock) goes with the size rows it governs, as in the React Inspector.
     if (this.env.setProportionLock && kindRows.some((r) => r.id === "height") && kindRows.some((r) => ["width", "length", "diameter", "outerDiameter", "screwHoleLengthBelowHead"].includes(r.id))) {
@@ -681,7 +703,7 @@ export class InspectorEngine {
     this.onPending?.();
   }
 
-  private apply(request: InvokeRequest): InvokeAck | Promise<InvokeAck> {
+  private apply(request: InvokeRequest, borrowed = false): InvokeAck | Promise<InvokeAck> {
     const objectId = request.objectIds[0] ?? "";
     if (this.disposed) return this.ack(request, objectId, "refused", { message: "disposed" });
     if (request.op === "gesture") return this.applyGesture(request, objectId);
@@ -692,6 +714,19 @@ export class InspectorEngine {
     const sink: EditSink = { outcome: null, formula: null };
     const rows = this.rows(shape, sink);
     const row = rows.find((entry) => entry.id === request.rowId);
+    // A card row (or one only the selected object has, such as its reference image) asked for while something else is selected.
+    if (!borrowed && (!row || row.card)) {
+      const lent = this.env.selectFor?.(objectId);
+      if (lent) return lent.then((giveBack) => {
+        if (!giveBack) return this.ack(request, objectId, "cancelled");
+        // Only the START needs the selection: it is given back at once, not when a rebuild lands (L1-5).
+        try {
+          return this.apply(request, true);
+        } finally {
+          giveBack();
+        }
+      });
+    }
     if (!row) return this.ack(request, objectId, "gone");
     if (!row.enabled) return this.ack(request, objectId, "refused", { message: "disabled", row: this.state(shape, request.rowId) });
     const settled = (): InvokeAck => {
