@@ -198,10 +198,89 @@ function groupedBaseIds(shape: WorkplaneShape) {
   return new Set((shape.groupedShapes ?? []).map((part) => localIdBase(part.id)));
 }
 
-/** A shape's content apart from its id and where it stands: the same for a copy and its source. */
-function contentSignature(shape: WorkplaneShape): string {
-  const { id: _id, x: _x, z: _z, elevation: _elevation, groupedShapes, ...rest } = shape;
-  return JSON.stringify({ ...rest, groupedShapes: groupedShapes?.map(contentSignature) });
+/** A value as JSON.stringify would take it: toJSON applied, boxed primitives opened, and undefined for what JSON leaves out. */
+function jsonValue(value: unknown, key: string): unknown {
+  let read = value;
+  if (read !== null && typeof read === "object" && typeof (read as { toJSON?: unknown }).toJSON === "function") {
+    read = (read as { toJSON: (key: string) => unknown }).toJSON(key);
+  }
+  if (read instanceof Number || read instanceof String || read instanceof Boolean) read = read.valueOf();
+  return typeof read === "function" || typeof read === "symbol" ? undefined : read;
+}
+
+type Numbers = ArrayLike<number>;
+const isTypedArray = (value: object): boolean => ArrayBuffer.isView(value) && !(value instanceof DataView);
+
+/**
+ * Whether two values would be written as the same JSON text, without writing it: stops at the first difference and takes
+ * one and the same object as equal to itself. JSON's rules are kept, its accidents too: non-finite numbers are null, -0 is
+ * 0, a key holding undefined is absent, the order of keys counts, and a typed array is an object keyed by its indices
+ * (equal for equal numbers whatever its type, never equal to a plain array). `undefined` means absent.
+ */
+function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a === "number" && !Number.isFinite(a)) a = null;
+  if (typeof b === "number" && !Number.isFinite(b)) b = null;
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let index = 0; index < a.length; index += 1) {
+      const left: unknown = a[index];
+      const right: unknown = b[index];
+      // The numbers of a mesh, nearly always: no work beyond the comparison.
+      if (left === right) continue;
+      // In a list, what JSON leaves out is written as null.
+      if (!sameJson(jsonValue(left, String(index)) ?? null, jsonValue(right, String(index)) ?? null)) return false;
+    }
+    return true;
+  }
+  // Two typed arrays without listing their keys, which would be a string for every number of a mesh.
+  if (isTypedArray(a) && isTypedArray(b)) {
+    const left = a as unknown as Numbers;
+    const right = b as unknown as Numbers;
+    if (left.length !== right.length) return false;
+    for (let index = 0; index < left.length; index += 1) {
+      if (left[index] !== right[index] && (Number.isFinite(left[index]) || Number.isFinite(right[index]))) return false;
+    }
+    return true;
+  }
+  return sameEntries(a as Record<string, unknown>, b as Record<string, unknown>);
+}
+
+/** The written entries of two objects, in order, leaving out the `skipped` keys. */
+function sameEntries(a: Record<string, unknown>, b: Record<string, unknown>, skipped?: ReadonlySet<string>): boolean {
+  const left = Object.keys(a);
+  const right = Object.keys(b);
+  let i = 0;
+  let j = 0;
+  for (;;) {
+    let x: unknown;
+    let y: unknown;
+    while (i < left.length && (skipped?.has(left[i]) || (x = jsonValue(a[left[i]], left[i])) === undefined)) i += 1;
+    while (j < right.length && (skipped?.has(right[j]) || (y = jsonValue(b[right[j]], right[j])) === undefined)) j += 1;
+    if (i === left.length || j === right.length) return i === left.length && j === right.length;
+    if (left[i] !== right[j] || !sameJson(x, y)) return false;
+    i += 1;
+    j += 1;
+  }
+}
+
+/** Left out of the comparison of a shape and of its parts; the parts are compared after everything else. */
+const NOT_COPY_CONTENT: ReadonlySet<string> = new Set(["id", "x", "z", "elevation", "groupedShapes"]);
+
+/**
+ * A shape's content apart from its id and where it stands: the same for a copy and its source. The parts of a group are
+ * compared the same way; anything else is compared whole. It used to write both out as JSON text, meshes and all, which
+ * cost about a second and hundreds of megabytes for a large one.
+ */
+export function sameCopyContent(source: WorkplaneShape, copy: WorkplaneShape): boolean {
+  if (source === copy) return true;
+  if (!sameEntries(source as unknown as Record<string, unknown>, copy as unknown as Record<string, unknown>, NOT_COPY_CONTENT)) return false;
+  const parts = source.groupedShapes;
+  const others = copy.groupedShapes;
+  if (!parts || !others) return !parts && !others;
+  return parts.length === others.length && parts.every((part, index) => sameCopyContent(part, others[index]));
 }
 
 /**
@@ -211,20 +290,11 @@ function contentSignature(shape: WorkplaneShape): string {
  * compared in full, so a step with large meshes stays quick.
  */
 function copySources(before: WorkplaneShape[], added: WorkplaneShape[]): WorkplaneShape[] | null {
-  const signatures = new Map<WorkplaneShape, string>();
-  const signature = (shape: WorkplaneShape) => {
-    let known = signatures.get(shape);
-    if (known === undefined) {
-      known = contentSignature(shape);
-      signatures.set(shape, known);
-    }
-    return known;
-  };
   const sources: WorkplaneShape[] = [];
   for (const copy of added) {
     const source = before.find((candidate) => candidate.kind === copy.kind
       && candidate.width === copy.width && candidate.depth === copy.depth && candidate.height === copy.height
-      && signature(candidate) === signature(copy));
+      && sameCopyContent(candidate, copy));
     if (!source) return null;
     sources.push(source);
   }
