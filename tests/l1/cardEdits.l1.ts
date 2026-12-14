@@ -173,3 +173,31 @@ describe("an action on several selected objects", () => {
     expect((await answer(act("multi.setColor", { color: "#112233" })))?.status).toBe("gone");
   });
 });
+
+describe("opening a group from the 3D view", () => {
+  it("waits for a value still on its way to another object instead of losing it", async () => {
+    await open("W");
+    app.command("edit.deselectAll");
+    app.select("W", "C");
+    app.send("ribbon.native", { enabled: true });
+    await app.settle(300);
+    app.send("ribbon.invoke", { toolId: "group" });
+    await app.settle(2500);
+    const viewport = () => (window as unknown as { __layerlingViewportHandlers: { current: { documentState(): { shapes: any[] }; openPart(groupId: string, partId: string): void } } }).__layerlingViewportHandlers.current;
+    const group = viewport().documentState().shapes.find((shape) => shape.groupedShapes)!;
+    gate.wait = new Promise<void>((resolve) => { gate.open = resolve; });
+    app.select("Q");
+    await app.settle(300);
+    app.inspector("Q", "qr.text", "setValue", { text: "two" });
+    await app.settle();
+    app.select("T");
+    await app.settle(300);
+    const typed = await app.commitField("T", "height", "37");
+    app.select(group.id);
+    await app.settle(300);
+    viewport().openPart(group.id, group.groupedShapes[0].id);
+    await app.settle(600);
+    await finish();
+    expect((await app.ack(typed)).status).toBe("applied");
+  });
+});
