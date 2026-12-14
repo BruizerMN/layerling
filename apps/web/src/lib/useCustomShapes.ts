@@ -15,7 +15,7 @@ import {
   serverCustomShapeId,
   type ServerCustomShapes,
 } from "@/lib/customShapesServer";
-import { runDesignInsert, type DesignInsertSource } from "@/lib/designInsertBatch";
+import { runDesignInsert, type DesignInsertSource, LAYERLING_INSERT_OPTIONS } from "@/lib/designInsertBatch";
 import { customShapeFingerprint, packCustomShape, placeCustomShape, placeInsertedDesign, type PackedCustomShape } from "@/lib/customShapePackage";
 import { t } from "@/lib/i18n";
 import { createLocalId } from "@/lib/localIds";
@@ -264,7 +264,7 @@ export function useCustomShapes(options: CustomShapesOptions) {
     const sourceProjectId = projectInfoRef.current.projectId;
     setNotice(t("status.validatingFile", { name: file.name }), true);
     try {
-      const restored = await importLylProject(await file.arrayBuffer(), options.layerlingFilesOnly ? { accept: "layerling" } : {});
+      const restored = await importLylProject(await file.arrayBuffer(), options.layerlingFilesOnly ? LAYERLING_INSERT_OPTIONS : {});
       if (projectInfoRef.current.projectId !== sourceProjectId) {
         setNotice(t("status.importCancelled", { count: 1 }));
         return false;
@@ -292,7 +292,7 @@ export function useCustomShapes(options: CustomShapesOptions) {
   const insertDesignFiles = useCallback((sources: DesignInsertSource[]) => runDesignInsert({
     sources,
     existingNotes: () => notesRef.current,
-    parse: (bytes) => importLylProject(bytes, options.layerlingFilesOnly ? { accept: "layerling" } : {}),
+    parse: (bytes) => importLylProject(bytes, options.layerlingFilesOnly ? LAYERLING_INSERT_OPTIONS : {}),
     projectId: () => projectInfoRef.current.projectId,
     historyViewActive: () => Boolean(historyViewStateRef.current),
     commit: (batch, label) => {

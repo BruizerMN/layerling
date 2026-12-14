@@ -38,6 +38,12 @@ export interface DesignInsertBatch {
   cancelled: boolean;
 }
 
+/**
+ * How a Layerling file is read when its bodies go into the open design: checked strictly, and its current state only. Its Undo history
+ * is not imported, so it is not read, and what only an earlier state holds refuses nothing (P5 D-3).
+ */
+export const LAYERLING_INSERT_OPTIONS = { accept: "layerling", currentStateOnly: true } as const;
+
 export const EMPTY_DESIGN_REASON = "The file contains no objects to import";
 
 function reasonFrom(error: unknown): string {
