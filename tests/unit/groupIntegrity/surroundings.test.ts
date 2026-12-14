@@ -166,8 +166,9 @@ describe("Production: reference participation by swapping `raycast` (central, co
     reg.release(); expect(hits()[0]).toBe("front");
   });
   it("S: raycast is assigned only when a mesh is created (never replaced later), so swapping and restoring it is safe", () => {
-    const sites = [...(read("apps/web/src/components/workplane/viewportShapeObjects.ts").matchAll(/\.raycast = /g))].length;
-    expect(sites).toBe(5);       // 2 previews, 2 picking set-ups (lazy / accelerated) at creation, 1 probe; a new one must be reviewed
+    const sites = (file: string) => [...read(file).matchAll(/\.raycast = /g)].length;
+    expect(sites("apps/web/src/components/workplane/viewportShapeObjects.ts")).toBe(4);     // 2 previews, 2 picking set-ups (lazy / accelerated) at creation; a new one must be reviewed
+    expect(sites("apps/web/src/lib/partColor/ownership.ts")).toBe(1);                       // the Multicolor probe, never in the scene
   });
 });
 

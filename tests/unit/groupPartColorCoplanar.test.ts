@@ -132,12 +132,15 @@ describe("part colours on coplanar tops", () => {
     }
   });
 
-  it("gives the same colours whichever part was picked first", async () => {
+  // Where both parts have a face on the same ground, the first in the group's list takes it (lib/partColor/ownership.ts), so
+  // the two list orders need not cut the triangles the same way. Either way every area has the colour of a part that is there.
+  // The order is the list's, not the order of picking: the editor groups the selected objects in the order of its list.
+  it("colours every area by a part that is there, whichever part comes first in the list", async () => {
     for (const placement of PLACEMENTS.slice(0, 3)) {
-      const first = await buildColoured(placement, "cube-first");
-      const second = await buildColoured(placement, "polygon-first");
-      expect(surfaceReport(second.geometry, second.parts).wrongShare).toBeLessThan(1e-6);
-      expect(second.geometry.getAttribute("position").count).toBe(first.geometry.getAttribute("position").count);
+      for (const order of ["cube-first", "polygon-first"] as const) {
+        const built = await buildColoured(placement, order);
+        expect(surfaceReport(built.geometry, built.parts).wrongShare).toBeLessThan(1e-6);
+      }
     }
   });
 
