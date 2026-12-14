@@ -13,6 +13,7 @@ import type { IconTagControls, ReferenceImageControls } from "@/components/workp
 import { inspectorPatchFor, type InspectorUpdateContext } from "@/lib/inspector/updatePatch";
 import { displayShapeName, renamedShapeName } from "@/lib/shapeCatalog";
 import { holdsShapeLock } from "@/lib/shapeLock";
+import { colorPlan } from "@/lib/document/propertyCommands";
 import { normalizeGearType } from "@/lib/gearGeometry";
 import { shapeWithParametricSource } from "@/lib/workplaneShapes";
 import { propertyUsesLengthUnit } from "@/components/workplane/ShapeInspector";
@@ -80,6 +81,8 @@ export interface InspectorEnv {
   previewShape(base: WorkplaneShape, patch: Partial<WorkplaneShape>): { shape: WorkplaneShape } | { refused: string } | { onRelease: true };
   /** Build 0150: put `shape` in the place of the object with its id, inside the hold: no other object is touched, no history step of its own. False when there is no hold or no such object. */
   writeShape(shape: WorkplaneShape): boolean;
+  /** Colour picker: several objects in one write, inside the hold (same rules as `writeShape`). */
+  writeShapes?(shapes: readonly WorkplaneShape[]): boolean;
   /** Build 0150: what a drag was begun in (selection, open groups, history view). A different answer ends the drag. */
   gestureContext?(): string;
   /** Build 0150: a drag was taken back (Escape); the editor says so. */
@@ -251,8 +254,14 @@ export function sameData(a: unknown, b: unknown): boolean {
   return true;
 }
 
+/** Colour picker: the row id of a continuous colour change of a multiple selection (the objects are the request's `objectIds`). */
+export const MULTI_COLOR_ROW = "multi.color";
+const HEX_COLOR = /^#?([0-9a-f]{6})$/i;
+
 interface Gesture {
   id: string;
+  /** A multiple-selection colour change: the objects as they were at the start, and as this change last left them. */
+  multi?: { ids: string[]; base: WorkplaneShape[]; last: WorkplaneShape[] };
   objectId: string;
   rowId: string;
   timer: unknown;
@@ -836,7 +845,15 @@ export class InspectorEngine {
       return this.late(request, objectId, open.id);
     }
     if (gesture.phase === "change") return this.changeGesture(open, request);
-    if (gesture.phase === "cancel") {
+    if (gesture.phase === "cancel" && open.multi) {
+      if (!open.multi.base.every((shape) => sameData(this.shape(shape.id), shape))) {
+        if (!this.env.writeShapes?.(open.multi.base)) {
+          this.finish("changed");
+          return this.late(request, objectId, open.id);
+        }
+        this.env.noteGestureCancelled?.();
+      }
+    } else if (gesture.phase === "cancel") {
       // Only the dragged object goes back, and only because nothing else has touched it (checked above).
       if (!sameData(this.shape(objectId), open.base)) {
         if (!this.env.writeShape(open.base)) {
@@ -875,19 +892,61 @@ export class InspectorEngine {
   }
 
   private beginGesture(request: InvokeRequest, objectId: string, id: string): InvokeAck {
+    if (request.rowId === MULTI_COLOR_ROW) return this.beginMultiColor(request, objectId, id);
     const shape = this.shape(objectId);
     if (!shape) return this.ack(request, objectId, "gone");
     const row = this.rows(shape, undefined).find((entry) => entry.id === request.rowId);
     if (!row) return this.ack(request, objectId, "gone");
     if (!row.enabled) return this.ack(request, objectId, "refused", { message: "disabled", row: this.state(shape, request.rowId) });
-    if (!row.numeric) return this.ack(request, objectId, "refused", { message: "not a draggable field" });
+    const colour = row.type === "color";
+    if (!row.numeric && !colour) return this.ack(request, objectId, "refused", { message: "not a draggable field" });
     this.interrupt("edit");   // one drag at a time
     this.env.holdInteraction(true);
     const base = this.shape(objectId) ?? shape;
-    const open: Gesture = { id, objectId, rowId: request.rowId, timer: null, base, last: base, own: new WeakSet([base]), context: this.env.gestureContext?.() ?? "", start: row.numeric.controlValue, startPosition: row.numeric.sliderValue };
+    const open: Gesture = { id, objectId, rowId: request.rowId, timer: null, base, last: base, own: new WeakSet([base]), context: this.env.gestureContext?.() ?? "", start: row.numeric?.controlValue ?? 0, startPosition: row.numeric?.sliderValue ?? 0 };
     this.gesture = open;
     this.arm(open);
     return this.ack(request, objectId, "applied", { row: this.state(base, request.rowId) });
+  }
+
+  /** A continuous colour change of several objects: one hold, one history step, the same conflict and watchdog rules as a drag. */
+  private beginMultiColor(request: InvokeRequest, objectId: string, id: string): InvokeAck {
+    const ids = [...request.objectIds];
+    const shapes = ids.map((each) => this.shape(each));
+    if (ids.length < 2 || shapes.some((shape) => !shape)) return this.ack(request, objectId, "gone", { message: "the selection changed" });
+    const base = shapes as WorkplaneShape[];
+    if (base.some((shape) => shape.locked)) return this.ack(request, objectId, "refused", { message: "a selected object is locked" });
+    this.interrupt("edit");
+    this.env.holdInteraction(true);
+    const open: Gesture = { id, objectId, rowId: request.rowId, timer: null, base: base[0], last: base[0], own: new WeakSet(base), context: this.env.gestureContext?.() ?? "", start: 0, startPosition: 0, multi: { ids, base, last: base } };
+    this.gesture = open;
+    this.arm(open);
+    return this.ack(request, objectId, "applied");
+  }
+
+  /** One colour of a continuous multiple-selection change, worked out from the objects AS THEY WERE at the start (BD1), so returning to the start restores them exactly. */
+  private changeMultiColor(open: Gesture, request: InvokeRequest): InvokeAck {
+    const objectId = open.objectId;
+    const multi = open.multi as NonNullable<Gesture["multi"]>;
+    const match = HEX_COLOR.exec(request.text?.trim() ?? "");
+    if (!match) return this.ack(request, objectId, "refused", { message: "Not a color: use six hexadecimal digits" });
+    const byBase = new Map(multi.base.map((shape) => [shape.id, shape]));
+    const from = this.env.getShapes().map((shape) => byBase.get(shape.id) ?? shape);
+    const plan = colorPlan(from, multi.ids, `#${match[1].toLowerCase()}`);
+    if (plan && "refused" in plan) return this.ack(request, objectId, "refused", { message: "a selected object is locked" });
+    const planned = new Map((plan ? plan.shapes : from).map((shape) => [shape.id, shape]));
+    const next = multi.ids.map((each, index) => {
+      const wanted = planned.get(each) ?? multi.base[index];
+      return sameData(wanted, multi.base[index]) ? multi.base[index] : wanted;
+    });
+    if (next.every((shape, index) => sameData(shape, this.shape(multi.ids[index])))) return this.ack(request, objectId, "unchanged");
+    if (!this.env.writeShapes?.(next)) {
+      this.finish("changed");
+      return this.late(request, objectId, open.id);
+    }
+    multi.last = next;
+    for (const shape of next) open.own.add(shape);
+    return this.ack(request, objectId, "applied");
   }
 
   /** Something for a drag that is not open: after the page ended it, say so; after it was finished, it is merely late. */
@@ -901,6 +960,14 @@ export class InspectorEngine {
   }
 
   private conflict(open: Gesture): InterruptReason | null {
+    if (open.multi) {
+      for (const [index, each] of open.multi.ids.entries()) {
+        const found = this.shape(each);
+        if (!found) return "gone";
+        if (!open.own.has(found) && !sameData(found, open.multi.last[index])) return "changed";
+      }
+      return (this.env.gestureContext?.() ?? "") !== open.context ? "context" : null;
+    }
     const current = this.shape(open.objectId);
     if (!current) return "gone";
     if (current !== open.last && !open.own.has(current) && !sameData(current, open.last)) return "changed";
@@ -913,8 +980,10 @@ export class InspectorEngine {
    * (BD1). A step is relative by nature and applies to the object as it is now.
    */
   private changeGesture(open: Gesture, request: InvokeRequest): InvokeAck | Promise<InvokeAck> {
+    if (open.multi) return this.changeMultiColor(open, request);
     const objectId = open.objectId;
     const current = this.shape(objectId) as WorkplaneShape;
+    if (this.rows(current, undefined).find((entry) => entry.id === request.rowId)?.type === "color") return this.changeColour(open, request);
     const relative = request.dir !== undefined && request.text === undefined && request.value === undefined && request.pixels === undefined && request.position === undefined;
     const source = relative ? current : open.base;
     let working = source;
@@ -994,6 +1063,38 @@ export class InspectorEngine {
       this.arm(open);
       return write();
     });
+  }
+
+  /** One colour of a continuous change of one object's colour row: the row's own `onChange`, applied to the object as it was at the start (BD1). */
+  private changeColour(open: Gesture, request: InvokeRequest): InvokeAck {
+    const objectId = open.objectId;
+    const current = this.shape(objectId) as WorkplaneShape;
+    const match = HEX_COLOR.exec(request.text?.trim() ?? "");
+    if (!match) return this.ack(request, objectId, "refused", { message: "Not a color: use six hexadecimal digits", row: this.state(current, request.rowId) });
+    const color = `#${match[1].toLowerCase()}`;
+    let working = open.base;
+    let refusal: string | null = null;
+    const onUpdate: ShapeInspectorUpdate = (patch, options) => {
+      const result = this.env.previewShape(working, inspectorPatchFor(working, patch, options, this.env.getUpdateContext()));
+      if ("refused" in result) refusal = result.refused;
+      else if ("shape" in result) working = result.shape;
+    };
+    const row = this.rows(open.base, undefined, onUpdate).find((entry) => entry.id === request.rowId);
+    if (!row || !row.enabled) return this.ack(request, objectId, "refused", { message: "disabled", row: this.state(current, request.rowId) });
+    (row.config as { onChange(value: string): void }).onChange(color);
+    if (refusal !== null) return this.ack(request, objectId, "refused", { message: refusal, row: this.state(current, request.rowId) });
+    // Back at the colour the change began with: the object exactly as it was (a hole or a Multicolour group given "its own" colour does change, so not those).
+    const before = this.rows(open.base, undefined).find((entry) => entry.id === request.rowId)?.config as { value?: unknown } | undefined;
+    const back = !open.base.hole && !open.base.multicolor && typeof before?.value === "string" && before.value.toLowerCase() === color;
+    const next = back || sameData(working, open.base) ? open.base : working;
+    if (sameData(next, current)) return this.ack(request, objectId, "unchanged", { row: this.state(current, request.rowId) });
+    if (!this.env.writeShape(next)) {
+      this.finish("changed");
+      return this.late(request, objectId, open.id);
+    }
+    open.last = next;
+    open.own.add(next);
+    return this.ack(request, objectId, "applied", { row: this.stateOf(objectId, request.rowId) });
   }
 
   private stateOf(objectId: string, rowId: string): RowState | undefined {

@@ -1,7 +1,7 @@
 "use client";
 
 import type { CSSProperties } from "react";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Eraser, X } from "lucide-react";
 import { GuideHelpLink } from "@/components/GuideHelpLink";
 import { MovableToolPanel } from "@/components/workplane/MovableToolPanel";
@@ -9,6 +9,7 @@ import { EdgeModifierSlider } from "@/components/workplane/EdgeModifierPanel";
 import { t } from "@/lib/i18n";
 import { PAINT_MAX_ANGLE, PAINT_MIN_ANGLE, PAINT_MIN_DIAMETER, type PaintMode, type PaintToolSettings } from "@/lib/paint";
 import { useLanguage } from "@/lib/useLanguage";
+import { nativeColourPicker } from "@/lib/host/nativeColourPicker";
 import type { WorkplaneWorkspaceSettings } from "@/types/layerling";
 
 const MODES: readonly PaintMode[] = ["fill", "circle", "lasso"];
@@ -48,6 +49,14 @@ export function PaintPanel({
   const colorInputRef = useRef<HTMLInputElement>(null);
   const changeRef = useRef(onChange);
   changeRef.current = onChange;
+  // In the Mac app every colour control opens the application's own picker; the browser's input is only for the page on its own.
+  const picker = useRef<ReturnType<typeof nativeColourPicker>>(null);
+  const [native, setNative] = useState(false);
+  useEffect(() => {
+    picker.current = nativeColourPicker((color) => changeRef.current({ color, erase: false }));
+    setNative(picker.current !== null);
+    return () => picker.current?.close();
+  }, []);
   // The browser's picker reports every movement; the colour counts when it is closed (the change event), as on the colour card.
   useEffect(() => {
     const input = colorInputRef.current;
@@ -55,7 +64,7 @@ export function PaintPanel({
     const commit = () => changeRef.current({ color: input.value, erase: false });
     input.addEventListener("change", commit);
     return () => input.removeEventListener("change", commit);
-  }, []);
+  }, [native]);
   useEffect(() => {
     const input = colorInputRef.current;
     if (input && input.value.toLowerCase() !== settings.color.toLowerCase()) input.value = settings.color;
@@ -118,10 +127,17 @@ export function PaintPanel({
               />
             ))}
           </div>
-          <label className="custom-color" title={t("paint.customColor")}>
-            <input ref={colorInputRef} type="color" defaultValue={settings.color} aria-label={t("paint.customColor")} />
-            <span>{settings.color.toUpperCase()}</span>
-          </label>
+          {native ? (
+            <button type="button" className="custom-color custom-color-native" title={t("paint.customColor")} aria-label={t("paint.customColor")} style={{ "--shape-swatch": settings.color } as CSSProperties} onClick={(event) => picker.current?.open(settings.color, event.currentTarget.getBoundingClientRect())}>
+              <i aria-hidden="true" />
+              <span>{settings.color.toUpperCase()}</span>
+            </button>
+          ) : (
+            <label className="custom-color" title={t("paint.customColor")}>
+              <input ref={colorInputRef} type="color" defaultValue={settings.color} aria-label={t("paint.customColor")} />
+              <span>{settings.color.toUpperCase()}</span>
+            </label>
+          )}
         </div>
         <button
           type="button"
