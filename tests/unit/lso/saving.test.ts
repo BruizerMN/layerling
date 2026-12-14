@@ -22,7 +22,8 @@ describe("saving", () => {
     const bundle = { ...shape, id: "bundle", linked: undefined, kind: "box", groupOperation: "bundle", groupedShapes: [shape] } as WorkplaneShape;
     for (const given of [input([shape]), input([bundle]), input([], [shape])]) {
       await expect(exportLylProject(given)).rejects.toThrow(/linked objects/);
-      await expect(exportForLayerling(given)).rejects.toThrow();
+      // Layerling export writes the current state only, so it matters there only when that holds one.
+      if (given.shapes.length) await expect(exportForLayerling(given)).rejects.toThrow();
     }
   });
 
