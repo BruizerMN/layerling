@@ -1,5 +1,6 @@
 "use client";
 
+import { selectionAfterWait } from "@/lib/document/asyncTicket";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CustomShapeEntry, CustomShapeFolder, CustomShapeLocation } from "@/components/workplane/MyShapesSection";
 import {
@@ -230,7 +231,7 @@ export function useCustomShapes(options: CustomShapesOptions) {
    * Bodies from a package into the design, selected, with their source files and their notes
    * after the ones already here (so numbered on from them), all in one undo step.
    */
-  const addInsertedBodies = (assets: ProjectAsset[], placed: { shapes: WorkplaneShape[]; notes: WorkplaneNote[]; dropped: number }, message: string) => {
+  const addInsertedBodies = (assets: ProjectAsset[], placed: { shapes: WorkplaneShape[]; notes: WorkplaneNote[]; dropped: number }, message: string, asked: readonly string[] = selectedIdsRef.current) => {
     if (assets.length > 0) {
       const nextAssets = dedupeProjectAssets([...projectAssetsRef.current, ...assets]);
       setProjectAssets(nextAssets);
@@ -238,7 +239,8 @@ export function useCustomShapes(options: CustomShapesOptions) {
     // The notes and the bodies are one change; a refused body leaves the notes as they were (the boundary's transaction, L1-4 family 6b).
     editShapes("insert design", (current) => ({
       shapes: [...current, ...placed.shapes],
-      selectedIds: placed.shapes.map((shape) => shape.id),
+      // U3: read from files, so it lands later: a selection made meanwhile stays.
+      selectedIds: selectionAfterWait(placed.shapes.map((shape) => shape.id), asked, selectedIdsRef.current, [...current, ...placed.shapes]),
       message,
       notes: placed.notes.length > 0 ? (notes) => [...notes, ...placed.notes] : undefined,
     }));
@@ -248,12 +250,13 @@ export function useCustomShapes(options: CustomShapesOptions) {
 
   const insertMyShape = useCallback(async (id: string, point?: PlacementPoint) => {
     const sourceProjectId = projectInfoRef.current.projectId;
+    const asked = selectedIdsRef.current;
     const name = customShapeName(id);
     const restored = await importLylProject(await readCustomShapePackage(id));
     if (projectInfoRef.current.projectId !== sourceProjectId) throw new Error(t("status.pasteCancelled"));
     if (restored.shapes.length === 0) throw new Error(t("status.insertDesignEmpty", { name }));
     const placed = placeCustomShape(restored, point ?? options.newShapeOrigin?.(placementWorkplaneRef.current) ?? placementWorkplaneRef.current.origin, notesRef.current);
-    return addInsertedBodies(restored.assets, placed, t("status.myShapeInserted", { name }));
+    return addInsertedBodies(restored.assets, placed, t("status.myShapeInserted", { name }), asked);
   }, [editShapes]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /**
@@ -262,6 +265,7 @@ export function useCustomShapes(options: CustomShapesOptions) {
    */
   const insertDesignFile = useCallback(async (file: File) => {
     const sourceProjectId = projectInfoRef.current.projectId;
+    const asked = selectedIdsRef.current;
     setNotice(t("status.validatingFile", { name: file.name }), true);
     try {
       const restored = await importLylProject(await file.arrayBuffer(), options.layerlingFilesOnly ? LAYERLING_INSERT_OPTIONS : {});
@@ -274,7 +278,7 @@ export function useCustomShapes(options: CustomShapesOptions) {
         return false;
       }
       const placed = placeInsertedDesign(restored, notesRef.current);
-      addInsertedBodies(restored.assets, placed, t("status.insertedDesign", { count: placed.shapes.length, name: file.name }));
+      addInsertedBodies(restored.assets, placed, t("status.insertedDesign", { count: placed.shapes.length, name: file.name }), asked);
       if (restored.omitted?.length) setNotice(`${file.name} was imported without ${restored.omitted.join(", ")}.`);
       return true;
     } catch (error) {
@@ -289,7 +293,7 @@ export function useCustomShapes(options: CustomShapesOptions) {
    * Nothing is added when the design was closed or replaced, or the history view was opened, while the files were being read: then every file is reported as
    * not imported. Never throws; every source appears exactly once in the answer. It raises no editor notices (see `DesignInsertRun`): the host shows the report.
    */
-  const insertDesignFiles = useCallback((sources: DesignInsertSource[]) => runDesignInsert({
+  const insertDesignFiles = useCallback((sources: DesignInsertSource[], asked: readonly string[] = selectedIdsRef.current) => runDesignInsert({
     sources,
     existingNotes: () => notesRef.current,
     parse: (bytes) => importLylProject(bytes, options.layerlingFilesOnly ? LAYERLING_INSERT_OPTIONS : {}),
@@ -297,7 +301,7 @@ export function useCustomShapes(options: CustomShapesOptions) {
     historyViewActive: () => Boolean(historyViewStateRef.current),
     commit: (batch, label) => {
       const firstId = batch.shapes[0].id;
-      addInsertedBodies(batch.assets, { shapes: batch.shapes, notes: batch.notes, dropped: batch.dropped }, t("status.insertedDesign", { count: batch.shapes.length, name: label }));
+      addInsertedBodies(batch.assets, { shapes: batch.shapes, notes: batch.notes, dropped: batch.dropped }, t("status.insertedDesign", { count: batch.shapes.length, name: label }), asked);
       return shapesRef.current.some((shape) => shape.id === firstId);
     },
   }), [editShapes]); // eslint-disable-line react-hooks/exhaustive-deps

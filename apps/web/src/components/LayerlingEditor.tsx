@@ -107,7 +107,7 @@ import { normalizeStencilBridgeTool, readStencilBridgeToolSettings, stencilBridg
 import { faceToolBody } from "@/lib/faceToolBody";
 import { DEFAULT_HOLE_PATTERN, holeTiltRadians, normalizeHolePattern, type HolePatternSettings } from "@/lib/holePattern";
 import { holePatternCustomFootprint, holePatternScrewPatch, holePatternScrewSizes, holePatternShapes, isRoundWallFace, readHolePatternFace, readPerforableFace, type HolePatternFace, type PerforableFace } from "@/lib/holePatternShapes";
-import { judgeTicket, rebuilt, takeTicket, COPIED_DISPLAY_FIELDS, PLACEMENT_FIELDS, type AsyncTicket, type OperandUse, type TicketRefusal, mayMoveSelection } from "@/lib/document/asyncTicket";
+import { judgeTicket, rebuilt, takeTicket, COPIED_DISPLAY_FIELDS, PLACEMENT_FIELDS, type AsyncTicket, type OperandUse, type TicketRefusal, mayMoveSelection, selectionAfterWait } from "@/lib/document/asyncTicket";
 import { faithfulHoneycombParts, honeycombUpgradeHolds, upgradedHoneycomb, type HoneycombKeptReason } from "@/lib/honeycombUpgrade";
 import { groupNeedsThreadRecut, placeRecutGroup, threadRecutParts } from "@/lib/groupThreadRecut";
 import { groupsStretchedInstead, groupsToKeepParts, keptPartsForResize, placeKeptPartsGroup } from "@/lib/groupKeepParts";
@@ -13140,6 +13140,7 @@ export function LayerlingEditor({
     // Visual Groups: where the bundle goes (asked first if the objects are in different groups). While the question is open the scene is checked again.
     const operandIds = first.map((shape) => shape.id);
     const mergeSources = inSelectionOrder(operandIds);
+    const asked = documentStore.state.selectedIds;
     const place = await chooseMergeGroup(mergeSources, true, "Bundle");
     if (!place.proceed) { if (place.notice) setNotice(place.notice); return; }
     // P16: an edit made while the question was open that leaves the intent valid (a rename, a move of an operand) is kept: the operands are read again
@@ -13156,7 +13157,7 @@ export function LayerlingEditor({
     const bundle = withSelectionPivot(canonicalizeShape({ ...group, name: "Bundle", groupOperation: "bundle" }), activeRotationPivot);
     editShapes("bundle", (current) => ({
       shapes: [...current.filter((shape) => !taken.has(shape.id)), bundle],
-      selectedIds: [bundle.id],
+      selectedIds: selectionAfterWait([bundle.id], asked, documentStore.state.selectedIds, [...current.filter((shape) => !taken.has(shape.id)), bundle]),
       message: t("status.bundledMany", { count: operandIds.length }),
       replaces: [{ kind: "bundle", from: operandIds, to: [bundle.id] }],
       staleMessage: t("status.groupChanged"),
@@ -14147,6 +14148,7 @@ export function LayerlingEditor({
     // Build 0122 (native): a session that changed nothing restores the original exactly (no rebuild, no rounding, no transformation baking, no new mesh).
     if (nativeDocument && openSessionUnchanged(session)) return restoreOriginalSession((name) => t("status.groupClosed", { name }));
     const { original, childIds } = session;
+    const asked = documentStore.state.selectedIds;
     const byId = new Map(shapesRef.current.map((shape) => [shape.id, shape]));
     // In their original order, unlocked - a part locked while the group was open still belongs in it.
     const parts = childIds.flatMap((id) => {
@@ -14213,7 +14215,7 @@ export function LayerlingEditor({
         from: current.filter((shape) => partIds.has(shape.id)).map((shape) => shape.id),
         to: [regrouped.id],
         levels: outer,
-        selectedIds: [regrouped.id],
+        selectedIds: selectionAfterWait([regrouped.id], asked, documentStore.state.selectedIds, nativeDocument ? replaceAtFirst(current as WorkplaneShape[], partIds, [regrouped]) : [...current.filter((shape) => !partIds.has(shape.id)), regrouped]),
         message,
         endSession: Boolean(nativeDocument) && outer.length === 0,
       }));
@@ -14241,6 +14243,7 @@ export function LayerlingEditor({
     const sourceFingerprint = projectShapesFingerprint(shapesRef.current);
     const sourceProjectId = projectInfoRef.current.projectId;
     const sourceLevels = levels;
+    const asked = documentStore.state.selectedIds;
     openGroupBusyRef.current = true;
     setOpenGroupBusy(true);
     try {
@@ -14265,7 +14268,7 @@ export function LayerlingEditor({
           from: current.filter((shape) => completedParts.has(shape.id)).map((shape) => shape.id),
           to: written.result ? [written.result.id] : [],
           levels: written.open,
-          selectedIds: written.result ? [written.result.id] : [],
+          selectedIds: selectionAfterWait(written.result ? [written.result.id] : [], asked, documentStore.state.selectedIds, written.shapes),
           message,
           // The notes follow the very sequence the per-level path used (one re-pinning per completed level), so committing once changes no note behaviour.
           notes: (notes) => notesAfterChain(notes as WorkplaneNote[], current as WorkplaneShape[], written.states, levels),
@@ -14324,7 +14327,7 @@ export function LayerlingEditor({
    * Commits a part put into or taken out of a group, or says why not: a group holding a part of locked shape keeps
    * its size (#1277), and the commit would refuse it without a word to the caller. `amendNewest` joins the step before.
    */
-  const commitGroupPartsStep = useCallback((compose: (current: readonly WorkplaneShape[]) => WorkplaneShape[], selection: string, message: string, amend: boolean | Amendment = false, replaces: readonly Replacement[] = []): string | null => {
+  const commitGroupPartsStep = useCallback((compose: (current: readonly WorkplaneShape[]) => WorkplaneShape[], selection: string, message: string, amend: boolean | Amendment = false, replaces: readonly Replacement[] = [], asked?: readonly string[]): string | null => {
     // L1-6b (P21): the scene is COMPOSED from the document as it is now, inside the boundary (before: a scene the caller composed was handed in, the
     // `commitGroupPartsStep` hand-off); the boundary judges it with the declared replacement. `amend`: true joins the step before in the same synchronous run
     // (a nested open); an Amendment (L1-6a) finishes a step marked before a wait.
@@ -14332,7 +14335,7 @@ export function LayerlingEditor({
       const next = compose(current);
       const held = shapeLockBroken(current as WorkplaneShape[], next.map(canonicalizeShape));
       if (held) return { refused: t("status.shapeLockHeld", { name: displayShapeName(held) }) };
-      return { shapes: next, selectedIds: [selection], message, ...(typeof amend === "boolean" ? { amendNewest: amend } : { amends: amend }), replaces, staleMessage: t("status.groupChanged") };
+      return { shapes: next, selectedIds: asked ? selectionAfterWait([selection], asked, documentStore.state.selectedIds, next) : [selection], message, ...(typeof amend === "boolean" ? { amendNewest: amend } : { amends: amend }), replaces, staleMessage: t("status.groupChanged") };
     });
     if (outcome === "refused") return lastCommitRefusalRef.current || t("status.groupChanged");
     return shapesRef.current.some((shape) => shape.id === selection) ? null : t("status.groupChanged");
@@ -14376,6 +14379,7 @@ export function LayerlingEditor({
     // L1-5 part 2 (P19): the group is REBUILT under its own id (a rename, colour or visibility change of it during the wait is kept on the result); what is
     // added is CONSUMED (it becomes a part). L1-6a: joined to the take-out, the add finishes THAT step or is refused (never another step amended in its place).
     const addTicket = takeAsyncTicket("add to group", [{ base: group, use: "rebuild" }, ...added.map((base) => ({ base, use: "consume" as const }))]);
+    const askedSelection = documentStore.state.selectedIds;
     openGroupBusyRef.current = true;
     setOpenGroupBusy(true);
     try {
@@ -14396,8 +14400,7 @@ export function LayerlingEditor({
         regrouped.id,
         message,
         amendNewest ? { finishes, refused: t("status.groupChanged") } : false,
-        [{ kind: "regroup", from: [...wanted], to: [group.id] }],
-      );
+        [{ kind: "regroup", from: [...wanted], to: [group.id] }], askedSelection);
       if (held) return refuseOpenGroupStep(held);
       // The group's own membership follows the merge rules. It is a change to an object that keeps its id, so it is kept with this history step:
       // Undo takes it back, Redo brings it again (membershipHistoryRef; like the open-group levels of a step).
@@ -14450,6 +14453,7 @@ export function LayerlingEditor({
     // L1-5 part 2 (P19): the group is REBUILT under its own id without the part (a rename, colour or visibility change of it during the wait is kept); the
     // part taken out is the group's own copy of it, so the group's parts are what the rebuild reads (any change of them refuses).
     const takeTicket = takeAsyncTicket("take out of group", [{ base: group, use: "rebuild" }]);
+    const asked = documentStore.state.selectedIds;
     openGroupBusyRef.current = true;
     setOpenGroupBusy(true);
     try {
@@ -14461,7 +14465,7 @@ export function LayerlingEditor({
       if (typeof regrouped === "string") return refuseOpenGroupStep(regrouped);
       // The group stays (it is modified in place); the part taken out takes its place in the group's Visual Group.
       placeDerived([[group.id, [taken.id]]]);
-      const held = commitGroupPartsStep((current) => place(current.map((shape) => (shape.id === group.id ? regrouped : shape))), taken.id, result.mergeWarning || message, false, [{ kind: "regroup", from: [], to: [group.id, taken.id] }]);
+      const held = commitGroupPartsStep((current) => place(current.map((shape) => (shape.id === group.id ? regrouped : shape))), taken.id, result.mergeWarning || message, false, [{ kind: "regroup", from: [], to: [group.id, taken.id] }], asked);
       if (held) return refuseOpenGroupStep(held);
       return { ok: true, message, partIds: [taken.id], groupId: regrouped.id };
     } finally {
@@ -15659,6 +15663,7 @@ export function LayerlingEditor({
     if (separatesBySketch(target)) {
       // One body per outline, each with its own sketch (#669); the build takes a moment.
       setNotice(t("status.buildingSketch"), true);
+      const asked = documentStore.state.selectedIds;
       void separateSketchBodyParts(target).then(
         (parts) => {
           if (parts.length <= 1) return;
@@ -15667,9 +15672,10 @@ export function LayerlingEditor({
             const now = current.find((shape) => shape.id === target.id);
             if (!now) return null;
             if (now !== target && !workplaneShapesEqual(now, target)) return { refused: t("status.groupChanged") };
+            const shapes = [...current.filter((shape) => shape.id !== target.id), ...parts];
             return {
-              shapes: [...current.filter((shape) => shape.id !== target.id), ...parts],
-              selectedIds: parts.map((shape) => shape.id),
+              shapes,
+              selectedIds: selectionAfterWait(parts.map((shape) => shape.id), asked, documentStore.state.selectedIds, shapes),
               message: t("status.separatedOutlines", { count: parts.length }),
               replaces: [{ kind: "merge", from: [target.id], to: parts.map((shape) => shape.id) }],
               staleMessage: t("status.groupChanged"),

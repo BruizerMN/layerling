@@ -136,3 +136,15 @@ export function mayMoveSelection(planned: readonly string[], asked: readonly str
   if (asked.length !== now.length || !asked.every((id) => now.includes(id))) return false;
   return planned.every((id) => !operands.includes(id) || now.includes(id));
 }
+
+/**
+ * The same rule for a write that has no ticket but was made after a wait (U3): what to select, given what was selected when
+ * it was asked for and what is selected now. A later selection is kept, less what the write removes; when nothing of it
+ * survives (parts of a group that the write closes), the write's own selection stands.
+ */
+export function selectionAfterWait(planned: readonly string[], asked: readonly string[], now: readonly string[], remaining: readonly { id: string }[]): string[] {
+  if (asked.length === now.length && asked.every((id) => now.includes(id))) return [...planned];
+  const left = new Set(remaining.map((shape) => shape.id));
+  const kept = now.filter((id) => left.has(id));
+  return now.length > 0 && kept.length === 0 ? [...planned] : kept;
+}
