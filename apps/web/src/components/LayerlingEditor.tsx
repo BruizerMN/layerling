@@ -196,7 +196,7 @@ import { replaceAtFirst } from "@/lib/openGroupParts";
 import { existingGroupId, visualGroupsMenuFits, visualGroupsOutline, visualGroupsPaletteState, type ChooserGroup } from "@/lib/visualGroupsSnapshot";
 import { EMPTY_VISUAL_GROUPS, descendantObjectIds, applyMerge, showOnlyGroupedObjects, setGroupLocked, toggleObjectLocked, findVisualGroup, focusGroupVisibility, moveItemsToGroup, createVisualGroup, deleteVisualGroup, liveObjectIds, membershipMap, mergeDestination, copyPairs, mergePickCandidates, moveObjectsToGroup, placeDerivedObjects, placeReplacementObjects, placementOf, revertMembership, allGroupIds, type HistoryGroupsChange, type MembershipChange, moveVisualGroup, removeObjectsFromGroups, renameVisualGroup, resolveVisualGroups, toggleGroupVisibility, visualGroupsFingerprint, type VisualGroupsRegistry } from "@/lib/visualGroups";
 import { ATTACHMENT_MCP_READ_ACTIONS, attachmentMcpCommand, attachmentMcpList } from "@/lib/projectAttachmentsMcp";
-import { amendCurrentEntry, appendEditorHistorySnapshot, boundedEditorHistoryState, continuesKeyRun, entryRecords, finishesHistoryStep, markHistoryStep, restorationOf, type HistoryRestoration, type HistoryStepMark, type KeyRun, editorHistoryBranch, editorHistoryEntry, editorHistoryForExport, historyStateAt, hydrateEditorHistoryState, notesForHistoryIndex, projectSceneFingerprint, projectShapesFingerprint, samePlateLayout, withPlateLayout, workplaneForHistoryIndex, type EditorHistoryEntry, type EditorHistoryState, type PlateLayout } from "@/lib/editorHistory";
+import { amendCurrentEntry, appendEditorHistorySnapshot, boundedEditorHistoryState, continuesKeyRun, entryRecords, finishesHistoryStep, markHistoryStep, restorationOf, type HistoryRestoration, type HistoryStepMark, type KeyRun, editorHistoryBranch, editorHistoryEntry, editorHistoryForExport, historyStateAt, hydrateEditorHistoryState, groupChangesOfStep, setGroupChangesOfStep, notesForHistoryIndex, projectSceneFingerprint, projectShapesFingerprint, samePlateLayout, withPlateLayout, workplaneForHistoryIndex, type EditorHistoryEntry, type EditorHistoryState, type PlateLayout } from "@/lib/editorHistory";
 import { deleteHistoryEntries, formatHistoryBytes, historyFreedBytes, historyIndexAfterDelete } from "@/lib/historyStepSizes";
 import { snapShapeFootprintToVisibleGrid, visibleGridStep } from "@/lib/gridSnap";
 import { composedShapeRotation, geometryRotationDegreesForShortcut, geometryRotationDelta, rotatedGeometryShapePatch } from "@/lib/geometryRotation";
@@ -5579,8 +5579,6 @@ export function LayerlingEditor({
   );
 
   // ---- Visual Groups and geometric operations that combine objects (lib/visualGroups.ts has the rules) ----
-  /** Membership changes that a geometric step makes to an object that KEEPS its id (see MembershipChange), by the history entry of that step. */
-  const membershipHistoryRef = useRef(new WeakMap<EditorHistoryEntry, HistoryGroupsChange[]>());
   /** Ids in the order the person selected them where that is known (a click sequence), else as given: only the default of the question, never a rule. */
   const inSelectionOrder = useCallback(
     (ids: readonly string[]) => [...selectedIdsRef.current.filter((id) => ids.includes(id)), ...ids.filter((id) => !selectedIdsRef.current.includes(id))],
@@ -5666,7 +5664,7 @@ export function LayerlingEditor({
   placeCopiesRef.current = placeCopies;
   /** Undo/redo of a geometric step also takes back / brings again the membership change it made in place. */
   const restoreMembership = useCallback((entry: EditorHistoryEntry | undefined, direction: "undo" | "redo") => {
-    const changes = entry ? membershipHistoryRef.current.get(entry) : undefined;
+    const changes = groupChangesOfStep(entry);
     if (!changes) return;
     updateVisualGroups((current) => (direction === "undo" ? [...changes].reverse() : changes).reduce((registry, change) => revertMembership(registry, change, direction), current));
   }, [updateVisualGroups]);
@@ -5814,8 +5812,8 @@ export function LayerlingEditor({
       if (!entries) return false;
       const now = entries[index];
       openGroupHistoryRef.current.set(now.fingerprint, openGroupsRef.current);
-      const carried = was ? membershipHistoryRef.current.get(was) : undefined;
-      if (carried && !membershipHistoryRef.current.has(now)) membershipHistoryRef.current.set(now, carried);
+      const carried = groupChangesOfStep(was);
+      if (carried && !groupChangesOfStep(now)) setGroupChangesOfStep(now, carried);
       setHistory(entries);
       return true;
     })
@@ -6122,8 +6120,8 @@ export function LayerlingEditor({
       // An amended step carries the Visual Groups membership changes of the step it replaced (Undo and Redo find them by the entry).
       if (replaced) {
         const newest = historyRef.current[historyIndexRef.current];
-        const carried = membershipHistoryRef.current.get(replaced);
-        if (carried && newest && newest !== replaced && !membershipHistoryRef.current.has(newest)) membershipHistoryRef.current.set(newest, carried);
+        const carried = groupChangesOfStep(replaced);
+        if (carried && newest && newest !== replaced && !groupChangesOfStep(newest)) setGroupChangesOfStep(newest, carried);
       }
       if (keyRunKey !== undefined) {
         // Only a step the keys just made can be replaced by the next press.
@@ -13865,7 +13863,7 @@ export function LayerlingEditor({
     if (!groupSessionRef.current) return;
     const levels = openGroupsRef.current;
     // The step that opened the group (and the stash's current entry it started from) are not part of the session history; what the open step did to Visual Groups
-    // stays attached to this entry (membershipHistoryRef), so ending the session can undo or keep it.
+    // stays attached to this entry (setGroupChangesOfStep), so ending the session can undo or keep it.
     const frame = sessionFrame(openEntry);
     openGroupHistoryRef.current = new Map([[openEntry.fingerprint, levels]]);
     setHistory(frame.entries);
@@ -13895,8 +13893,8 @@ export function LayerlingEditor({
       next = endSession({ stash }, sessionCurrent, limit, Date.now());
       if (next.changed) {
         const joined: HistoryGroupsChange[] = [];
-        for (let position = 0; position <= sessionIndex; position += 1) joined.push(...(membershipHistoryRef.current.get(sessionEntries[position]) ?? []));
-        if (joined.length) membershipHistoryRef.current.set(sessionCurrent, joined);
+        for (let position = 0; position <= sessionIndex; position += 1) joined.push(...(groupChangesOfStep(sessionEntries[position]) ?? []));
+        if (joined.length) setGroupChangesOfStep(sessionCurrent, joined);
       }
     } else {
       next = { ...stash, changed: false };
@@ -14412,7 +14410,7 @@ export function LayerlingEditor({
         [{ kind: "regroup", from: [...wanted], to: [group.id] }], askedSelection);
       if (held) return refuseOpenGroupStep(held);
       // The group's own membership follows the merge rules. It is a change to an object that keeps its id, so it is kept with this history step:
-      // Undo takes it back, Redo brings it again (membershipHistoryRef; like the open-group levels of a step).
+      // Undo takes it back, Redo brings it again (setGroupChangesOfStep; like the open-group levels of a step).
       const wasAt = placementOf(visualGroupsRef.current, group.id);
       if (place.groupId !== (wasAt?.groupId ?? null)) {
         updateVisualGroups((current) => (place.groupId ? applyMerge(current, mergeSources, group.id, place.groupId) : removeObjectsFromGroups(current, [group.id])));
@@ -14420,8 +14418,8 @@ export function LayerlingEditor({
         const entryNow = historyRef.current[historyIndexRef.current];
         if (entryNow && entryNow !== entryBefore) {
           // An amended step carries the changes the step it replaced had made.
-          const carried = amendNewest ? membershipHistoryRef.current.get(entryBefore) ?? [] : [];
-          membershipHistoryRef.current.set(entryNow, [...carried, { id: group.id, before: wasAt, after: isAt }]);
+          const carried = amendNewest ? groupChangesOfStep(entryBefore) ?? [] : [];
+          setGroupChangesOfStep(entryNow, [...carried, { id: group.id, before: wasAt, after: isAt }]);
         }
       }
       return { ok: true, message, groupId: regrouped.id };
@@ -15865,7 +15863,7 @@ export function LayerlingEditor({
     addVisualGroups: (groups, objectIds) => {
       updateVisualGroups((current) => ({ items: [...current.items, ...groups] }));
       const step = historyRef.current[historyIndexRef.current];
-      if (step) membershipHistoryRef.current.set(step, [...(membershipHistoryRef.current.get(step) ?? []), { kind: "groupsAdded", groupIds: allGroupIds(groups), objectIds }]);
+      if (step) setGroupChangesOfStep(step, [...(groupChangesOfStep(step) ?? []), { kind: "groupsAdded", groupIds: allGroupIds(groups), objectIds }]);
     },
   });
   const noticeError = (error: unknown) => setNotice(error instanceof Error ? localizedError(error.message) : String(error));

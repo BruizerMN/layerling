@@ -1,3 +1,4 @@
+import type { HistoryGroupsChange } from "@/lib/visualGroups";
 import type { WorkplaneNote, WorkplaneShape } from "@/types/layerling";
 import { canonicalizeShape } from "@/lib/workplaneShapes";
 import { canonicalizeChanged } from "@/lib/document/canonicalOnce";
@@ -600,6 +601,28 @@ export function restorationOf(entries: readonly EditorHistoryEntry[], from: numb
   };
 }
 
+/*
+ * The Visual Group changes a step made (lib/visualGroups.ts), kept beside its history entry (entries are sealed). Whoever makes a copy of a step's entry
+ * must hand them on to the copy: a change of selection alone rewrites the entry, and without this Undo left imported groups behind (Build 0186).
+ */
+const groupChanges = new WeakMap<EditorHistoryEntry, HistoryGroupsChange[]>();
+
+export function groupChangesOfStep(step: EditorHistoryEntry | undefined): HistoryGroupsChange[] | undefined {
+  return step ? groupChanges.get(step) : undefined;
+}
+
+export function setGroupChangesOfStep(step: EditorHistoryEntry, changes: HistoryGroupsChange[]): void {
+  groupChanges.set(step, changes);
+}
+
+/** The same step with another selection. */
+export function reselected(step: EditorHistoryEntry, selectedIds: EditorHistoryEntry["selectedIds"]): EditorHistoryEntry {
+  const copy = { ...step, selectedIds };
+  const changes = groupChanges.get(step);
+  if (changes) groupChanges.set(copy, changes);
+  return copy;
+}
+
 /**
  * Puts a new state into the history after the current one. With `replaceCurrent` the newest entry
  * is replaced instead, for a run of arrow-key presses (#370); a run that ends where it started
@@ -618,7 +641,7 @@ export function appendEditorHistorySnapshot(
   if (current?.fingerprint === entry.fingerprint && samePlateLayout(current.plateLayout, entry.plateLayout)) {
     const selectionChanged = current.selectedIds.join("\0") !== entry.selectedIds.join("\0");
     return {
-      entries: selectionChanged ? entries.map((candidate, candidateIndex) => candidateIndex === index ? { ...candidate, selectedIds: entry.selectedIds } : candidate) : entries,
+      entries: selectionChanged ? entries.map((candidate, candidateIndex) => candidateIndex === index ? reselected(candidate, entry.selectedIds) : candidate) : entries,
       index,
       changed: false,
     };
