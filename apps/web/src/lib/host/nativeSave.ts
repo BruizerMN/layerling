@@ -1,6 +1,8 @@
 import type { HostBridge } from "@/lib/host/hostBridge";
 import type { SaveFailureCode, SavePhase } from "@/lib/host/hostProtocol";
 import type { FileIdentity } from "@/lib/fileIdentity";
+import type { PublicationOmitted } from "@/lib/lso/ownPublication";
+import type { LinkHints } from "@/lib/lso/stored";
 
 /** What the editor hands over after packaging the document for a native Save. */
 export interface NativePackage {
@@ -12,11 +14,13 @@ export interface NativePackage {
   waitMs: number;
   snapshotMs: number;
   serializeMs: number;
+  /** Set when the document was saved without its publication for linking documents (outcome B), and why. */
+  publicationOmitted?: PublicationOmitted;
 }
 
 export interface NativeSaveApi {
   /** Waits for a quiet moment, takes the snapshot, packages it (the same exportLylProject as the browser) and returns the .lyl bytes. */
-  createPackage(options: { fileName: string | null; signal: AbortSignal; onPhase: (phase: SavePhase) => void; recovery?: boolean; layerling?: boolean; fileIdentity?: FileIdentity }): Promise<NativePackage>;
+  createPackage(options: { fileName: string | null; signal: AbortSignal; onPhase: (phase: SavePhase) => void; recovery?: boolean; layerling?: boolean; fileIdentity?: FileIdentity; linkHints?: LinkHints }): Promise<NativePackage>;
   /** The host committed the package: its signature is the saved one now. */
   markSaved(signature: string): void;
 }
@@ -84,6 +88,8 @@ export interface SaveEventPayload {
   reason: string;
   /** Absent only for "export-layerling". */
   fileIdentity?: FileIdentity;
+  /** Where each linked document lies as seen from the place being written; keyed by documentId. */
+  linkHints?: LinkHints;
 }
 
 /**
@@ -102,7 +108,7 @@ export async function performNativeSave(bridge: HostBridge, event: SaveEventPayl
   };
   try {
     // reason "recovery": the host keeps this package as a crash-recovery snapshot, not as the document file (no preview picture needed).
-    const pack = await api.createPackage({ fileName: event.fileName, signal: controller.signal, onPhase: (phase) => progress(phase), recovery: event.reason === "recovery", layerling: event.reason === "export-layerling", fileIdentity: event.fileIdentity });
+    const pack = await api.createPackage({ fileName: event.fileName, signal: controller.signal, onPhase: (phase) => progress(phase), recovery: event.reason === "recovery", layerling: event.reason === "export-layerling", fileIdentity: event.fileIdentity, linkHints: event.linkHints });
     if (controller.signal.aborted) throw new NativeSaveError("cancelled", "The save was cancelled.");
     const hashed = sha256Hex(pack.bytes);
     const t0 = now();
@@ -118,6 +124,7 @@ export async function performNativeSave(bridge: HostBridge, event: SaveEventPayl
       sha256,
       stats: pack.stats,
       thumbnail: pack.thumbnail,
+      ...(pack.publicationOmitted ? { publicationOmitted: pack.publicationOmitted } : {}),
       timings: { waitMs: Math.round(pack.waitMs), snapshotMs: Math.round(pack.snapshotMs), serializeMs: Math.round(pack.serializeMs), uploadMs },
     });
     if (!reply.ok) throw new NativeSaveError("upload-failed", `${reply.failure.message} (${reply.failure.code})`);

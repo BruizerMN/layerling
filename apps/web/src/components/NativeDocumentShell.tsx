@@ -279,6 +279,7 @@ export function NativeDocumentShell() {
           initialAssets={document.assets}
           initialAttachments={document.attachments}
           initialVisualGroups={document.visualGroups}
+          initialLinks={document.links}
           initialShapes={document.shapes}
           initialHistory={document.history}
           initialHistoryIndex={document.historyIndex}

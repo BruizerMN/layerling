@@ -21,11 +21,11 @@ export function copyViaSelectionField(length: number, hasClipboardApi: boolean) 
   return !hasClipboardApi || length <= LOCAL_CLIPBOARD_LIMIT;
 }
 
-export type ClipboardPayload<T> = { copiedAt: number; shapes: T[] };
+export type ClipboardPayload<T> = { copiedAt: number; shapes: T[]; linkedVersions?: unknown };
 
 /** The text for local storage and the system clipboard; `shapesJson` is the already serialised array. */
-export function encodeClipboardPayload(shapesJson: string, copiedAt: number) {
-  return `{"copiedAt":${Math.max(0, Math.floor(copiedAt))},"shapes":${shapesJson}}`;
+export function encodeClipboardPayload(shapesJson: string, copiedAt: number, linkedVersions?: unknown) {
+  return `{"copiedAt":${Math.max(0, Math.floor(copiedAt))},"shapes":${shapesJson}${linkedVersions ? `,"linkedVersions":${JSON.stringify(linkedVersions)}` : ""}}`;
 }
 
 /** Reads what an earlier or current layerling wrote; a bare array (before stamps) counts as oldest. */
@@ -34,8 +34,8 @@ export function decodeClipboardPayload(text: string): ClipboardPayload<unknown> 
     const parsed = JSON.parse(text) as unknown;
     if (Array.isArray(parsed)) return { copiedAt: 0, shapes: parsed };
     if (parsed && typeof parsed === "object") {
-      const { copiedAt, shapes } = parsed as { copiedAt?: unknown; shapes?: unknown };
-      if (Array.isArray(shapes)) return { copiedAt: typeof copiedAt === "number" && Number.isFinite(copiedAt) ? copiedAt : 0, shapes };
+      const { copiedAt, shapes, linkedVersions } = parsed as { copiedAt?: unknown; shapes?: unknown; linkedVersions?: unknown };
+      if (Array.isArray(shapes)) return { copiedAt: typeof copiedAt === "number" && Number.isFinite(copiedAt) ? copiedAt : 0, shapes, ...(linkedVersions ? { linkedVersions } : {}) };
     }
   } catch {
     // not ours

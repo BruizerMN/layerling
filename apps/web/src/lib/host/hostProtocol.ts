@@ -1,5 +1,6 @@
 import { parseDocumentDescriptor, type FileDocumentDescriptor } from "@/lib/host/hostDocument";
 import { parseFileIdentity, type FileIdentity } from "@/lib/fileIdentity";
+import { readHints, type LinkHints } from "@/lib/lso/stored";
 
 /**
  * The host protocol: the narrow, versioned contract between the Layerling editor and a native host (the macOS app).
@@ -380,6 +381,8 @@ export interface SaveCommitRequest {
     stats: { rootObjects: number; nodes: number; meshObjects: number };
     timings: { waitMs: number; snapshotMs: number; serializeMs: number; uploadMs: number };
     thumbnail: boolean;
+    /** The document was saved without what linking documents show: why. */
+    publicationOmitted?: "timeout" | "too-large" | "failed";
   };
 }
 export interface SaveFailedRequest {
@@ -536,7 +539,7 @@ export type HostEvent =
   | { session: string; protocol: number; id: string; type: "document.cancel"; payload: { documentId: string } }
   /** Protocol 3: package the document now. `fileName` (no extension) is the native name the design takes. `uploadToken` names this save's upload endpoint.
    *  `fileIdentity` is written into the package as it is; required unless `reason` is "export-layerling" (a Layerling file has none). */
-  | { session: string; protocol: number; id: string; type: "document.save"; payload: { documentId: string; saveId: string; uploadToken: string; fileName: string | null; reason: string; fileIdentity?: FileIdentity } }
+  | { session: string; protocol: number; id: string; type: "document.save"; payload: { documentId: string; saveId: string; uploadToken: string; fileName: string | null; reason: string; fileIdentity?: FileIdentity; linkHints?: LinkHints } }
   | { session: string; protocol: number; id: string; type: "document.save.cancel"; payload: { documentId: string; saveId: string } }
   /** The save was committed to the file: `signature` is now the saved one. */
   | { session: string; protocol: number; id: string; type: "document.saved"; payload: { documentId: string; saveId: string; revision: number; signature: string; fileName: string | null } }
@@ -656,7 +659,7 @@ export function parseHostEvent(value: unknown): HostEvent | { invalid: string } 
       if (!parsed) return { invalid: "document.save needs fileIdentity with lowercase UUIDs documentId and revisionId" };
       fileIdentity = parsed;
     }
-    return { ...base, type: "document.save", payload: { documentId, saveId, uploadToken: value.payload.uploadToken, fileName: typeof value.payload.fileName === "string" ? value.payload.fileName : null, reason, ...(fileIdentity ? { fileIdentity } : {}) } };
+    return { ...base, type: "document.save", payload: { documentId, saveId, uploadToken: value.payload.uploadToken, fileName: typeof value.payload.fileName === "string" ? value.payload.fileName : null, reason, ...(fileIdentity ? { fileIdentity } : {}), ...(value.payload.linkHints ? { linkHints: readHints(value.payload.linkHints) } : {}) } };
   }
   if (value.type === "ui.command") {
     if (!(isText(documentId) && typeof value.payload.command === "string" && (UI_COMMANDS as readonly string[]).includes(value.payload.command))) return { invalid: "ui.command needs documentId and a known command" };

@@ -1,7 +1,11 @@
 "use client";
 import { linkedEditRefused } from "@/lib/lso/rules";
 import { linkedExportFaceColors } from "@/lib/lso/exportColors";
-import { linkedInstances } from "@/lib/lso/protection";
+import { publicationBuilder } from "@/components/workplane/viewportShapeObjects";
+import { clipboardVersions, withClipboardVersions } from "@/lib/lso/clipboard";
+import { compileOwnPublication } from "@/lib/lso/ownPublication";
+import type { LinkHints } from "@/lib/lso/stored";
+import type { UpdateMode } from "@/lib/lso/updates";
 import { type GroupHoleChange, withHoleDiameters } from "@/lib/groupHoles";
 import { watchAutoTitles } from "@/lib/autoButtonTitles";
 import { deleteSketchDraft, loadSketchDraft, saveSketchDraft, sketchHasWork, type SketchDraft } from "@/lib/sketchDraftStore";
@@ -613,7 +617,7 @@ const SEPARATE_PARTS_VERTEX_TOLERANCE = 0.0005;
 function parseClipboardShapes(serialized: string): ClipboardPayload<WorkplaneShape> | null {
   const payload = decodeClipboardPayload(serialized);
   if (!payload) return null;
-  const shapes = payload.shapes.flatMap((entry) => {
+  const shapes = withClipboardVersions(payload.shapes, payload.linkedVersions).flatMap((entry) => {
     const shape = clipboardShape(entry);
     return shape ? [shape] : [];
   });
@@ -701,13 +705,7 @@ function writeSharedClipboard(shapes: WorkplaneShape[], copiedAt: number): Promi
     return Promise.resolve({ written: false, clipboardApi: "unavailable", selectionFallback: "not tried" });
   }
   pageClipboard = { copiedAt, shapes };
-  // A linked object's surfaces cannot be written as clipboard text yet: such a copy stays in this window, and no older
-  // copy is left behind elsewhere to be pasted in its place.
-  if (linkedInstances(shapes).length) {
-    try { window.localStorage.removeItem(SHARED_CLIPBOARD_STORAGE_KEY); } catch { /* nothing kept there */ }
-    return Promise.resolve({ written: false, clipboardApi: "unavailable", selectionFallback: "not tried" });
-  }
-  const serialized = encodeClipboardPayload(serializeShapesForSync(shapes), copiedAt);
+  const serialized = encodeClipboardPayload(serializeShapesForSync(shapes), copiedAt, clipboardVersions(shapes));
   try {
     if (serialized.length > LOCAL_CLIPBOARD_LIMIT) {
       // Too large for the small local storage: an older copy must not stay
@@ -3258,6 +3256,7 @@ export function LayerlingEditor({
   initialAssets = [],
   initialAttachments,
   initialVisualGroups,
+  initialLinks,
   initialShapes = [],
   initialHistory,
   initialHistoryIndex,
@@ -3313,6 +3312,8 @@ export function LayerlingEditor({
    * "Earlier versions" snapshots, which repack the design into browser storage, do not run.
    */
   nativeDocument?: { fileName: string | null; documentId: string; documentProjectId: string | null } | null;
+  /** Native documents with linked objects: where their files were found and how updates are taken, as the file had them. */
+  initialLinks?: { hints: LinkHints; updateMode: UpdateMode };
   /** Native documents (protocol 3): told whenever the persistent content changes (revision) or the dirty flag flips. */
   onNativeDocumentChange?: (state: RevisionState) => void;
   /** Build 0121: a group is open for editing (native document): the host refuses to save, close or quit until it is resolved. */
@@ -5336,10 +5337,12 @@ export function LayerlingEditor({
       stopSeparate();
     };
   }, [documentStore, nativeDocument, nativeSignature]);
+  /** Where linked documents were found and how updates are taken. Outside history: Undo never moves a location. */
+  const linkStateRef = useRef<{ hints: LinkHints; updateMode: UpdateMode }>(initialLinks ?? { hints: {}, updateMode: "automatic" });
   useEffect(() => {
     if (!nativeDocument || !nativeApiRef) return;
     const api: NativeSaveApi = {
-      createPackage: async ({ fileName, signal, onPhase, recovery, layerling, fileIdentity }): Promise<NativePackage> => {
+      createPackage: async ({ fileName, signal, onPhase, recovery, layerling, fileIdentity, linkHints }): Promise<NativePackage> => {
         const tracker = nativeTrackerRef.current;
         if (!tracker) throw new NativeSaveError("internal", "The editor is not ready to save.");
         // Build 0121: an open group is an unresolved editing transaction; its parts are loose objects, so a package taken now would lose the group.
@@ -5409,12 +5412,16 @@ export function LayerlingEditor({
         onPhase("serialize");
         // The host owns the identity: a native package is never written with one made up here.
         if (!layerling && !fileIdentity) throw new NativeSaveError("internal", "The app did not say which document this save belongs to.");
+        // Where the linked documents are, as the host worked it out for the place being written to; its word replaces ours.
+        if (linkHints) linkStateRef.current = { ...linkStateRef.current, hints: { ...linkStateRef.current.hints, ...linkHints } };
+        // What documents that link this one will show. Never for a recovery snapshot, and never a reason for a save to fail.
+        const own = !layerling && !recovery ? await compileOwnPublication(input.shapes, publicationBuilder, { signal }).catch(() => { throw new NativeSaveError("cancelled", "The save was cancelled."); }) : null;
         // Build 0152: the document is written in Hundchen's own identity; Export writes a Layerling file instead (the document is not touched).
         const bytes = layerling
           ? await exportForLayerling(input)
-          : await exportLylProject({ ...input, identity: "hundchen", fileIdentity, writerVersion: nativeWriterVersion() });
+          : await exportLylProject({ ...input, identity: "hundchen", fileIdentity, writerVersion: nativeWriterVersion(), linkHints: linkStateRef.current.hints, linkUpdateMode: linkStateRef.current.updateMode, publication: own?.publication });
         const t3 = performance.now();
-        return { bytes, revision, signature, stats, thumbnail: png !== null, waitMs: t1 - t0, snapshotMs: t2 - t1, serializeMs: t3 - t2 };
+        return { bytes, revision, signature, stats, thumbnail: png !== null, waitMs: t1 - t0, snapshotMs: t2 - t1, serializeMs: t3 - t2, ...(own?.omitted ? { publicationOmitted: own.omitted } : {}) };
       },
       markSaved: (signature) => nativeTrackerRef.current?.markSaved(signature),
     };

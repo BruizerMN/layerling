@@ -6,6 +6,8 @@ import type { FileIdentity } from "@/lib/fileIdentity";
 import type { EditorHistoryEntry } from "@/lib/editorHistory";
 import type { ImportLylOptions, LylRestoredProject } from "@/lib/lylProject";
 import type { VisualGroupsRegistry } from "@/lib/visualGroups";
+import type { LinkHints } from "@/lib/lso/stored";
+import type { UpdateMode } from "@/lib/lso/updates";
 import { horizontalPlacementWorkplane, type PlacementWorkplane } from "@/lib/placementWorkplane";
 import { DEFAULT_SNAP_GRID, DEFAULT_WORKPLANE_WORKSPACE, readWorkspaceDefault } from "@/lib/workplaneSettings";
 import { seedStartCornerRuler, writeCornerRulers } from "@/lib/cornerRulerStore";
@@ -39,6 +41,8 @@ export interface NativeDocumentState {
   attachments?: ProjectAttachment[];
   /** The Visual Groups the file carried, when it has any. */
   visualGroups?: VisualGroupsRegistry;
+  /** Where linked documents were found and how updates are taken, when the file holds linked objects. */
+  links?: { hints: LinkHints; updateMode: UpdateMode };
   workspace: WorkplaneWorkspaceSettings;
   snapGrid: GridSize;
   placementElevation: number;
@@ -198,6 +202,7 @@ async function openFileDocument(
     assets: restored.assets,
     attachments: restored.attachments,
     visualGroups: restored.visualGroups,
+    ...(restored.linkHints ? { links: { hints: restored.linkHints, updateMode: restored.linkUpdateMode ?? "automatic" } } : {}),
     // The file's own application keys are dropped HERE, before the editor ever sees the workspace (settingsScope.ts).
     workspace: effectiveWorkspace(restored.workspace, (deps.appPrefs ?? readAppPrefs)()),
     snapGrid: restored.snapGrid,
