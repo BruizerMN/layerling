@@ -13,7 +13,13 @@ import type { HostEvent } from "@/lib/host/hostProtocol";
 import { isEditingCommand } from "@/lib/host/sessionBarrier";
 
 /** The part of the Inspector's engine that keeps the order. */
-export type EditQueue = { readonly owesEdits: boolean; enqueue<T>(work: () => T): Promise<T>; rendered(): Promise<void> };
+export type EditQueue = {
+  readonly owesEdits: boolean;
+  enqueue<T>(work: () => T): Promise<T>;
+  rendered(): Promise<void>;
+  /** Applies what was sent before a gesture on `targets` without waiting for a rebuild it need not wait for; what is sent after waits for `done`. */
+  beforeGesture(targets: readonly string[]): { ready: Promise<void>; done(): void };
+};
 
 /**
  * Null for what is not a command (watching, settings, and the Inspector's own messages, which the engine orders itself);
@@ -50,6 +56,8 @@ export type Selection = {
   shown?(): readonly string[];
 };
 
+export type GestureTurn = { ready: Promise<boolean>; done(): void };
+
 export class CommandOrder {
   private held = 0;
   /** What a held command acts on when the person has selected nothing by hand since the one before: what that one leaves. */
@@ -59,6 +67,8 @@ export class CommandOrder {
   private handsAtLatest = 0;
   private hand: readonly string[] = [];
   private running = false;
+  /** Selections on loan to a card edit. */
+  private lent = 0;
 
   /**
    * @param document a value that changes when the whole document is replaced: a command held for one document is never run
@@ -99,16 +109,19 @@ export class CommandOrder {
       this.handsAtLatest = hands;
     }
     this.held += 1;
+    this.lent += 1;
     this.selection.set(ids);
     return this.render().then(() => {
       if (this.document() !== askedFor) {
         this.held -= 1;
+        this.lent -= 1;
         return null;
       }
       return () => {
         // A command may start with a short wait of its own (Group) before it notes what was selected: one turn first.
         void turn().then(() => {
           this.held -= 1;
+          this.lent -= 1;
           if (this.document() === askedFor) this.selection.set(this.hands !== hands ? this.hand : before);
         });
       };
@@ -123,7 +136,35 @@ export class CommandOrder {
     }
   }
 
-  run(changes: boolean, work: () => void): void {
+  /**
+   * For a drag or resize in the 3D view, which does not come through `run`. Null when nothing is waiting: it starts at once. Otherwise resolves true once what was
+   * asked for before it is applied and on the screen, and false when it is to be dropped: the document, what is selected, or `context` changed meanwhile.
+   * `done` lets what was asked for after the gesture go on: once it has started, or been dropped.
+   */
+  beforeGesture(targets: readonly string[], context: () => unknown): GestureTurn | null {
+    const queue = this.queue();
+    if (!queue || !this.mustWait) return null;
+    const askedFor = this.document();
+    const was = context();
+    const selected = [...this.selection.get()];
+    const wanted = [...targets];
+    const turnTaken = queue.beforeGesture(wanted);
+    const ready = turnTaken.ready.then(async () => {
+      // A selection lent to a card edit is given back a turn later.
+      for (let turns = 0; turns < 50 && this.lent > 0; turns += 1) await turn();
+      await frame();
+      return this.document() === askedFor && context() === was && same(this.selection.get(), selected);
+    });
+    return { ready, done: () => turnTaken.done() };
+  }
+
+  /** True while a command is being run: what it calls in turn is part of it. */
+  get inTurn(): boolean {
+    return this.running;
+  }
+
+  /** `dropped`: the work was held and will never run (the document was replaced). */
+  run(changes: boolean, work: () => void, dropped?: () => void): void {
     const queue = this.queue();
     const now = () => {
       this.running = true;
@@ -145,7 +186,10 @@ export class CommandOrder {
     this.held += 1;
     void queue.enqueue(async () => {
       this.held -= 1;
-      if (this.document() !== askedFor) return;
+      if (this.document() !== askedFor) {
+        dropped?.();
+        return;
+      }
       // Nothing that happened meanwhile (a late rebuild, a later click) may change what the command acts on.
       const target = own ?? this.expected;
       if (!same(this.selection.get(), target)) {
@@ -169,3 +213,8 @@ export class CommandOrder {
 const same = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id) => b.includes(id));
 /** Lets the editor render what was just written. */
 const turn = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+/** Lets the 3D view place its handles for what was just rendered (bounded: a hidden window paints no frame). */
+const frame = () => new Promise<void>((resolve) => {
+  setTimeout(resolve, 50);
+  globalThis.requestAnimationFrame?.(() => setTimeout(resolve, 0));
+});

@@ -351,6 +351,105 @@ export class InspectorEngine {
   get owesEdits(): boolean {
     return this.unstarted > 0 || this.rendering > 0;
   }
+  /*
+   * Gesture ordering (0.5.0). A drag in the 3D view starts from what was typed before it, so what waits in the queue is applied first. A queued value edit need not
+   * wait for a RUNNING rebuild of another object to do that; everything else keeps waiting for it (a rebuild of the same object would be refused, and a command,
+   * a flush or Undo must see what the rebuild lands).
+   */
+  private seq = 0;
+  /** Queued and not yet started, in order. */
+  private ahead: { seq: number; target: string; plain: boolean }[] = [];
+  /** Everything up to this number may pass a running rebuild: a gesture asked. */
+  private hurried = 0;
+  /** Rebuilds that queued edits have passed and that have not landed. */
+  private passed = new Set<Promise<unknown>>();
+  /** Held commands under way, and card edits still waiting for their selection. */
+  private busy = 0;
+  private pass: (() => void) | null = null;
+  /** A gesture that is waiting: what is sent after it waits for it, or it would start over the newer value. */
+  private gate: { mark: number; open: Promise<void> } | null = null;
+  private behindGesture<T>(seq: number, work: () => T): T | Promise<T> {
+    return this.gate && seq > this.gate.mark ? this.gate.open.then(work) : work();
+  }
+  private watchers = new Set<() => void>();
+  private moved() {
+    this.pass?.();
+    for (const watch of [...this.watchers]) watch();
+  }
+  private rebuildingAny(objectId: string): boolean {
+    return [...this.pending.values()].some((entry) => entry.objectId === objectId);
+  }
+  /**
+   * For a gesture on `targets` that is about to start. `ready` resolves when what was sent before it has been applied and rendered. It does not wait for a rebuild
+   * under way, unless something that has to come first is queued behind one. What is sent from now on waits for `done`.
+   */
+  beforeGesture(targets: readonly string[]): { ready: Promise<void>; done(): void } {
+    const mark = this.seq;
+    this.hurried = mark;
+    this.waiting = null;
+    let open = () => {};
+    const gate = { mark, open: new Promise<void>((resolve) => { open = resolve; }) };
+    this.gate = gate;
+    const done = () => {
+      if (this.gate === gate) this.gate = null;
+      open();
+    };
+    const ready = new Promise<void>((resolve) => {
+      const check = () => {
+        if (this.busy > 0 || this.rendering > 0) return;
+        const left = this.ahead.filter((job) => job.seq <= mark);
+        // What is left is stuck behind the rebuild of its own object. A gesture elsewhere does not wait for that.
+        if (left.length && !(this.rebuildingAny(left[0].target) && left.every((job) => job.plain && !targets.includes(job.target)))) return;
+        this.watchers.delete(check);
+        resolve();
+      };
+      this.watchers.add(check);
+      this.moved();
+      check();
+    });
+    return { ready, done };
+  }
+  /** Runs `work` after every rebuild that was passed: for what must see their results. */
+  private afterPassed<T>(work: () => T): T | Promise<T> {
+    return this.passed.size ? Promise.allSettled([...this.passed]).then(work) : work();
+  }
+  /** The queue's wait after an edit: until it is answered and rendered, or until a gesture lets the next one pass its rebuild. */
+  private settledOrPassed(run: Promise<InvokeAck>, target: string): Promise<void> {
+    return new Promise<void>((resolve) => {
+      let over = false;
+      const rendered = (shown: Promise<void> | undefined) => {
+        if (!shown) { resolve(); this.moved(); return; }
+        this.rendering += 1;
+        const done = () => { this.rendering -= 1; resolve(); this.moved(); };
+        void shown.then(done, done);
+      };
+      const take = () => {
+        over = true;
+        if (this.pass === mayPass) this.pass = null;
+      };
+      const mayPass = () => {
+        const next = this.ahead[0];
+        if (over || !next || next.seq > this.hurried || !next.plain) return;
+        if (!this.rebuildingAny(target) || this.rebuildingAny(next.target)) return;
+        take();
+        this.passed.add(run);
+        const landed = () => { this.passed.delete(run); this.moved(); };
+        void run.then(landed, landed);
+        rendered(this.env.afterRender?.());
+      };
+      run.then((ack) => {
+        if (over) return;
+        take();
+        rendered(ack.status === "applied" ? this.env.afterRender?.() : undefined);
+      }, () => {
+        if (over) return;
+        take();
+        rendered(undefined);
+      });
+      this.pass = mayPass;
+      mayPass();
+    });
+  }
   /** Resolves when what the editor holds now has been rendered. */
   rendered(): Promise<void> {
     return this.env.afterRender?.() ?? Promise.resolve();
@@ -432,11 +531,16 @@ export class InspectorEngine {
       this.waiting = slot;
     } else this.waiting = null;
     this.unstarted += 1;
-    const run = this.queue.then(() => {
+    const plain = request.op !== "action" && request.op !== "gesture";
+    const job = { seq: ++this.seq, target, plain };
+    this.ahead.push(job);
+    const start = () => {
       this.unstarted -= 1;
+      this.ahead.splice(this.ahead.indexOf(job), 1);
       if (this.waiting === slot) this.waiting = null;
       return slot.superseded ? this.ack(request, request.objectIds[0] ?? "", "superseded") : this.apply(request);
-    });
+    };
+    const run = this.queue.then(() => this.behindGesture(job.seq, () => (plain ? start() : this.afterPassed(start))) as InvokeAck | Promise<InvokeAck>);
     const paid = () => {
       const left = (this.owed.get(target) ?? 1) - 1;
       if (left > 0) this.owed.set(target, left);
@@ -444,15 +548,8 @@ export class InspectorEngine {
     };
     void run.then(paid, paid);
     // the answer goes out at once; only the NEXT queued edit (and a flush) waits for the render
-    this.queue = run.then((ack) => {
-      const shown = ack.status === "applied" ? this.env.afterRender?.() : undefined;
-      if (!shown) return undefined;
-      this.rendering += 1;
-      const done = () => {
-        this.rendering -= 1;
-      };
-      return shown.then(done, done);
-    }).catch(() => undefined);
+    // The wait is set up only once the edit has started, so it can tell what it is waiting for.
+    this.queue = this.queue.then(() => this.settledOrPassed(run, target)).catch(() => undefined);
     return run;
   }
 
@@ -461,17 +558,31 @@ export class InspectorEngine {
   enqueue<T>(work: () => T): Promise<T> {
     this.waiting = null;
     this.unstarted += 1;
-    const run = this.queue.then(() => {
+    const job = { seq: ++this.seq, target: "", plain: false };
+    this.ahead.push(job);
+    const run = this.queue.then(() => this.behindGesture(job.seq, () => this.afterPassed(() => {
       this.unstarted -= 1;
-      return work();
-    });
+      this.ahead.splice(this.ahead.indexOf(job), 1);
+      this.busy += 1;
+      const done = () => { this.busy -= 1; this.moved(); };
+      let result: T;
+      try {
+        result = work();
+      } catch (error) {
+        done();
+        throw error;
+      }
+      void Promise.resolve(result).then(done, done);
+      return result;
+    })) as T | Promise<T>);
     this.queue = run.catch(() => undefined);
     return run;
   }
 
   flush(): Promise<void> {
     this.waiting = null;
-    const run = this.queue.then(() => undefined);
+    const seq = ++this.seq;
+    const run = this.queue.then(() => this.behindGesture(seq, () => this.afterPassed(() => undefined)) as void | Promise<void>);
     this.queue = run;
     return run;
   }
@@ -685,6 +796,7 @@ export class InspectorEngine {
     const key = editKey(objectId, rowId);
     this.pending.set(key, { objectId, rowId });
     this.pendingNow();
+    this.moved();
     let timer: unknown = null;
     try {
       return await Promise.race([
@@ -717,7 +829,10 @@ export class InspectorEngine {
     // A card row (or one only the selected object has, such as its reference image) asked for while something else is selected.
     if (!borrowed && (!row || row.card)) {
       const lent = this.env.selectFor?.([objectId]);
+      if (lent) this.busy += 1;
       if (lent) return lent.then((giveBack) => {
+        this.busy -= 1;
+        queueMicrotask(() => this.moved());
         if (!giveBack) return this.ack(request, objectId, "cancelled");
         // Only the START needs the selection: it is given back at once, not when a rebuild lands (L1-5).
         try {

@@ -21299,6 +21299,33 @@ export function LayerlingEditor({
     else openGroupPartRef.current(groupId, partId);
   }, [commandOrder, nativeDocument]);
   const openGroupPartRef = useRef<(groupId: string, partId: string) => void>(() => {});
+  // What the 3D view and the tool panels change by a button, a menu entry or a typed box does not come through the command gate either. With nothing waiting
+  // it runs at once, as before; otherwise it takes its turn, and calls the handler of that moment.
+  const mustTakeATurn = useCallback(() => Boolean(nativeDocument) && commandOrder.mustWait && !commandOrder.inTurn && !projectInteractionActiveRef.current, [commandOrder, nativeDocument]);
+  const orderedActionsRef = useRef(new Map<string, { action: (...args: unknown[]) => unknown; ordered: (...args: unknown[]) => unknown }>());
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const inOrder = <F extends ((...args: any[]) => unknown) | undefined>(name: string, action: F): F => {
+    if (!action) return action;
+    let entry = orderedActionsRef.current.get(name);
+    if (!entry) {
+      const made = { action: action as (...args: unknown[]) => unknown, ordered: (...args: unknown[]): unknown => {
+        if (!mustTakeATurn()) return made.action(...args);
+        commandOrder.run(true, () => void made.action(...args));
+        return undefined;
+      } };
+      orderedActionsRef.current.set(name, made);
+      entry = made;
+    }
+    entry.action = action as (...args: unknown[]) => unknown;
+    return entry.ordered as unknown as F;
+  };
+  const typedInOrder = useCallback((work: () => void, dropped: () => void) => {
+    if (!mustTakeATurn()) return false;
+    commandOrder.run(true, work, dropped);
+    return true;
+  }, [commandOrder, mustTakeATurn]);
+  // A drag or resize in the 3D view starts from what was typed before it (lib/host/commandOrder.ts).
+  const beforeViewportGesture = useCallback((targets: readonly string[]) => commandOrder.beforeGesture(targets, () => JSON.stringify([openGroupsRef.current.map((level) => level.original.id), historyViewStateRef.current !== null])), [commandOrder]);
   openGroupPartRef.current = openGroupPartForEditing;
   // L1-3: THE boundary for operations from the host (menus, toolbar, sidebars): no command has to remember it.
   useEffect(() => {
@@ -22340,7 +22367,28 @@ export function LayerlingEditor({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [multiSelect, endMultiSelect]);
 
+  // An entry chosen while something typed is still waiting takes its turn, and is then the entry as the menu would offer it at that moment.
   const shapeContextMenuItems = (menu: ShapeContextMenuState | null = shapeContextMenu): ShapeContextMenuItem[] => {
+    const inTurn = (list: ShapeContextMenuItem[], path: string[]): ShapeContextMenuItem[] => list.map((item) => ({
+      ...item,
+      ...(item.submenu ? { submenu: inTurn(item.submenu, [...path, item.key]) } : {}),
+      onSelect: (modifiers) => {
+        if (item.keepOpen || !mustTakeATurn()) return item.onSelect(modifiers);
+        commandOrder.run(true, () => {
+          let found: ShapeContextMenuItem | undefined;
+          let level = buildShapeContextMenuRef.current(menu);
+          for (const key of [...path, item.key]) {
+            found = level.find((entry) => entry.key === key);
+            level = found?.submenu ?? [];
+          }
+          if (found && !found.disabled) found.onSelect(modifiers);
+        });
+      },
+    }));
+    return inTurn(buildShapeContextMenuItems(menu), []);
+  };
+  const buildShapeContextMenuRef = useRef<(menu: ShapeContextMenuState | null) => ShapeContextMenuItem[]>(() => []);
+  const buildShapeContextMenuItems = (menu: ShapeContextMenuState | null): ShapeContextMenuItem[] => {
     if (!menu) return [];
     // The bodies under the pointer, front to back: a row marks its body through what stands in front, a click selects it,
     // with Shift adds it (#804).
@@ -22515,6 +22563,7 @@ export function LayerlingEditor({
   useEffect(() => {
     nativeInspectorRef.current?.notify();
   }, [hiddenObjects]);
+  buildShapeContextMenuRef.current = buildShapeContextMenuItems;
   nativeShapeMenuRef.current = nativeDocument && nativeMenusAvailable()
     ? (request) => {
         const base: ShapeContextMenuState = { x: request.clientX, y: request.clientY, onShape: Boolean(request.shapeId) || Boolean(request.inSelection), stack: request.stackIds, facePoint: request.facePoint };
@@ -23003,18 +23052,18 @@ export function LayerlingEditor({
           workspaceSettingsKey={projectId ?? "local-workplane"}
           cruiseAsset={historyViewState ? null : cruiseAsset}
           carryIds={historyViewState ? null : carryIds}
-          onCarryDrop={dropCarried}
+          onCarryDrop={inOrder("onCarryDrop", dropCarried)}
           onCancelCruise={stopCruise}
-          onAddShape={addShape}
-          onDropMyShape={(id, point) => void insertMyShape(id, point).catch(noticeError)}
-          onMakeFitTest={() => void placeFitTest()}
+          onAddShape={inOrder("onAddShape", addShape)}
+          onDropMyShape={inOrder("onDropMyShape", (id, point) => void insertMyShape(id, point).catch(noticeError))}
+          onMakeFitTest={inOrder("onMakeFitTest", () => void placeFitTest())}
           onAlignAnchorChange={chooseAlignAnchor}
           onAlignPreview={previewAlignSelection}
           onAlignPreviewClear={clearAlignPreview}
-          onAlignSelection={alignSelectionTo}
+          onAlignSelection={inOrder("onAlignSelection", alignSelectionTo)}
           onMirrorPreview={previewMirrorSelection}
           onMirrorPreviewClear={clearMirrorPreview}
-          onMirrorSelection={mirrorSelectionAcross}
+          onMirrorSelection={inOrder("onMirrorSelection", mirrorSelectionAcross)}
           onSelectShape={selectShapeOnWorkplane}
           onShapeContextMenu={historyViewState ? undefined : openShapeContextMenu}
           highlightIds={clearanceHighlightIds ?? menuHighlightIds}
@@ -23030,21 +23079,23 @@ export function LayerlingEditor({
           onToggleWorkplaneTool={activateWorkplaneTool}
           onInteractionActiveChange={updateProjectInteractionActive}
           onCancelInteraction={cancelInteraction}
-          onEditSketch={beginSketchEdit}
-          onOpenGroup={selectedShapes.length === 1 && canEditGroup(selectedShape) ? openGroupForEditing : undefined}
-          onHullKeepHolesChange={(id, keepHoles) => void setHullKeepHoles(id, keepHoles)}
-          onGroupHoleDiameters={(id, change) => void setGroupHoleDiameters(id, change)}
+          beforeGesture={nativeDocument ? beforeViewportGesture : undefined}
+          typedInOrder={nativeDocument ? typedInOrder : undefined}
+          onEditSketch={inOrder("onEditSketch", beginSketchEdit)}
+          onOpenGroup={inOrder("onOpenGroup", selectedShapes.length === 1 && canEditGroup(selectedShape) ? openGroupForEditing : undefined)}
+          onHullKeepHolesChange={inOrder("onHullKeepHolesChange", (id, keepHoles) => void setHullKeepHoles(id, keepHoles))}
+          onGroupHoleDiameters={inOrder("onGroupHoleDiameters", (id, change) => void setGroupHoleDiameters(id, change))}
           canSeparateParts={canSeparateSelectedParts || selectedIsSingleBundle}
-          onSeparateParts={selectedIsSingleBundle ? ungroupSelected : separateSelectedParts}
-          onSelectionHole={setSelectionHoleMode}
-          onSelectionColor={setSelectionColor}
-          onSelectionUpdateShapes={updateShapesTogether}
-          onSelectionFitGridfinityOutline={fitGridfinityOutline}
-          onSelectionLock={toggleLocked}
-          onSelectionHide={toggleHidden}
-          onWrapAroundCylinder={selectedShapes.length === 1 && offersCylinderWrap(selectedShape) ? wrapSelectionAroundCylinder : undefined}
+          onSeparateParts={inOrder("onSeparateParts", selectedIsSingleBundle ? ungroupSelected : separateSelectedParts)}
+          onSelectionHole={inOrder("onSelectionHole", setSelectionHoleMode)}
+          onSelectionColor={inOrder("onSelectionColor", setSelectionColor)}
+          onSelectionUpdateShapes={inOrder("onSelectionUpdateShapes", updateShapesTogether)}
+          onSelectionFitGridfinityOutline={inOrder("onSelectionFitGridfinityOutline", fitGridfinityOutline)}
+          onSelectionLock={inOrder("onSelectionLock", toggleLocked)}
+          onSelectionHide={inOrder("onSelectionHide", toggleHidden)}
+          onWrapAroundCylinder={inOrder("onWrapAroundCylinder", selectedShapes.length === 1 && offersCylinderWrap(selectedShape) ? wrapSelectionAroundCylinder : undefined)}
           onSurfaceTexture={selectedShapes.length === 1 && offersSurfaceTexture(selectedShape) ? textureSelectedSurface : undefined}
-          onRemoveSurfaceTexture={selectedShapes.length === 1 && surfaceTextureEntry(selectedShape) ? removeSelectedSurfaceTexture : undefined}
+          onRemoveSurfaceTexture={inOrder("onRemoveSurfaceTexture", selectedShapes.length === 1 && surfaceTextureEntry(selectedShape) ? removeSelectedSurfaceTexture : undefined)}
           surfaceTextureOpen={surfaceTextureOpen}
           onSurfaceTextureOpenChange={setSurfaceTextureOpen}
           surfaceFacePicking={Boolean(surfaceFacePick && !surfaceFacePick.review)}
@@ -23055,14 +23106,14 @@ export function LayerlingEditor({
           surfaceDrawnRegion={surfaceDrawnRegion}
           onSurfaceRegionDraw={selectedShapes.length === 1 && offersSurfaceTexture(selectedShape) ? drawSurfaceRegion : undefined}
           onSurfaceRegionLasso={surfaceRegionLasso}
-          onVaseAccessories={selectedShapes.length === 1 && selectedShape?.kind === "vase" && !bodyLocked(selectedShape) ? () => layOutVaseAccessories(selectedShape.id) : undefined}
-          onGridfinityKeys={selectedShapes.length === 1 && selectedShape?.kind === "gridfinity" && selectedShape.gridfinitySwallowtail === true && !historyViewState ? () => void makeSwallowtailKeys(selectedShape.id) : undefined}
-          onGridfinitySplit={selectedShapes.length === 1 && selectedShape?.kind === "gridfinity" && !historyViewState ? () => void splitGridfinityPlate(selectedShape.id) : undefined}
-          onLayerText={selectedShapes.length === 1 && offersTextLayers(selectedShape) ? layerSelectedText : undefined}
-          onTextTags={selectedShapes.length === 1 && offersTextLayers(selectedShape) ? makeTextTags : undefined}
-          onTextBlock={selectedShapes.length === 1 && offersTextBlock(selectedShape) && !historyViewState ? makeTextBlock : undefined}
-          onFixKeyringTab={selectedShapes.length === 1 && selectedShape?.keyringTab && !historyViewState ? () => void fixKeyringTab() : undefined}
-          onPortPresetWithScrewHoles={selectedShapes.length === 1 && selectedShape?.kind === "port" && !historyViewState ? choosePortPresetWithScrewHoles : undefined}
+          onVaseAccessories={inOrder("onVaseAccessories", selectedShapes.length === 1 && selectedShape?.kind === "vase" && !bodyLocked(selectedShape) ? () => layOutVaseAccessories(selectedShape.id) : undefined)}
+          onGridfinityKeys={inOrder("onGridfinityKeys", selectedShapes.length === 1 && selectedShape?.kind === "gridfinity" && selectedShape.gridfinitySwallowtail === true && !historyViewState ? () => void makeSwallowtailKeys(selectedShape.id) : undefined)}
+          onGridfinitySplit={inOrder("onGridfinitySplit", selectedShapes.length === 1 && selectedShape?.kind === "gridfinity" && !historyViewState ? () => void splitGridfinityPlate(selectedShape.id) : undefined)}
+          onLayerText={inOrder("onLayerText", selectedShapes.length === 1 && offersTextLayers(selectedShape) ? layerSelectedText : undefined)}
+          onTextTags={inOrder("onTextTags", selectedShapes.length === 1 && offersTextLayers(selectedShape) ? makeTextTags : undefined)}
+          onTextBlock={inOrder("onTextBlock", selectedShapes.length === 1 && offersTextBlock(selectedShape) && !historyViewState ? makeTextBlock : undefined)}
+          onFixKeyringTab={inOrder("onFixKeyringTab", selectedShapes.length === 1 && selectedShape?.keyringTab && !historyViewState ? () => void fixKeyringTab() : undefined)}
+          onPortPresetWithScrewHoles={inOrder("onPortPresetWithScrewHoles", selectedShapes.length === 1 && selectedShape?.kind === "port" && !historyViewState ? choosePortPresetWithScrewHoles : undefined)}
           textLayerStack={selectedNameTag}
           iconTag={historyViewState ? null : iconTagControls}
           qrCode={historyViewState ? null : qrCodeControls}
@@ -23086,7 +23137,7 @@ export function LayerlingEditor({
           imageCalibrationId={imageCalibration && imageCalibration.points.length < 2 ? imageCalibration.id : null}
           onImageCalibrationPoint={addImageCalibrationPoint}
           layFlatPickMode={layFlatPickMode || Boolean(cableTool?.picking)}
-          onLayFlatPick={cableTool?.picking ? pickCableEnd : layFlatOnFace}
+          onLayFlatPick={inOrder("onLayFlatPick", cableTool?.picking ? pickCableEnd : layFlatOnFace)}
           mateFacePick={threadInsertTool
             ? {shapeIds:[threadInsertTool.sourceId]}
             : mateTool && mateTool.mode !== "point" && mateTool.step !== "ready"
@@ -23113,8 +23164,8 @@ export function LayerlingEditor({
           onMatePointPick={pickMatePoint}
           onMateFacePick={threadInsertTool ? (pick)=>void pickThreadInsertFace(pick) : mateTool ? pickMateFace : faceTool ? (pick) => void pickFaceToolFace(pick) : supportRibTool ? (pick) => void pickSupportRibFace(pick) : (pick) => void pickHolePatternFace(pick)}
           paintPick={paintTool && !historyViewState ? { shapeId: paintTool.sourceId, mode: paintTool.settings.mode } : null}
-          onPaintPick={paintAtPick}
-          onPaintLasso={paintLasso}
+          onPaintPick={inOrder("onPaintPick", paintAtPick)}
+          onPaintLasso={inOrder("onPaintLasso", paintLasso)}
           cadFacePick={historyViewState ? null : cadFacePick}
           onCadFacePick={deleteFaceTool ? toggleDeleteFace : toggleSurfaceFace}
           onNoteAdd={addNote}
@@ -23225,7 +23276,7 @@ export function LayerlingEditor({
           creating={historyProjectCreating}
           canCreateProject={Boolean(onCreateProjectFromState)}
           pickedCount={historyView.picked.length}
-          onBringBack={() => historyView.bringBack(historyViewState.index, historyView.picked)}
+          onBringBack={inOrder("historyBringBack", () => historyView.bringBack(historyViewState.index, historyView.picked))}
           openGroups={historyView.open.map(displayShapeName)}
           canOpenGroup={Boolean(historyView.pickedGroup)}
           onOpenGroup={historyView.openPickedGroup}
@@ -23287,7 +23338,7 @@ export function LayerlingEditor({
           fitGapMax={arrayFitSpans ? (arrayFitSpans.body.max - arrayFitSpans.body.min) / 2 : 0}
           onFitGap={setArrayFitGap}
           onChange={(patch) => setArrayTool((current) => current ? { ...current, ...patch } : current)}
-          onApply={applyArrayTool}
+          onApply={inOrder("panel1", applyArrayTool)}
           onCancel={() => {
             setArrayTool(null);
             setNotice(t("status.arrayCancelled"));
@@ -23351,7 +23402,7 @@ export function LayerlingEditor({
             setScalePercentError(null);
             setScalePercentTool((current) => current ? { ...current, ...patch } : current);
           }}
-          onApply={applyScalePercentTool}
+          onApply={inOrder("panel2", applyScalePercentTool)}
           onCancel={() => {
             setScalePercentTool(null);
             setScalePercentError(null);
@@ -23371,7 +23422,7 @@ export function LayerlingEditor({
         <MeshSimplifyPanel
           key={simplifyToolShape.id}
           shape={simplifyToolShape}
-          onApply={applySimplifyTool}
+          onApply={inOrder("panel3", applySimplifyTool)}
           onCancel={() => setSimplifyToolId(null)}
         />
       ) : null}
@@ -23396,7 +23447,7 @@ export function LayerlingEditor({
             threadInsertRunRef.current += 1;
             setThreadInsertTool((tool) => (tool ? { ...tool, face: null } : tool));
           }}
-          onApply={() => void applyThreadInsert()}
+          onApply={inOrder("panel4", () => void applyThreadInsert())}
           onCancel={closeThreadInsert}
         />
       ) : null}
@@ -23421,7 +23472,7 @@ export function LayerlingEditor({
             setHolePatternTool({ ...holePatternTool, step: "pick", face: null });
             setNotice(t("status.holePatternStart"));
           }}
-          onApply={() => void applyHolePattern()}
+          onApply={inOrder("panel5", () => void applyHolePattern())}
           onCancel={() => {
             holePatternPickRunRef.current += 1;
             setHolePatternTool(null);
@@ -23461,7 +23512,7 @@ export function LayerlingEditor({
             setSupportRibTool({ ...supportRibTool, step: "pick", face: null });
             setNotice(t("status.supportRibStart"));
           }}
-          onApply={() => void applySupportRib()}
+          onApply={inOrder("panel6", () => void applySupportRib())}
           onCancel={() => {
             supportRibPickRunRef.current += 1;
             setSupportRibTool(null);
@@ -23479,7 +23530,7 @@ export function LayerlingEditor({
           replaced={stencilBridgePreview?.replaced ?? 0}
           busy={stencilBridgeTool.busy}
           onChange={changeStencilBridgeSettings}
-          onApply={() => void applyStencilBridges()}
+          onApply={inOrder("panel7", () => void applyStencilBridges())}
           onCancel={() => {
             setStencilBridgeTool(null);
             setNotice(t("status.stencilBridgesCancelled"));
@@ -23501,7 +23552,7 @@ export function LayerlingEditor({
             setFaceTool({ ...faceTool, step: "pick", face: null });
             setNotice(t("status.faceToolStart"));
           }}
-          onApply={() => void applyFaceTool()}
+          onApply={inOrder("panel8", () => void applyFaceTool())}
           onCancel={() => {
             faceToolPickRunRef.current += 1;
             setFaceTool(null);
@@ -23521,7 +23572,7 @@ export function LayerlingEditor({
           onModeChange={(mode) => setMateTool((current) => (current ? mateToolWithMode(current, mode) : current))}
           onGapChange={(gap) => setMateTool((current) => (current ? { ...current, gap } : current))}
           onAxesChange={(axes) => setMateTool((current) => (current ? { ...current, axes } : current))}
-          onApply={applyMateFaces}
+          onApply={inOrder("panel9", applyMateFaces)}
           onCancel={() => {
             setMateTool(null);
             setNotice(t("status.mateCancelled"));
@@ -23536,7 +23587,7 @@ export function LayerlingEditor({
           busy={cookieCutterTool.busy}
           error={cookieCutterTool.error}
           onChange={(patch) => setCookieCutterTool((current) => current ? { ...current, ...patch, error: null } : current)}
-          onApply={applyCookieCutterTool}
+          onApply={inOrder("panel10", applyCookieCutterTool)}
           onCancel={() => setCookieCutterTool(null)}
         />
       ) : null}
@@ -23560,7 +23611,7 @@ export function LayerlingEditor({
                 : {};
               return { ...current, ...turned, ...patch, error: null };
             })}
-            onApply={applyFlexiTool}
+            onApply={inOrder("panel11", applyFlexiTool)}
             onCancel={() => setFlexiTool(null)}
           />
         );
@@ -23573,7 +23624,7 @@ export function LayerlingEditor({
           busy={lidTool.busy}
           error={lidTool.error}
           onChange={(patch) => setLidTool((current) => current ? { ...current, ...patch, error: null } : current)}
-          onApply={applyLidTool}
+          onApply={inOrder("panel12", applyLidTool)}
           onCancel={() => setLidTool(null)}
           neck={lidNeckTop && lidTool.type === "screw" && lidTool.threadStandard !== "own" ? {
             top: lidNeckTop.top,
@@ -23599,7 +23650,7 @@ export function LayerlingEditor({
           error={cableTool.error}
           onChange={(patch) => setCableTool((current) => current ? { ...current, ...patch, error: null } : current)}
           onPick={(end) => setCableTool((current) => current ? { ...current, picking: end, error: null } : current)}
-          onApply={applyCableTool}
+          onApply={inOrder("panel13", applyCableTool)}
           onCancel={() => setCableTool(null)}
         />
       ) : null}
@@ -23613,7 +23664,7 @@ export function LayerlingEditor({
           error={cutOutTool.error}
           onClearanceChange={(value) => setCutOutTool((current) => current ? { ...current, clearance: value, error: null } : current)}
           onSwap={() => setCutOutTool((current) => current ? { ...current, partId: current.hostId, hostId: current.partId, error: null } : current)}
-          onApply={applyCutOutTool}
+          onApply={inOrder("panel14", applyCutOutTool)}
           onCancel={() => setCutOutTool(null)}
         />
       ) : null}
@@ -23629,7 +23680,7 @@ export function LayerlingEditor({
           onAxisChange={(axis) => setPunchTool((current) => current ? { ...current, axis, error: null } : current)}
           onClearanceChange={(value) => setPunchTool((current) => current ? { ...current, clearance: value, error: null } : current)}
           onSwap={() => setPunchTool((current) => current ? { ...current, punchId: current.targetId, targetId: current.punchId, error: null } : current)}
-          onApply={applyPunchTool}
+          onApply={inOrder("panel15", applyPunchTool)}
           onCancel={() => setPunchTool(null)}
         />
       ) : null}
@@ -23654,7 +23705,7 @@ export function LayerlingEditor({
           onSidewaysChange={(value) => setShellTool((current) => current ? { ...current, sideways: value, error: null } : current)}
           onKeepCopyChange={(value) => setShellTool((current) => current ? { ...current, keepCopy: value, error: null } : current)}
           onEdgesChange={(value) => setShellTool((current) => current ? { ...current, edges: value, error: null } : current)}
-          onApply={applyShellTool}
+          onApply={inOrder("panel16", applyShellTool)}
           onCancel={() => setShellTool(null)}
         />
       ) : null}
@@ -23690,7 +23741,7 @@ export function LayerlingEditor({
           onShelfHeightChange={(value) => setShellTool((current) => current ? { ...current, shelfHeight: value, error: null } : current)}
           edges={shellTool.edges}
           onEdgesChange={(value) => setShellTool((current) => current ? { ...current, edges: value, error: null } : current)}
-          onApply={applyShellTool}
+          onApply={inOrder("panel17", applyShellTool)}
           onCancel={() => setShellTool(null)}
         />
       ) : null}
@@ -23707,7 +23758,7 @@ export function LayerlingEditor({
           historyOptions={selectedEdgeHistoryOptions}
           onRemoveFeature={removeEdgeTreatment}
           onClear={() => setDeleteFaceTool((current) => current && !current.busy ? { ...current, selectedFaceIds: [], error: null } : current)}
-          onApply={applyDeleteFaceTool}
+          onApply={inOrder("panel18", applyDeleteFaceTool)}
           onCancel={() => {
             if (deleteFaceTool.busy) return;
             deleteFaceRunRef.current += 1;
@@ -23739,7 +23790,7 @@ export function LayerlingEditor({
           onRotationChange={changeSplitRotation}
           onPositionChange={changeSplitPosition}
           onConnectorsChange={changeSplitConnectors}
-          onApply={() => void applySplit()}
+          onApply={inOrder("panel19", () => void applySplit())}
           onCancel={cancelSplit}
         />
       ) : null}
@@ -23832,15 +23883,15 @@ export function LayerlingEditor({
           onClear={() => setEdgeModifier((current) => current?.prepared ? { ...current, selectedEdgeIds: [], preview: null, busy: false, error: t("edge.selectAtLeastOne") } : current)}
           onRemoveFeature={removeEdgeTreatment}
           onEditFeature={editEdgeTreatment}
-          onApply={applyEdgeModifier}
+          onApply={inOrder("panel20", applyEdgeModifier)}
           onCancel={cancelEdgeModifier}
         />
       ) : null}
       {iconTagPanelOpen && !historyViewState ? (
-        <IconTagPanel onClose={() => setIconTagPanelOpen(false)} onCreate={createIconTag} />
+        <IconTagPanel onClose={() => setIconTagPanelOpen(false)} onCreate={inOrder("panel21", createIconTag)} />
       ) : null}
       {qrCodePanelOpen && !historyViewState ? (
-        <QrCodePanel onClose={() => setQrCodePanelOpen(false)} onCreate={createQrCode} />
+        <QrCodePanel onClose={() => setQrCodePanelOpen(false)} onCreate={inOrder("panel22", createQrCode)} />
       ) : null}
       {topPanel ? (
         <TopActionPanel

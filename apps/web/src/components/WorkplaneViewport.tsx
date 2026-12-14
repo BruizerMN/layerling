@@ -126,6 +126,8 @@ import { type CadFacePick } from "@/lib/cadFacePick";
 import { disposeCadFacePickMesh } from "@/lib/cadFacePickMesh";
 import { latchedDragAxis, type DragAxis } from "@/lib/dragAxisLatch";
 import { dragHasStarted } from "@/lib/dragStart";
+import { GestureHold, type HeldGesture, type HeldPoint } from "@/lib/heldGesture";
+import type { GestureTurn } from "@/lib/host/commandOrder";
 import { axisLockedPoint, circleOfEdgePoints, perpendicularFootOnSegment, pointAcrossCircle, pointOnCircle, tapeAxisLengthShift, tapeLengthShift } from "@/lib/tapeCircle";
 import { TAPE_SCENE_AXIS, tapeLengthMcpRefusal, type TapeAxis, type TapeLengthTypedRefusal, type TapeMeasurementsAnswer, type TapeMeasurementsRequest } from "@/lib/tapeLengthEdit";
 import { tapeAxisSpans, tapeDeltaAxes } from "@/lib/tapeLabels";
@@ -270,6 +272,10 @@ type WorkplaneViewportProps = {
   onInteractionActiveChange?: (active: boolean) => void;
   /** Esc during a drag: the editor puts the shapes back as they were when the drag began (#440). */
   onCancelInteraction?: () => void;
+  /** Gesture ordering: null when a drag may start at once, else its turn: `ready` resolves true when it may, false when it is to be dropped. */
+  beforeGesture?: (targets: readonly string[]) => GestureTurn | null;
+  /** True when a value typed in the 3D view has to take its turn: `work` is then run later, or `dropped` if it never will be. */
+  typedInOrder?: (work: () => void, dropped: () => void) => boolean;
   onEditSketch?: () => void;
   onOpenGroup?: (id: string) => void;
   /** A hull built again with its parts' holes kept open or filled (Discussion #1440). */
@@ -1672,6 +1678,8 @@ export function WorkplaneViewport({
   onToggleWorkplaneTool,
   onInteractionActiveChange,
   onCancelInteraction,
+  beforeGesture,
+  typedInOrder,
   onEditSketch,
   onOpenGroup,
   onHullKeepHolesChange,
@@ -2533,8 +2541,21 @@ export function WorkplaneViewport({
   }, [clearOriginDimensions, refreshOriginDimensions]);
 
   /** A typed way up or down for what the lift arrow just moved (#979); minus goes down. */
+  /** Typed boxes waiting for their turn: a second Enter or the press outside is the same entry. */
+  const typedWaitingRef = useRef(new Set<string>());
+  const typedReplayRef = useRef(false);
+  const typedWaits = useCallback((box: string, commit: () => void) => {
+    if (typedWaitingRef.current.has(box)) return true;
+    const done = () => void typedWaitingRef.current.delete(box);
+    typedWaitingRef.current.add(box);
+    if (typedInOrder?.(() => { try { commit(); } finally { done(); } }, done)) return true;
+    done();
+    return false;
+  }, [typedInOrder]);
+
   const commitLiftDimension = useCallback(
     (rawValue: string) => {
+      if (!typedReplayRef.current && typedWaits("commitLiftDimension", () => { typedReplayRef.current = true; try { commitLiftDimension(rawValue); } finally { typedReplayRef.current = false; } })) return;
       const session = moveDimensionSessionRef.current;
       const lift = session?.lift;
       const typed = parseMeasureMm(rawValue);
@@ -2582,6 +2603,7 @@ export function WorkplaneViewport({
 
   const commitMoveDimension = useCallback(
     (axis: MoveDimensionAxis, rawValue: string) => {
+      if (!typedReplayRef.current && typedWaits("commitMoveDimension", () => { typedReplayRef.current = true; try { commitMoveDimension(axis, rawValue); } finally { typedReplayRef.current = false; } })) return;
       if (axis === "lift") {
         commitLiftDimension(rawValue);
         return;
@@ -4682,10 +4704,61 @@ export function WorkplaneViewport({
     };
   }, [onDuplicateShapesMoved]);
 
+  const gestureHoldRef = useRef(new GestureHold());
+  const beginTransformRef = useRef<(kind: TransformHandleKind, handleKey: string, event: ReactPointerEvent<Element>, resumed?: boolean) => boolean>(() => false);
+  /**
+   * True when the press on `targets` has to wait for what was typed before it (and is now held). `plan` says what happens then, with a stand-in for the press
+   * event: the pointer's place and keys as they were, on the same element.
+   */
+  const holdGesture = useCallback((
+    event: ReactPointerEvent<Element>,
+    targets: readonly string[],
+    plan: (press: ReactPointerEvent<HTMLDivElement>, at: (point: HeldPoint) => ReactPointerEvent<HTMLDivElement>) => Pick<HeldGesture, "start" | "move" | "up" | "click">,
+  ) => {
+    const turn = beforeGesture?.(targets);
+    if (!turn) return false;
+    const element = event.currentTarget as HTMLDivElement;
+    const { pointerId, pointerType, clientX, clientY, shiftKey, altKey, metaKey, ctrlKey } = event;
+    const at = (point: HeldPoint) => ({
+      button: 0, pointerId, pointerType, metaKey, ctrlKey, ...point, currentTarget: element, target: element, preventDefault() {}, stopPropagation() {},
+    }) as unknown as ReactPointerEvent<HTMLDivElement>;
+    const letGo = () => {
+      if (element.hasPointerCapture(pointerId)) element.releasePointerCapture(pointerId);
+      if (threeRef.current) threeRef.current.controls.enabled = true;
+    };
+    event.preventDefault();
+    capturePointer(element, pointerId);
+    if (threeRef.current) threeRef.current.controls.enabled = false;
+    gestureHoldRef.current.wait(
+      { pointerId, startX: clientX, startY: clientY, moved: false, last: null, released: null, letGo, ...plan(at({ clientX, clientY, shiftKey, altKey }), at) },
+      turn,
+    );
+    return true;
+  }, [beforeGesture]);
+  useEffect(() => {
+    const hold = gestureHoldRef.current;
+    const drop = () => void hold.drop();
+    window.addEventListener("blur", drop);
+    return () => {
+      window.removeEventListener("blur", drop);
+      drop();
+    };
+  }, []);
+  /** A drag on a handle that is waiting: started on the same handle of the same selection. */
+  const holdTransform = useCallback((kind: TransformHandleKind, handleKey: string, event: ReactPointerEvent<Element>) => holdGesture(event, selectedIdsRef.current, (press, at) => ({
+    start: () => beginTransformRef.current(kind, handleKey, press, true),
+    move: (point) => updateTransformRef.current(point.clientX, point.clientY, point.shiftKey, point.altKey),
+    up: (point) => finishTransformRef.current(at(point)),
+    click: () => {},
+  })), [holdGesture]);
+  const updateTransformRef = useRef<(clientX: number, clientY: number, shiftKey?: boolean, altKey?: boolean) => unknown>(() => false);
+  const finishTransformRef = useRef<(event: ReactPointerEvent<Element>) => void>(() => {});
+
   const beginTransform = useCallback(
-    (kind: TransformHandleKind, handleKey: string, event: ReactPointerEvent<Element>) => {
-      if (event.button !== 0) {
-        return;
+    (kind: TransformHandleKind, handleKey: string, event: ReactPointerEvent<Element>, resumed = false): boolean => {
+      // One press at a time: another while one waits is nothing.
+      if (event.button !== 0 || gestureHoldRef.current.active) {
+        return false;
       }
       clearMoveDimensions();
       const ids = selectedIdsRef.current;
@@ -4693,10 +4766,14 @@ export function WorkplaneViewport({
       const frame = selectionFrameForShapes(shapesRef.current, ids, activeWorkplane);
       const shape = frame?.singleShape ?? shapesRef.current.find((entry) => entry.id === ids[0]);
       if (!frame || !shape || ids.length === 0 || ids.some((id) => shapesRef.current.find((entry) => entry.id === id)?.locked)) {
-        return;
+        return false;
       }
       if ((kind === "scale" || kind === "height") && ids.some((id) => holdsShapeLock(shapesRef.current.find((entry) => entry.id === id)))) {
-        return;
+        return false;
+      }
+      if (!resumed && holdTransform(kind, handleKey, event)) {
+        event.stopPropagation();
+        return true;
       }
 
       const rotationAxis = rotationAxisForHandle(handleKey);
@@ -4741,7 +4818,7 @@ export function WorkplaneViewport({
       const slideAxis = kind === "slide" ? slideAxisForHandle(handleKey) : null;
       const slideVector = slideAxis ? slideAxisVector(activeWorkplane, slideAxis) : null;
       if (kind === "slide" && !slideVector) {
-        return;
+        return false;
       }
       const slideFromBelow = Boolean(state && state.camera.position.clone().sub(frame.center).dot(lift.axis) < 0);
       const liftAxis = slideVector
@@ -4762,10 +4839,10 @@ export function WorkplaneViewport({
         ? lift.elevation
         : undefined;
       if (kind === "scale" && !scaleStartPoint) {
-        return;
+        return false;
       }
       if ((kind === "lift" || kind === "height" || kind === "slide") && !liftStartPoint) {
-        return;
+        return false;
       }
       // On the flat workplane an arrow snaps to the edges and middles of other bodies as a drag does.
       const slideFlat = kind === "slide" && isWorldHorizontalWorkplane(activeWorkplane);
@@ -4891,9 +4968,11 @@ export function WorkplaneViewport({
         state.controls.enabled = false;
       }
       onInteractionActiveChange?.(true);
+      return true;
     },
-    [beginLiftDuplicate, clearMoveDimensions, onInteractionActiveChange, rememberResizeAnchor, toRawPlanePoint],
+    [beginLiftDuplicate, clearMoveDimensions, holdTransform, onInteractionActiveChange, rememberResizeAnchor, toRawPlanePoint],
   );
+  beginTransformRef.current = beginTransform;
 
   // The pivot marker can be dragged to a new place (#140); it is set where it is let go.
   const beginPivotDrag = useCallback((event: ReactPointerEvent<HTMLElement>) => {
@@ -5022,6 +5101,8 @@ export function WorkplaneViewport({
 
   const updateTransform = useCallback(
     (clientX: number, clientY: number, shiftKey = false, altKey = false) => {
+      // The handle's own element carries the movement of a press on it that is waiting.
+      if (gestureHoldRef.current.move(null, { clientX, clientY, shiftKey, altKey })) return false;
       const transform = transformRef.current;
       if (!transform) {
         return false;
@@ -5426,6 +5507,7 @@ export function WorkplaneViewport({
   }, [clearMoveDimensions]);
 
   const finishTransform = useCallback((event: ReactPointerEvent<Element>) => {
+    if (gestureHoldRef.current.up(event.pointerId, event, event.type === "pointercancel")) return;
     const transform = transformRef.current;
     if (!transform) {
       return;
@@ -5490,6 +5572,9 @@ export function WorkplaneViewport({
     bakeRotatedShapes.forEach((id) => onUpdateShape(id, { bakeTransform: true }));
     onInteractionActiveChange?.(false);
   }, [onDuplicateShapesMoved, onInteractionActiveChange, onUpdateShape, settleLiftMoveDimension, settleSlide, suppressCornerEditAfterDrag, suppressLiftEditAfterDrag]);
+
+  updateTransformRef.current = updateTransform;
+  finishTransformRef.current = finishTransform;
 
   // The calculation a box was last set from (#180), while it still gives the body's size; the
   // box then opens on the formula instead of the number, as the Properties field does.
@@ -5711,6 +5796,7 @@ export function WorkplaneViewport({
   }, [onInteractionActiveChange, onUpdateShape]);
 
   const commitDimensionEdit = useCallback((aroundCenter = false, proportional = false) => {
+      if (!typedReplayRef.current && typedWaits("commitDimensionEdit", () => { typedReplayRef.current = true; try { commitDimensionEdit(aroundCenter, proportional); } finally { typedReplayRef.current = false; } })) return;
     // Alt+Enter (#327): no edge is held, so the shape grows round its middle.
     if (aroundCenter) lastResizeAnchorRef.current = null;
     // With Keep proportions ticked, or with Shift+Enter, the other two measures follow, as in the properties
@@ -5815,6 +5901,7 @@ export function WorkplaneViewport({
   }, [beginDimensionEdit, formulaForDimensionMark, rememberResizeAnchor]);
 
   const commitCornerEdit = useCallback((aroundCenter = false) => {
+      if (!typedReplayRef.current && typedWaits("commitCornerEdit", () => { typedReplayRef.current = true; try { commitCornerEdit(aroundCenter); } finally { typedReplayRef.current = false; } })) return;
     if (aroundCenter) lastResizeAnchorRef.current = null;
     const edit = editingCorner;
     const shape = shapesRef.current.find((entry) => entry.id === selectedIdsRef.current[0]);
@@ -5879,6 +5966,7 @@ export function WorkplaneViewport({
   }, []);
 
   const commitRulerDimensionEdit = useCallback(() => {
+      if (!typedReplayRef.current && typedWaits("commitRulerDimensionEdit", () => { typedReplayRef.current = true; try { commitRulerDimensionEdit(); } finally { typedReplayRef.current = false; } })) return;
     const edit = rulerDimensionEditing;
     setRulerDimensionEditing(null);
     if (!edit) return;
@@ -5992,6 +6080,7 @@ export function WorkplaneViewport({
   }, [onDuplicateShapeAt, toPlanePointAtY]);
 
   const commitRulerDuplicateEdit = useCallback(() => {
+      if (!typedReplayRef.current && typedWaits("commitRulerDuplicateEdit", () => { typedReplayRef.current = true; try { commitRulerDuplicateEdit(); } finally { typedReplayRef.current = false; } })) return;
     const edit = rulerDuplicateEditing;
     setRulerDuplicateEditing(null);
     if (!edit) return;
@@ -6030,6 +6119,7 @@ export function WorkplaneViewport({
   }, []);
 
   const commitRotationEdit = useCallback(() => {
+      if (!typedReplayRef.current && typedWaits("commitRotationEdit", () => { typedReplayRef.current = true; try { commitRotationEdit(); } finally { typedReplayRef.current = false; } })) return;
     const edit = editingRotation;
     if (!edit) {
       return;
@@ -6598,6 +6688,7 @@ export function WorkplaneViewport({
   }, []);
 
   const commitRulerCoordinateEdit = useCallback(() => {
+      if (!typedReplayRef.current && typedWaits("commitRulerCoordinateEdit", () => { typedReplayRef.current = true; try { commitRulerCoordinateEdit(); } finally { typedReplayRef.current = false; } })) return;
     const edit = rulerCoordinateEditing;
     setRulerCoordinateEditing(null);
     if (!edit) return;
@@ -7117,6 +7208,8 @@ export function WorkplaneViewport({
 
   const handlePointerDown = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
+      // While a press waits for what was typed before it, another is nothing.
+      if (gestureHoldRef.current.active) return;
       // A mouse or a pen never shows the button of a touch screen - Shift is there for them.
       // Locked Select multiple keeps it until its own button ends it.
       if (event.pointerType !== "touch" && !touchMultiSelectActiveRef.current) updateTouchMultiSelectVisible(false);
@@ -7382,6 +7475,11 @@ export function WorkplaneViewport({
 
       const handle = pickTransformHandle(event.clientX, event.clientY);
       if (handle) {
+        const lockedSelection = selectedIdsRef.current.some((id) => {
+          const entry = shapesRef.current.find((candidate) => candidate.id === id);
+          return entry?.locked || ((handle.kind === "scale" || handle.kind === "height") && holdsShapeLock(entry));
+        });
+        if (!lockedSelection && holdTransform(handle.kind, handle.handleKey, event)) return;
         const shape = shapesRef.current.find((entry) => entry.id === handle.id);
         const activeWorkplane = placementWorkplaneRef.current;
         const frame = selectionFrameForShapes(shapesRef.current, selectedIdsRef.current, activeWorkplane);
@@ -7621,6 +7719,12 @@ export function WorkplaneViewport({
         return;
       }
       capturePointer(event.currentTarget, event.pointerId);
+      // Takes hold of the pressed bodies as they are when called: at once, or after what was typed before this press.
+      const takeHold = (press: ReactPointerEvent<HTMLDivElement>): boolean => {
+      const shape = shapesRef.current.find((entry) => entry.id === id);
+      if (!shape || dragIds.some((dragId) => { const entry = shapesRef.current.find((candidate) => candidate.id === dragId); return !entry || entry.locked; })) {
+        return false;
+      }
       const items = dragIds
         .map<DragItem | null>((dragId) => {
           const dragShape = shapesRef.current.find((entry) => entry.id === dragId);
@@ -7646,7 +7750,7 @@ export function WorkplaneViewport({
         })
         .filter((item): item is DragItem => Boolean(item));
       if (items.length === 0) {
-        return;
+        return false;
       }
       setEditingCorner(null);
       dragRef.current = {
@@ -7657,13 +7761,13 @@ export function WorkplaneViewport({
         workplane: grabWorkplane,
         guideY: activeWorkplane.origin.y,
         startPoint: point,
-        pointerId: event.pointerId,
+        pointerId: press.pointerId,
         primaryStartX: shape.x,
         primaryStartZ: shape.z,
         items,
         toggleOnClick,
-        startClient: { x: event.clientX, y: event.clientY },
-        duplicate: event.altKey && onDuplicateShapesMoved
+        startClient: { x: press.clientX, y: press.clientY },
+        duplicate: press.altKey && onDuplicateShapesMoved
           ? {
               standIns: items.flatMap((item) => {
                 if (!item.visual?.parent) return [];
@@ -7712,6 +7816,17 @@ export function WorkplaneViewport({
       state.needsRender = true;
       state.controls.enabled = false;
       onInteractionActiveChange?.(true);
+      return true;
+      };
+      if (holdGesture(event, dragIds, (press, at) => ({
+        start: () => takeHold(press),
+        move: (point) => handlePointerMoveRef.current(at(point)),
+        up: (point) => finishDragRef.current?.(at(point)),
+        click: () => {
+          if (toggleOnClick) onSelectShape(id, "toggle");
+        },
+      }))) return;
+      takeHold(event);
     },
     [
       beginLiftDuplicate,
@@ -7747,15 +7862,19 @@ export function WorkplaneViewport({
       beginLongPress,
       cancelLongPress,
       updateTouchMultiSelectVisible,
+      holdGesture,
+      holdTransform,
     ],
   );
 
   const finishDragRef = useRef<((event: ReactPointerEvent<HTMLDivElement>) => void) | null>(null);
+  const handlePointerMoveRef = useRef<(event: ReactPointerEvent<HTMLDivElement>) => void>(() => {});
   const threadInsertMoveRef = useRef(onThreadInsertDragPick);
   threadInsertMoveRef.current = onThreadInsertDragPick;
   const threadInsertLastMoveRef = useRef(0);
   const handlePointerMove = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (gestureHoldRef.current.move(event.pointerId, { clientX: event.clientX, clientY: event.clientY, shiftKey: event.shiftKey, altKey: event.altKey })) return;
       // Gehoert die Flaeche gerade der Kamera, hat hier niemand etwas zu
       // schweben oder zu ziehen - die Finger bewegen die Ansicht.
       if (cameraTouchRef.current) return;
@@ -8122,6 +8241,7 @@ export function WorkplaneViewport({
    * Says whether there was something to cancel.
    */
   const cancelActiveDrag = useCallback(() => {
+    if (gestureHoldRef.current.drop()) return true;
     const state = threeRef.current;
     const transform = transformRef.current;
     if (transform) {
@@ -8165,6 +8285,7 @@ export function WorkplaneViewport({
 
   const finishDrag = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (gestureHoldRef.current.up(event.pointerId, event, event.type === "pointercancel")) return;
       const lasso = paintLassoRef.current;
       if (lasso && lasso.pointerId === event.pointerId) {
         paintLassoRef.current = null;
@@ -8394,6 +8515,7 @@ export function WorkplaneViewport({
     [cancelGestureForCamera, clearMoveDimensions, onAlignAnchorChange, onDuplicateShapesMoved, onInteractionActiveChange, onSelectShape, onUpdateShape, rememberResizeAnchor, setMarqueeFromState, settleSlide, shapesInMarquee, suppressCornerEditAfterDrag, suppressLiftEditAfterDrag, onShapeContextMenu, pickShape, shapeStackAt, faceCentreAt, insideSelectionFrame],
   );
   finishDragRef.current = finishDrag;
+  handlePointerMoveRef.current = handlePointerMove;
 
   const handleDrop = useCallback(
     (event: DragEvent<HTMLDivElement>) => {
@@ -8945,7 +9067,7 @@ export function WorkplaneViewport({
 
       const key = (event.key ?? "").toLowerCase();
       let nextSnap: GridSize | null;
-      if (event.key === "Escape" && (transformRef.current || dragRef.current || marqueeRef.current)) {
+      if (event.key === "Escape" && (transformRef.current || dragRef.current || marqueeRef.current || gestureHoldRef.current.active)) {
         event.preventDefault();
         markEscapeHandled(event);
         cancelActiveDragRef.current();
