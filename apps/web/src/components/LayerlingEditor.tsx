@@ -194,7 +194,7 @@ import { nestedFocusCard, replaceNestedShape, resolveNestedFocus, type NestedFoc
 import { buildObjectRows, objectRowName } from "@/lib/objectsSnapshot";
 import { replaceAtFirst } from "@/lib/openGroupParts";
 import { existingGroupId, visualGroupsMenuFits, visualGroupsOutline, visualGroupsPaletteState, type ChooserGroup } from "@/lib/visualGroupsSnapshot";
-import { EMPTY_VISUAL_GROUPS, descendantObjectIds, applyMerge, showOnlyGroupedObjects, setGroupLocked, toggleObjectLocked, findVisualGroup, focusGroupVisibility, moveItemsToGroup, createVisualGroup, deleteVisualGroup, liveObjectIds, membershipMap, mergeDestination, copyPairs, mergePickCandidates, moveObjectsToGroup, placeDerivedObjects, placeReplacementObjects, placementOf, revertMembership, type MembershipChange, moveVisualGroup, removeObjectsFromGroups, renameVisualGroup, resolveVisualGroups, toggleGroupVisibility, visualGroupsFingerprint, type VisualGroupsRegistry } from "@/lib/visualGroups";
+import { EMPTY_VISUAL_GROUPS, descendantObjectIds, applyMerge, showOnlyGroupedObjects, setGroupLocked, toggleObjectLocked, findVisualGroup, focusGroupVisibility, moveItemsToGroup, createVisualGroup, deleteVisualGroup, liveObjectIds, membershipMap, mergeDestination, copyPairs, mergePickCandidates, moveObjectsToGroup, placeDerivedObjects, placeReplacementObjects, placementOf, revertMembership, allGroupIds, type HistoryGroupsChange, type MembershipChange, moveVisualGroup, removeObjectsFromGroups, renameVisualGroup, resolveVisualGroups, toggleGroupVisibility, visualGroupsFingerprint, type VisualGroupsRegistry } from "@/lib/visualGroups";
 import { ATTACHMENT_MCP_READ_ACTIONS, attachmentMcpCommand, attachmentMcpList } from "@/lib/projectAttachmentsMcp";
 import { amendCurrentEntry, appendEditorHistorySnapshot, boundedEditorHistoryState, continuesKeyRun, entryRecords, finishesHistoryStep, markHistoryStep, restorationOf, type HistoryRestoration, type HistoryStepMark, type KeyRun, editorHistoryBranch, editorHistoryEntry, editorHistoryForExport, historyStateAt, hydrateEditorHistoryState, notesForHistoryIndex, projectSceneFingerprint, projectShapesFingerprint, samePlateLayout, withPlateLayout, workplaneForHistoryIndex, type EditorHistoryEntry, type EditorHistoryState, type PlateLayout } from "@/lib/editorHistory";
 import { deleteHistoryEntries, formatHistoryBytes, historyFreedBytes, historyIndexAfterDelete } from "@/lib/historyStepSizes";
@@ -5580,7 +5580,7 @@ export function LayerlingEditor({
 
   // ---- Visual Groups and geometric operations that combine objects (lib/visualGroups.ts has the rules) ----
   /** Membership changes that a geometric step makes to an object that KEEPS its id (see MembershipChange), by the history entry of that step. */
-  const membershipHistoryRef = useRef(new WeakMap<EditorHistoryEntry, MembershipChange[]>());
+  const membershipHistoryRef = useRef(new WeakMap<EditorHistoryEntry, HistoryGroupsChange[]>());
   /** Ids in the order the person selected them where that is known (a click sequence), else as given: only the default of the question, never a rule. */
   const inSelectionOrder = useCallback(
     (ids: readonly string[]) => [...selectedIdsRef.current.filter((id) => ids.includes(id)), ...ids.filter((id) => !selectedIdsRef.current.includes(id))],
@@ -13894,7 +13894,7 @@ export function LayerlingEditor({
     if (mode === "done" && sessionCurrent) {
       next = endSession({ stash }, sessionCurrent, limit, Date.now());
       if (next.changed) {
-        const joined: MembershipChange[] = [];
+        const joined: HistoryGroupsChange[] = [];
         for (let position = 0; position <= sessionIndex; position += 1) joined.push(...(membershipHistoryRef.current.get(sessionEntries[position]) ?? []));
         if (joined.length) membershipHistoryRef.current.set(sessionCurrent, joined);
       }
@@ -15861,7 +15861,12 @@ export function LayerlingEditor({
     shapesRef, selectedIdsRef, notesRef, historyViewStateRef, projectAssetsRef, workspaceSettingsRef, snapGridRef, projectInfoRef, placementWorkplaneRef,
     newShapeOrigin: buildPlates.newShapeOrigin,
     layerlingFilesOnly: Boolean(nativeDocument),
-    addVisualGroups: (groups) => updateVisualGroups((current) => ({ items: [...current.items, ...groups] })),
+    // Import Hundchen Layers (P45): the groups belong to the insert's own history step, so Undo takes them away with the bodies.
+    addVisualGroups: (groups, objectIds) => {
+      updateVisualGroups((current) => ({ items: [...current.items, ...groups] }));
+      const step = historyRef.current[historyIndexRef.current];
+      if (step) membershipHistoryRef.current.set(step, [...(membershipHistoryRef.current.get(step) ?? []), { kind: "groupsAdded", groupIds: allGroupIds(groups), objectIds }]);
+    },
   });
   const noticeError = (error: unknown) => setNotice(error instanceof Error ? localizedError(error.message) : String(error));
   // Import Layerling Files (Build 0070, host protocol `designInsert.v1`): the host chose the files and hands over one-file resource urls; the bodies go into

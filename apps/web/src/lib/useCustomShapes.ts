@@ -88,8 +88,8 @@ export interface CustomShapesOptions {
   newShapeOrigin?: (workplane: PlacementWorkplane) => PlacementPoint;
   /** Build 0152 (native app): a file brought in from disk must be a Layerling file, checked strictly. */
   layerlingFilesOnly?: boolean;
-  /** Adds imported Visual Groups after the ones already there. */
-  addVisualGroups?: (groups: VisualGroup[]) => void;
+  /** Adds imported Visual Groups after the ones already there, as part of the step that added `objectIds`. */
+  addVisualGroups?: (groups: VisualGroup[], objectIds: string[]) => void;
 }
 
 /**
@@ -307,8 +307,7 @@ export function useCustomShapes(options: CustomShapesOptions) {
       const firstId = batch.shapes[0].id;
       addInsertedBodies(batch.assets, { shapes: batch.shapes, notes: batch.notes, dropped: batch.dropped }, t("status.insertedDesign", { count: batch.shapes.length, name: label }), asked);
       const added = shapesRef.current.some((shape) => shape.id === firstId);
-      // Visual Groups are not part of the Undo history (their own rule): Undo takes the bodies back, and Redo brings them back into their groups.
-      if (added && batch.groups.length) options.addVisualGroups?.(batch.groups);
+      if (added && batch.groups.length) options.addVisualGroups?.(batch.groups, batch.shapes.map((shape) => shape.id));
       return added;
     },
   }), [editShapes]); // eslint-disable-line react-hooks/exhaustive-deps

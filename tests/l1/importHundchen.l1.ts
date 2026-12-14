@@ -107,3 +107,77 @@ describe("Import Hundchen Layers", () => {
     expect(report.imported[0].omitted).toEqual(["the build plate setup"]);
   });
 });
+
+/* P45: the import is one wholly reversible transaction. Arranging Visual Groups is not in the Undo history, so these check what happens to it around one. */
+describe("Import Hundchen Layers, Undo and Redo", () => {
+  const here = () => App.open([box("Old", { x: -90 }), box("Kept", { x: -120 })], { visualGroups: { items: [{ id: "vg-old", name: "Parts", items: [{ object: "Old" }] }, { id: "vg-empty", name: "Already empty", items: [] }] } });
+  const bring = async () => insert({ "Source.hly": await packageOf(sourceShapes(), "hundchen", { visualGroups: groups }) });
+  const registry = async () => (await saved()).document.visualGroups.items as Array<{ id: string; name: string; items: Array<Record<string, any>> }>;
+  const tree = async () => {
+    const { document, shapes } = await saved();
+    const byId = new Map(shapes.map((shape) => [shape.id, shape.name]));
+    return names(document.visualGroups?.items ?? [], byId);
+  };
+  const vg = (op: string, args: Record<string, unknown>) => { app.send("visualGroups.invoke", { op, args }); return app.settle(300); };
+  const BEFORE = [["Parts", ["Old"]], ["Already empty", []]];
+  const AFTER = [...BEFORE, ["Parts", ["Plate", ["Keys", ["Key"]], ["Empty", []]]]];
+
+  it("Undo removes the objects and every group the import made, including its empty one; Redo restores them exactly", async () => {
+    app = await here();
+    await bring();
+    const imported = await registry();
+    expect(await tree()).toEqual(AFTER);
+    await app.undo();
+    expect(await tree()).toEqual(BEFORE);
+    expect((await registry()).map((group) => group.id)).toEqual(["vg-old", "vg-empty"]);
+    await app.redo();
+    expect(await registry()).toEqual(imported);
+    await app.undo();
+    expect(await tree()).toEqual(BEFORE);
+    await app.redo();
+    expect(await registry()).toEqual(imported);
+  });
+
+  it("keeps what was there before, even when it has since been filed into an imported group, and puts it back on Redo", async () => {
+    app = await here();
+    await bring();
+    const top = (await registry())[2];
+    await vg("assign", { objectIds: ["Kept"], groupId: top.id, newName: "", parentId: null });
+    await vg("move", { items: [{ kind: "group", id: "vg-empty" }], parentId: top.id, index: 99 });
+    expect(await tree()).not.toEqual(AFTER);
+    await app.undo();
+    expect(await tree()).toEqual(BEFORE);
+    await app.redo();
+    const after = await registry();
+    expect(after.map((group) => group.id)).toEqual(["vg-old", top.id]);
+    expect(JSON.stringify(after[1])).toContain("vg-empty");
+    expect(JSON.stringify(after[1])).toContain('"Kept"');
+  });
+
+  it("an arrangement made between Undo and Redo stays, and the imported groups still come back", async () => {
+    app = await here();
+    await bring();
+    await app.undo();
+    await vg("rename", { groupId: "vg-old", name: "Renamed" });
+    await app.redo();
+    expect(await tree()).toEqual([["Renamed", ["Old"]], ["Already empty", []], AFTER[2]]);
+    await app.undo();
+    expect(await tree()).toEqual([["Renamed", ["Old"]], ["Already empty", []]]);
+  });
+
+  it("steps back through two imports and an edit in order", async () => {
+    app = await here();
+    await bring();
+    await bring();
+    app.rename("Old", "Edited");
+    await app.settle(300);
+    await app.undo();
+    await app.undo();
+    expect((await registry()).length).toBe(3);
+    await app.undo();
+    expect(await tree()).toEqual(BEFORE);
+    await app.redo();
+    await app.redo();
+    expect((await registry()).length).toBe(4);
+  });
+});

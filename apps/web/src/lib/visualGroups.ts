@@ -691,10 +691,57 @@ export interface MembershipChange {
 }
 
 /**
+ * Groups a step created (Import Hundchen Layers, P45): Undo takes exactly these away again and Redo brings them back, so the step is wholly reversible
+ * although arranging Visual Groups is not itself part of the Undo history. Groups that were there before, and anything the person put into an imported
+ * group since, are kept (as when a group is deleted: its groups move up, its objects are in none). A future removal of empty groups needs nothing here:
+ * a group that is already gone is simply not there to take away.
+ */
+export interface GroupsAdded {
+  kind: "groupsAdded";
+  /** Every group created, nested ones included. */
+  groupIds: readonly string[];
+  /** The objects the step added: the only ones Redo may file again. */
+  objectIds: readonly string[];
+  /** Written by Undo for Redo: the registry it found and the one it left. */
+  undone?: { before: VisualGroupsRegistry; after: VisualGroupsRegistry };
+}
+
+export type HistoryGroupsChange = MembershipChange | GroupsAdded;
+
+/** Every group id in these groups, outer before inner. */
+export function allGroupIds(groups: readonly VisualGroup[]): string[] {
+  return groups.flatMap((group) => [group.id, ...allGroupIds(group.items.filter(isVisualGroup))]);
+}
+
+function takeBack(registry: VisualGroupsRegistry, change: GroupsAdded): VisualGroupsRegistry {
+  const after = change.groupIds.reduce((current, id) => deleteVisualGroup(current, id), registry);
+  change.undone = { before: registry, after };
+  return after;
+}
+
+function bringBack(registry: VisualGroupsRegistry, change: GroupsAdded): VisualGroupsRegistry {
+  const { undone } = change;
+  if (!undone) return registry;
+  // Nothing was arranged since the Undo (the usual case): exactly what it found.
+  if (visualGroupsFingerprint(registry) === visualGroupsFingerprint(undone.after)) return undone.before;
+  // Otherwise the person's arrangement stays, and the imported groups come back with the imported objects they held.
+  const added = new Set(change.objectIds);
+  return change.groupIds.reduce((current, id) => {
+    const group = findVisualGroup(undone.before, id);
+    if (!group || findVisualGroup(current, id)) return current;
+    const parent = parentOfGroup(undone.before.items, id);
+    const made = createVisualGroup(current, { id, name: group.name, parentId: parent }).registry;
+    const objects = group.items.flatMap((item) => (!isVisualGroup(item) && added.has(item.object) ? [item.object] : []));
+    return objects.length ? moveObjectsToGroup(made, objects, id) : made;
+  }, registry);
+}
+
+/**
  * Undo (`direction` "undo") or redo of one change. If the person has filed the object somewhere else since, their later choice stays; a group that is
  * gone is no place, so the object is then in none.
  */
-export function revertMembership(registry: VisualGroupsRegistry, change: MembershipChange, direction: "undo" | "redo"): VisualGroupsRegistry {
+export function revertMembership(registry: VisualGroupsRegistry, change: HistoryGroupsChange, direction: "undo" | "redo"): VisualGroupsRegistry {
+  if ("kind" in change) return direction === "undo" ? takeBack(registry, change) : bringBack(registry, change);
   const from = direction === "undo" ? change.after : change.before;
   const to = direction === "undo" ? change.before : change.after;
   const now = placementOf(registry, change.id);
