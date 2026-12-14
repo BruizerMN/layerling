@@ -1,0 +1,202 @@
+{
+  "instances.hly": {
+    "requiredFeatures": [
+      "linked-objects-1"
+    ],
+    "compiledAssets": [
+      "compiled-appearance",
+      "compiled-geometry"
+    ],
+    "publishedEntries": [],
+    "opens": true,
+    "objects": [
+      {
+        "id": "plain",
+        "kind": "linked",
+        "worldBounds": [
+          0,
+          0,
+          0,
+          25,
+          20,
+          5
+        ],
+        "linkScale": 1,
+        "multicolor": true,
+        "color": "#808080",
+        "vertexCount": 72,
+        "documentId": "11111111-1111-4111-8111-111111111111"
+      },
+      {
+        "id": "turned",
+        "kind": "linked",
+        "worldBounds": [
+          6.699,
+          5,
+          20,
+          54,
+          45,
+          53.66
+        ],
+        "linkScale": 2,
+        "multicolor": false,
+        "color": "#123456",
+        "vertexCount": 72,
+        "documentId": "11111111-1111-4111-8111-111111111111"
+      },
+      {
+        "id": "box",
+        "kind": "box",
+        "worldBounds": [
+          -35,
+          0,
+          -5,
+          -25,
+          10,
+          5
+        ]
+      }
+    ],
+    "publication": {
+      "status": "unavailable"
+    }
+  },
+  "recoloured-pair.hly": {
+    "requiredFeatures": [
+      "linked-objects-1"
+    ],
+    "compiledAssets": [
+      "compiled-appearance",
+      "compiled-appearance",
+      "compiled-geometry"
+    ],
+    "publishedEntries": [],
+    "opens": true,
+    "objects": [
+      {
+        "id": "red",
+        "kind": "linked",
+        "worldBounds": [
+          0,
+          0,
+          0,
+          8,
+          8,
+          8
+        ],
+        "linkScale": 1,
+        "multicolor": true,
+        "color": "#808080",
+        "vertexCount": 36,
+        "documentId": "11111111-1111-4111-8111-111111111111"
+      },
+      {
+        "id": "blue",
+        "kind": "linked",
+        "worldBounds": [
+          20,
+          0,
+          0,
+          28,
+          8,
+          8
+        ],
+        "linkScale": 1,
+        "multicolor": true,
+        "color": "#808080",
+        "vertexCount": 36,
+        "documentId": "55555555-5555-4555-8555-555555555555"
+      }
+    ],
+    "publication": {
+      "status": "unavailable"
+    }
+  },
+  "nested-and-published.hly": {
+    "requiredFeatures": [
+      "linked-objects-1"
+    ],
+    "compiledAssets": [
+      "compiled-appearance",
+      "compiled-geometry"
+    ],
+    "publishedEntries": [
+      "published/appearance.bin",
+      "published/geometry.bin",
+      "published/manifest.json"
+    ],
+    "opens": true,
+    "objects": [
+      {
+        "id": "box",
+        "kind": "box",
+        "worldBounds": [
+          -35,
+          0,
+          -5,
+          -25,
+          10,
+          5
+        ]
+      },
+      {
+        "id": "inner",
+        "kind": "linked",
+        "worldBounds": [
+          10,
+          0,
+          0,
+          35,
+          20,
+          5
+        ],
+        "linkScale": 1,
+        "multicolor": true,
+        "color": "#808080",
+        "vertexCount": 72,
+        "documentId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    "publication": {
+      "status": "ok",
+      "vertexCount": 108,
+      "bodies": 2,
+      "dependencies": 1
+    }
+  },
+  "no-publication.hly": {
+    "requiredFeatures": [],
+    "compiledAssets": [],
+    "publishedEntries": [],
+    "opens": true,
+    "objects": [
+      {
+        "id": "box",
+        "kind": "box",
+        "worldBounds": [
+          -35,
+          0,
+          -5,
+          -25,
+          10,
+          5
+        ]
+      }
+    ],
+    "publication": {
+      "status": "unavailable"
+    }
+  },
+  "unknown-feature.hly": {
+    "requiredFeatures": [
+      "linked-objects-1",
+      "linked-objects-9"
+    ],
+    "compiledAssets": [
+      "compiled-appearance",
+      "compiled-geometry"
+    ],
+    "publishedEntries": [],
+    "opens": false
+  }
+}
