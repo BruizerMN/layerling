@@ -70,10 +70,10 @@ export interface InspectorEnv {
   /** Package B: the editor's own card commands (wrap, name tags, QR code...) for one object. They go through the L1 boundary and say what became of them. */
   card?(id: string, name: string, args?: unknown): UpdateOutcome | Promise<UpdateOutcome | "superseded">;
   /**
-   * U1: card commands work on the selected object. Selects `id` for the start of one when something else is selected
-   * (null when `id` already is); see CommandOrder.borrow.
+   * U1: card commands and the actions on several objects work on the selection. Selects `ids` for the start of one when
+   * something else is selected (null when they already are); see CommandOrder.borrow.
    */
-  selectFor?(id: string): Promise<(() => void) | null> | null;
+  selectFor?(ids: readonly string[]): Promise<(() => void) | null> | null;
   /** Package B: light up a bent tube segment in the Workspace (null: none). */
   highlightSegment?(id: string, index: number | null): void;
   /** Package B: which object rows are waiting for a result, whenever that set changes. */
@@ -716,7 +716,7 @@ export class InspectorEngine {
     const row = rows.find((entry) => entry.id === request.rowId);
     // A card row (or one only the selected object has, such as its reference image) asked for while something else is selected.
     if (!borrowed && (!row || row.card)) {
-      const lent = this.env.selectFor?.(objectId);
+      const lent = this.env.selectFor?.([objectId]);
       if (lent) return lent.then((giveBack) => {
         if (!giveBack) return this.ack(request, objectId, "cancelled");
         // Only the START needs the selection: it is given back at once, not when a rebuild lands (L1-5).

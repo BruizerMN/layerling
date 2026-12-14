@@ -43,7 +43,12 @@ export function isEditingKey(event: { key?: string; metaKey: boolean; ctrlKey: b
 }
 
 /** The objects selected in the document. */
-export type Selection = { get(): readonly string[]; set(ids: readonly string[]): void };
+export type Selection = {
+  get(): readonly string[];
+  set(ids: readonly string[]): void;
+  /** The selection the editor's handlers currently see: that of the last render. */
+  shown?(): readonly string[];
+};
 
 export class CommandOrder {
   private held = 0;
@@ -77,15 +82,15 @@ export class CommandOrder {
   }
 
   /**
-   * A card command (QR text, SBC board, text block, wrap...) works on the selected object. When an edit for `id` gets its
-   * turn and something else is selected, `id` is selected just long enough to start it, and then what was selected is put
-   * back. Null when `id` is already the selection. The returned function puts it back; the promise is null when the
+   * Card commands (QR text, SBC board, text block, wrap...) and the actions on several objects work on the selection. When
+   * one for `ids` gets its turn and something else is selected, `ids` are selected just long enough to start it, and then
+   * what was selected is put back. Null when `ids` are already the selection. The returned function puts it back; the promise is null when the
    * document was replaced meanwhile, and the edit is then dropped. What lands later is judged as usual and leaves the
    * selection alone (U3).
    */
-  borrow(id: string): Promise<(() => void) | null> | null {
+  borrow(ids: readonly string[]): Promise<(() => void) | null> | null {
     const before = [...this.selection.get()];
-    if (same(before, [id])) return null;
+    if (same(before, ids)) return null;
     const askedFor = this.document();
     const hands = this.hands;
     // A command arriving while the selection is lent must not act on it: it waits, and acts on what was selected.
@@ -94,17 +99,28 @@ export class CommandOrder {
       this.handsAtLatest = hands;
     }
     this.held += 1;
-    this.selection.set([id]);
-    return turn().then(() => {
+    this.selection.set(ids);
+    return this.render().then(() => {
       if (this.document() !== askedFor) {
         this.held -= 1;
         return null;
       }
       return () => {
-        this.held -= 1;
-        this.selection.set(this.hands !== hands ? this.hand : before);
+        // A command may start with a short wait of its own (Group) before it notes what was selected: one turn first.
+        void turn().then(() => {
+          this.held -= 1;
+          if (this.document() === askedFor) this.selection.set(this.hands !== hands ? this.hand : before);
+        });
       };
     });
+  }
+
+  /** Waits until the editor's handlers see the selection as it now is (bounded: a render that never comes must not stop the queue). */
+  private async render(): Promise<void> {
+    for (let turns = 0; turns < 50; turns += 1) {
+      await turn();
+      if (same(this.selection.shown?.() ?? this.selection.get(), this.selection.get())) return;
+    }
   }
 
   run(changes: boolean, work: () => void): void {
@@ -134,7 +150,7 @@ export class CommandOrder {
       const target = own ?? this.expected;
       if (!same(this.selection.get(), target)) {
         this.selection.set(target);
-        await turn();
+        await this.render();
       }
       now();
       // The next edit in the queue works from what this command left, once it has been rendered.

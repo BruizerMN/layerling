@@ -129,3 +129,47 @@ describe("around a card edit", () => {
     expect([Boolean(after.W?.cylinderWrap), after.C]).toEqual([true, undefined]);
   });
 });
+
+describe("an action on several selected objects", () => {
+  const answer = async (opId: string) => {
+    await app.settle(1200);
+    return app.posts.find((post) => post.type === "inspector.actAck" && post.payload.opId === opId)?.payload;
+  };
+  const act = (action: string, args: Record<string, unknown>) => {
+    app.send("inspector.act", { opId: `act-${action}`, seq: 900, action, args, objectIds: ["W", "C"] });
+    return `act-${action}`;
+  };
+
+  async function queued(action: string, args: Record<string, unknown>) {
+    await behindARebuild("W");
+    app.select("W", "C");
+    await app.settle(300);
+    const op = act(action, args);
+    await app.settle();
+    app.select("T");
+    await app.settle(300);
+    await finish();
+    return (await answer(op))?.status;
+  }
+
+  it("a colour chosen for two objects reaches them although something else was selected while it waited", async () => {
+    expect(await queued("multi.setColor", { color: "#112233" })).toBe("applied");
+    const after = await objectsNow();
+    expect([after.W.color, after.C.color]).toEqual(["#112233", "#112233"]);
+    expect(selection()).toEqual(["T"]);
+  });
+
+  it("Group, chosen for two objects, groups those two and leaves the later selection", async () => {
+    expect(await queued("multi.group", {})).toBe("applied");
+    const after = await objectsNow();
+    expect([after.W, after.C, Boolean(after.T)]).toEqual([undefined, undefined, true]);
+    expect(selection()).toEqual(["T"]);
+  });
+
+  it("is still not applied when the selection had already changed before it arrived", async () => {
+    await open("W");
+    app.select("T");
+    await app.settle(300);
+    expect((await answer(act("multi.setColor", { color: "#112233" })))?.status).toBe("gone");
+  });
+});

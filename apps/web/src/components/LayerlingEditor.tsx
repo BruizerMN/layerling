@@ -21279,7 +21279,10 @@ export function LayerlingEditor({
     // Only what is still there (what the command removed is left out), and through the one gated setter: a selection put back never reaches
     // outside the editing context.
     set: (ids) => gatedSelectRef.current(ids.filter((id) => documentStore.state.shapes.some((shape) => shape.id === id))),
+    shown: () => shownSelectionRef.current,
   }));
+  const shownSelectionRef = useRef(selectedIds);
+  shownSelectionRef.current = selectedIds;
   const keyHandlerRef = useRef<(event: KeyboardEvent) => void>(() => {});
   const gatedSelectRef = useRef<(ids: string[]) => void>(() => {});
   gatedSelectRef.current = (ids) => setSelectedIds(ids);
@@ -21326,7 +21329,7 @@ export function LayerlingEditor({
       updateShape: (id, patch) => applyShapeUpdateRef.current(id, patch),
       beginDeferred: (base) => beginDeferredWriteRef.current(base),
       card: (id, name, args) => inspectorCardRef.current(id, name, args),
-      selectFor: (id) => commandOrder.borrow(id),
+      selectFor: (ids) => commandOrder.borrow(ids),
       surfaceTools: (id) => (inspectorCardControlsRef.current.id === id ? inspectorCardControlsRef.current.surface : null),
       surfaceOpen: (open) => setSurfaceTextureOpen(open),
       referenceImage: (id) => (inspectorCardControlsRef.current.id === id ? inspectorCardControlsRef.current.referenceImage : null),
