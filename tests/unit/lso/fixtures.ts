@@ -27,9 +27,11 @@ export async function version(boxes: Box[], options: { documentId?: string; revi
     bodies.push({ name: `Body ${index + 1}`, firstVertex: first, vertexCount: positions.length / 3 - first, color: box.color ?? "#d41721", geometry: box.geometry ?? "ok", appearance: box.appearance ?? "ok" });
   });
   const revisionId = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-  const geometry = { positions: Float32Array.from(positions), normals: Float32Array.from(normals) };
+  const extent = boundsOf(positions);
+  const origin: [number, number, number] = [0, 1, 2].map((axis) => (extent.min[axis] + extent.max[axis]) / 2) as [number, number, number];
+  const geometry = { positions: Float32Array.from(positions, (value, index) => value - origin[index % 3]), normals: Float32Array.from(normals) };
   const appearance = Float32Array.from(colors);
-  const hash = await publishedContentHash(geometry, appearance, bodies);
+  const hash = await publishedContentHash(geometry, appearance, bodies, origin);
   return new PublishedVersion(
     {
       documentId: options.documentId ?? DOC_A,
@@ -40,7 +42,8 @@ export async function version(boxes: Box[], options: { documentId?: string; revi
       publishedContentHash: hash,
       bodies,
       dependencies: options.dependencies ?? [],
-      bounds: boundsOf(geometry.positions),
+      bounds: boundsOf(geometry.positions, origin),
+      origin,
       algorithm: "test",
     },
     geometry,
@@ -49,12 +52,15 @@ export async function version(boxes: Box[], options: { documentId?: string; revi
 }
 
 let next = 0;
-export type Instance = Partial<WorkplaneShape> & { scale?: number; origin?: [number, number, number] };
+export type Instance = Partial<WorkplaneShape> & { scale?: number; origin?: [number, number, number]; link?: string };
+
+/** The link key a test instance gets when it does not name one: one per linked document. */
+export const linkOf = (accepted: PublishedVersion) => `link-to-${accepted.documentId}`;
 
 /** An instance whose linked document's origin appears at `origin`. */
 export function instance(accepted: PublishedVersion, options: Instance = {}): WorkplaneShape {
-  const { scale = 1, origin = [0, 0, 0], ...rest } = options;
-  const linked = { version: accepted, scale };
+  const { scale = 1, origin = [0, 0, 0], link = linkOf(accepted), ...rest } = options;
+  const linked = { link, version: accepted, scale };
   const base = { id: `link-${(next += 1)}`, name: "Window", kind: "linked", color: "#808080", x: 0, z: 0, elevation: 0, rotation: 0, ...linkedSize(linked), ...rest, linked } as WorkplaneShape;
   return { ...base, ...placedAtOrigin(base, linked, { x: origin[0], y: origin[1], z: origin[2] }) };
 }

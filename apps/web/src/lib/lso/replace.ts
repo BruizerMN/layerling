@@ -22,9 +22,9 @@ export class LinkedUpdateRefused extends Error {
 }
 
 /** The instance showing `version`. */
-export function instanceWithVersion(shape: WorkplaneShape, version: PublishedVersion): WorkplaneShape {
+export function instanceWithVersion(shape: WorkplaneShape, version: PublishedVersion, link = shape.linked!.link): WorkplaneShape {
   const before = shape.linked!;
-  const linked = { version, scale: before.scale };
+  const linked = { link, version, scale: before.scale };
   return { ...shape, linked, ...placedAtOrigin(shape, linked, sourceOrigin(shape, before)) };
 }
 
@@ -73,16 +73,17 @@ export function reframed(group: WorkplaneShape, parts: WorkplaneShape[]): Workpl
   };
 }
 
-export function withLinkedVersion(shapes: readonly WorkplaneShape[], documentId: string, version: PublishedVersion): WorkplaneShape[] {
+/** Every instance of one link showing `version`. */
+export function withLinkedVersion(shapes: readonly WorkplaneShape[], link: string, version: PublishedVersion): WorkplaneShape[] {
   let changed = false;
   const next = shapes.map((shape) => {
     if (shape.linked) {
-      if (shape.linked.version.documentId !== documentId || shape.linked.version === version) return shape;
+      if (shape.linked.link !== link || shape.linked.version === version) return shape;
       changed = true;
       return instanceWithVersion(shape, version);
     }
     if (!shape.groupedShapes?.length) return shape;
-    const parts = withLinkedVersion(shape.groupedShapes, documentId, version);
+    const parts = withLinkedVersion(shape.groupedShapes, link, version);
     if (parts === shape.groupedShapes) return shape;
     changed = true;
     return reframed(shape, parts);

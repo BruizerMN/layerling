@@ -82,14 +82,15 @@ export function decodeAppearance(bytes: Uint8Array): PublishedAppearance {
   return colors;
 }
 
-export function boundsOf(positions: ArrayLike<number>): Bounds {
+export function boundsOf(positions: ArrayLike<number>, origin: readonly number[] = [0, 0, 0]): Bounds {
   if (!positions.length) return { min: [0, 0, 0], max: [0, 0, 0] };
   const min: [number, number, number] = [Infinity, Infinity, Infinity];
   const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
   for (let index = 0; index < positions.length; index += 1) {
     const axis = index % 3;
-    if (positions[index] < min[axis]) min[axis] = positions[index];
-    if (positions[index] > max[axis]) max[axis] = positions[index];
+    const value = positions[index] + origin[axis];
+    if (value < min[axis]) min[axis] = value;
+    if (value > max[axis]) max[axis] = value;
   }
   return { min, max };
 }
@@ -109,9 +110,12 @@ export async function publishedContentHash(
   geometry: PublishedGeometry,
   appearance: PublishedAppearance,
   bodies: readonly PublishedBody[],
+  origin: readonly [number, number, number],
 ): Promise<string> {
+  const placed = new Float64Array(geometry.positions.length);
+  for (let index = 0; index < placed.length; index += 1) placed[index] = geometry.positions[index] + origin[index % 3];
   const parts = [
-    stepped(geometry.positions, 1e6),
+    stepped(placed, 1e6),
     stepped(geometry.normals, 1e4),
     stepped(appearance, 4096),
     encoder.encode(JSON.stringify(bodies.map((body) => [body.firstVertex, body.vertexCount, body.color, body.geometry, body.appearance]))),
@@ -163,6 +167,7 @@ export function parseVersion(manifest: unknown, geometryBytes: Uint8Array, appea
   if (!Array.isArray(m.dependencies) || !m.dependencies.every(validDependency)) fail("dependencies");
   if (!Array.isArray(m.ancestors) || m.ancestors.length > MAX_ANCESTORS || !m.ancestors.every((entry) => text(entry, 64))) fail("ancestors");
   if (!m.bounds || !triple(m.bounds.min) || !triple(m.bounds.max)) fail("bounds");
+  if (!triple(m.origin)) fail("origin");
   if (!Array.isArray(m.bodies)) fail("bodies");
   const geometry = decodeGeometry(geometryBytes);
   const appearance = decodeAppearance(appearanceBytes);
@@ -176,6 +181,6 @@ export function parseVersion(manifest: unknown, geometryBytes: Uint8Array, appea
     next += body.vertexCount;
   }
   if (next !== total) fail("body ranges");
-  const { documentId, revisionId, designContentHash, publishedContentHash, bodies, dependencies, algorithm, ancestors } = m;
-  return new PublishedVersion({ documentId, revisionId, designContentHash, publishedContentHash, bodies, dependencies, bounds: boundsOf(geometry.positions), algorithm, ancestors }, geometry, appearance);
+  const { documentId, revisionId, designContentHash, publishedContentHash, bodies, dependencies, algorithm, ancestors, origin } = m;
+  return new PublishedVersion({ documentId, revisionId, designContentHash, publishedContentHash, bodies, dependencies, bounds: boundsOf(geometry.positions, origin), origin, algorithm, ancestors }, geometry, appearance);
 }

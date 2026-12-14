@@ -151,3 +151,40 @@ describe("a linked object in the editor", () => {
     expect(again.document.linkedVersions).toEqual(saved.document.linkedVersions);
   });
 });
+
+describe("where linked documents are, and how they update (P48)", () => {
+  const dirty = () => ([...app.posts].reverse().find((post) => post.type === "document.changed")?.payload as { dirty: boolean } | undefined)?.dirty ?? false;
+  const location = async (path: string, byPerson: boolean) => {
+    app.send("linked.location", { link: `link-to-${DOC_A}`, hint: { absolutePath: path }, byPerson });
+    await app.settle(300);
+  };
+  const links = async () => (await app.save()).document.links;
+
+  it("a location the host repairs is written with the next save and leaves the document unmodified", async () => {
+    await open();
+    await location("/moved/Window.hly", false);
+    expect(dirty()).toBe(false);
+    expect(await links()).toEqual({ [`link-to-${DOC_A}`]: { absolutePath: "/moved/Window.hly", documentId: DOC_A } });
+  });
+
+  it("Locate modifies the document and is not an Undo step", async () => {
+    await open();
+    await location("/chosen/Window.hly", true);
+    expect(dirty()).toBe(true);
+    await app.undo();
+    expect((await links())[`link-to-${DOC_A}`].absolutePath).toBe("/chosen/Window.hly");
+    expect(linkedNodes(await app.save())).toHaveLength(1);
+  });
+
+  it("the update mode modifies the document, is saved, and is not an Undo step", async () => {
+    await open();
+    app.send("linked.updateMode", { mode: "manual" });
+    await app.settle(300);
+    expect(dirty()).toBe(true);
+    await app.undo();
+    expect((await app.save()).document.linkUpdateMode).toBe("manual");
+    app.send("linked.updateMode", { mode: "automatic" });
+    await app.settle(300);
+    expect(dirty()).toBe(false);
+  });
+});

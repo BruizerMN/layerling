@@ -90,7 +90,7 @@ function bake(object: THREE.Object3D, fallback: string, into: Soup) {
  * The compilation, one body at a time, so that the caller can leave the page its turns between bodies. A body that cannot
  * be built is published as unavailable and named; it is never left out silently.
  */
-export function* compileSteps(input: CompileInput, builder: PublicationBuilder): Generator<void, { geometry: { positions: Float32Array; normals: Float32Array }; appearance: Float32Array; bodies: PublishedBody[] }> {
+export function* compileSteps(input: CompileInput, builder: PublicationBuilder): Generator<void, { geometry: { positions: Float32Array; normals: Float32Array }; origin: [number, number, number]; appearance: Float32Array; bodies: PublishedBody[] }> {
   const soup: Soup = { positions: [], normals: [], colors: [] };
   const bodies: PublishedBody[] = [];
   for (const shape of publishedRoots(input.shapes)) {
@@ -114,7 +114,12 @@ export function* compileSteps(input: CompileInput, builder: PublicationBuilder):
     bodies.push({ name: shape.name, firstVertex: first, vertexCount, color: shape.color, geometry, appearance });
     yield;
   }
-  return { geometry: { positions: Float32Array.from(soup.positions), normals: Float32Array.from(soup.normals) }, appearance: Float32Array.from(soup.colors), bodies };
+  // Stored relative to the middle of the content: far from the document's origin, single precision would otherwise coarsen.
+  const extent = boundsOf(soup.positions);
+  const origin: [number, number, number] = [0, 1, 2].map((axis) => (extent.min[axis] + extent.max[axis]) / 2) as [number, number, number];
+  const positions = new Float32Array(soup.positions.length);
+  for (let index = 0; index < positions.length; index += 1) positions[index] = soup.positions[index] - origin[index % 3];
+  return { geometry: { positions, normals: Float32Array.from(soup.normals) }, origin, appearance: Float32Array.from(soup.colors), bodies };
 }
 
 export async function compilePublication(input: CompileInput, builder: PublicationBuilder, between: () => Promise<void> | void = () => undefined): Promise<PublishedVersion> {
@@ -124,16 +129,17 @@ export async function compilePublication(input: CompileInput, builder: Publicati
     await between();
     step = steps.next();
   }
-  const { geometry, appearance, bodies } = step.value;
+  const { geometry, origin, appearance, bodies } = step.value;
   return new PublishedVersion(
     {
       documentId: input.documentId,
       revisionId: input.revisionId,
       designContentHash: input.designContentHash,
-      publishedContentHash: await publishedContentHash(geometry, appearance, bodies),
+      publishedContentHash: await publishedContentHash(geometry, appearance, bodies, origin),
       bodies,
       dependencies: dependenciesOf(input.shapes),
-      bounds: boundsOf(geometry.positions),
+      bounds: boundsOf(geometry.positions, origin),
+      origin,
       algorithm: input.algorithm,
       ancestors: input.ancestors ?? [],
     },

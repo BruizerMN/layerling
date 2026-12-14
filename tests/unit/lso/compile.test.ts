@@ -81,7 +81,7 @@ describe("a publication", () => {
     expect(read.record()).toEqual(published.record());
     expect(read.geometry.positions).toEqual(published.geometry.positions);
     expect(read.appearance).toEqual(published.appearance);
-    expect(await publishedContentHash(read.geometry, read.appearance, read.bodies)).toBe(published.publishedContentHash);
+    expect(await publishedContentHash(read.geometry, read.appearance, read.bodies, read.origin)).toBe(published.publishedContentHash);
     const flipped = (bytes: Uint8Array) => bytes.map((byte, index) => (index === 40 ? byte ^ 1 : byte));
     await expect(readVersion(stored.manifest, flipped(stored.geometry), stored.appearance)).rejects.toThrow(/geometry/);
     await expect(readVersion(stored.manifest, stored.geometry, flipped(stored.appearance))).rejects.toThrow(/colours/);
@@ -99,7 +99,7 @@ describe("the content hash", () => {
     const accepted = await version([{ at: [0, 0, 0], size: [2, 2, 2] }]);
     const appearance = accepted.appearance.slice();
     appearance[0] = appearance[1] = appearance[2] = 0.5;
-    expect(await publishedContentHash(accepted.geometry, accepted.appearance, accepted.bodies)).toBe(accepted.publishedContentHash);
-    expect(await publishedContentHash(accepted.geometry, appearance, accepted.bodies)).not.toBe(accepted.publishedContentHash);
+    expect(await publishedContentHash(accepted.geometry, accepted.appearance, accepted.bodies, accepted.origin)).toBe(accepted.publishedContentHash);
+    expect(await publishedContentHash(accepted.geometry, appearance, accepted.bodies, accepted.origin)).not.toBe(accepted.publishedContentHash);
   });
 });

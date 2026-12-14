@@ -12,13 +12,14 @@ import type { WorkplaneShape } from "@/types/layerling";
 
 export type UpdateMode = "automatic" | "manual";
 
-/** The distinct versions of each linked document in use. A document normally shows one. */
+/** The distinct versions each link's instances show. A link normally shows one. */
 export function acceptedVersions(shapes: readonly WorkplaneShape[]): Map<string, PublishedVersion[]> {
   const found = new Map<string, PublishedVersion[]>();
   for (const { shape } of linkedInstances(shapes)) {
     const { version } = shape.linked!;
-    const list = found.get(version.documentId) ?? [];
-    if (!list.includes(version)) found.set(version.documentId, [...list, version]);
+    const { link } = shape.linked!;
+    const list = found.get(link) ?? [];
+    if (!list.includes(version)) found.set(link, [...list, version]);
   }
   return found;
 }
@@ -57,21 +58,25 @@ export class UpdateMemory {
   }
 }
 
-/** Whether automatic mode may accept `detected` without asking. */
-export function automaticMayAccept(shapes: readonly WorkplaneShape[], documentId: string, detected: VersionRecord, mode: UpdateMode, memory: UpdateMemory, masterId: string): boolean {
-  if (mode !== "automatic" || detected.documentId !== documentId) return false;
-  const accepted = acceptedVersions(shapes).get(documentId);
-  if (!accepted?.length) return false;
+/**
+ * Whether automatic mode may accept `detected` without asking. `established`: the host says it was read from the very
+ * file the link already tracks. Any other file is confirmed by the person, even a later save of the same document.
+ */
+export function automaticMayAccept(shapes: readonly WorkplaneShape[], link: string, detected: VersionRecord, at: { established: boolean; mode: UpdateMode; memory: UpdateMemory; masterId: string }): boolean {
+  const { mode, memory, masterId } = at;
+  if (!at.established || mode !== "automatic") return false;
+  const accepted = acceptedVersions(shapes).get(link);
+  if (!accepted?.length || accepted.some((version) => version.documentId !== detected.documentId)) return false;
   if (accepted.some((version) => linkState(version, detected) !== "changed")) return false;
   // A divergent copy or a restored backup is never taken unasked, whatever it looks like.
   if (accepted.some((version) => !descendsFrom(detected, version))) return false;
   if (memory.isDeclined(detected) || memory.wasAutomatic(detected)) return false;
   if (circleRefusal(masterId, detected)) return false;
-  return protectedInstances(shapes, documentId).length === 0;
+  return protectedInstances(shapes, link).length === 0;
 }
 
 export type UpdateTicket = {
-  readonly documentId: string;
+  readonly link: string;
   readonly candidate: VersionRecord;
   /** The published content the instances showed when the update was asked for. */
   readonly showing: readonly string[];
@@ -89,14 +94,15 @@ export type UpdateRefusal =
 
 export function takeUpdateTicket(
   shapes: readonly WorkplaneShape[],
+  link: string,
   candidate: VersionRecord,
   at: { document: UpdateTicket["document"]; context: number },
   agreed: { confirmed?: readonly ProtectedInstance[]; incomplete?: boolean } = {},
 ): UpdateTicket {
   return {
-    documentId: candidate.documentId,
+    link,
     candidate,
-    showing: (acceptedVersions(shapes).get(candidate.documentId) ?? []).map((version) => version.publishedContentHash).sort(),
+    showing: (acceptedVersions(shapes).get(link) ?? []).map((version) => version.publishedContentHash).sort(),
     confirmed: agreed.confirmed ?? [],
     acceptedIncomplete: Boolean(agreed.incomplete),
     document: at.document,
@@ -116,12 +122,12 @@ export function judgeUpdate(
   if (now.context !== ticket.context) return { reason: "context" };
   if (now.sourceRevisionId === null) return { reason: "source-unreadable" };
   if (now.sourceRevisionId !== ticket.candidate.revisionId) return { reason: "source-moved" };
-  const accepted = acceptedVersions(now.shapes).get(ticket.documentId);
+  const accepted = acceptedVersions(now.shapes).get(ticket.link);
   if (!accepted?.length) return { reason: "link-gone" };
-  if (accepted.some((version) => !ticket.showing.includes(version.publishedContentHash))) return { reason: "already-changed" };
+  if (accepted.some((version) => version.documentId !== ticket.candidate.documentId || !ticket.showing.includes(version.publishedContentHash))) return { reason: "already-changed" };
   if (circleRefusal(now.masterId, ticket.candidate)) return { reason: "circle" };
   if (!ticket.acceptedIncomplete && accepted.some((version) => linkState(version, ticket.candidate) === "incomplete")) return { reason: "incomplete" };
-  const protectedNow = protectedInstances(now.shapes, ticket.documentId);
+  const protectedNow = protectedInstances(now.shapes, ticket.link);
   if (!coveredByConfirmation(ticket.confirmed, protectedNow)) return { reason: "confirm", protected: protectedNow };
   return null;
 }

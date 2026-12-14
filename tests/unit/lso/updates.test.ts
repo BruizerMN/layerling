@@ -7,6 +7,8 @@ import { automaticMayAccept, judgeUpdate, linkState, takeUpdateTicket, UpdateMem
 import type { WorkplaneShape } from "@/types/layerling";
 import { DOC_A, DOC_B, instance, MASTER, version } from "./fixtures";
 
+const L = `link-to-${DOC_A}`;
+
 const v1 = () => version([{ at: [0, 0, 0], size: [10, 10, 10] }]);
 const v2 = () => version([{ at: [0, 0, 0], size: [12, 10, 10] }], { revision: 2 });
 const bundle = (parts: WorkplaneShape[], patch: Partial<WorkplaneShape> = {}) => ({ id: "bundle", name: "Wall", kind: "box", color: "#000000", x: 0, z: 0, width: 10, depth: 10, height: 10, size: 10, rotation: 0, groupOperation: "bundle", groupedShapes: parts, ...patch }) as WorkplaneShape;
@@ -20,16 +22,16 @@ describe("protected instances", () => {
     const deep = instance(accepted, { id: "deep", hidden: true });
     const free = instance(accepted, { id: "free" });
     const shapes = [own, free, bundle([bundle([deep], { id: "inner", ...lock })], { id: "outer" })];
-    expect(protectedInstances(shapes, DOC_A)).toEqual([
+    expect(protectedInstances(shapes, L)).toEqual([
       { id: "own", name: "Window", holders: [{ id: "own", name: "Window" }] },
       { id: "deep", name: "Window", holders: [{ id: "inner", name: "Wall" }] },
     ]);
-    expect(protectedInstances(shapes, DOC_B)).toEqual([]);
+    expect(protectedInstances(shapes, "another-link")).toEqual([]);
   });
 
   it("keep every lock and every property of their own through a confirmed update", async () => {
     const shape = instance(await v1(), { locked: true, shapeLocked: true, name: "North", color: "#123456", multicolor: false, scale: 2, rotation: 30 });
-    const [after] = withLinkedVersion([shape], DOC_A, await v2());
+    const [after] = withLinkedVersion([shape], L, await v2());
     for (const key of ["id", "name", "locked", "shapeLocked", "color", "multicolor", "rotation", "hidden"] as const) expect(after[key], key).toEqual(shape[key]);
     expect(after.linked!.scale).toBe(2);
     expect(after.width).toBe(24);
@@ -37,7 +39,7 @@ describe("protected instances", () => {
 });
 
 describe("automatic mode", () => {
-  const may = async (shapes: WorkplaneShape[], memory = new UpdateMemory(), mode: "automatic" | "manual" = "automatic") => automaticMayAccept(shapes, DOC_A, await v2(), mode, memory, MASTER);
+  const may = async (shapes: WorkplaneShape[], memory = new UpdateMemory(), mode: "automatic" | "manual" = "automatic") => automaticMayAccept(shapes, L, await v2(), { established: true, mode, memory, masterId: MASTER });
 
   it("accepts a changed, complete version of a free instance", async () => {
     expect(await may([instance(await v1())])).toBe(true);
@@ -61,28 +63,33 @@ describe("automatic mode", () => {
     const incomplete = await version([{ at: [0, 0, 0], size: [12, 10, 10], appearance: "unavailable" }], { revision: 2 });
     const circular = await version([{ at: [0, 0, 0], size: [12, 10, 10] }], { revision: 2, dependencies: [{ documentId: MASTER, designContentHash: "a".repeat(64), publishedContentHash: "b".repeat(64) }] });
     expect(linkState(free.linked!.version, incomplete)).toBe("incomplete");
-    expect(automaticMayAccept([free], DOC_A, incomplete, "automatic", new UpdateMemory(), MASTER)).toBe(false);
-    expect(automaticMayAccept([free], DOC_A, circular, "automatic", new UpdateMemory(), MASTER)).toBe(false);
+    expect(automaticMayAccept([free], L, incomplete, { established: true, mode: "automatic", memory: new UpdateMemory(), masterId: MASTER })).toBe(false);
+    expect(automaticMayAccept([free], L, circular, { established: true, mode: "automatic", memory: new UpdateMemory(), masterId: MASTER })).toBe(false);
+  });
+
+  it("takes nothing unasked from a file that is not the one the link tracks, even a later save", async () => {
+    const free = instance(await v1());
+    expect(automaticMayAccept([free], L, await v2(), { established: false, mode: "automatic", memory: new UpdateMemory(), masterId: MASTER })).toBe(false);
   });
 
   it("never takes a version that is not a later save of the one shown, such as a diverged copy", async () => {
     const free = instance(await v1());
     const copy = await version([{ at: [0, 0, 0], size: [13, 10, 10] }], { revision: 7, ancestors: [] });
-    expect(automaticMayAccept([free], DOC_A, copy, "automatic", new UpdateMemory(), MASTER)).toBe(false);
+    expect(automaticMayAccept([free], L, copy, { established: true, mode: "automatic", memory: new UpdateMemory(), masterId: MASTER })).toBe(false);
   });
 
   it("does not treat a change that alters nothing visible as an update", async () => {
     const accepted = await v1();
     const same = await version([{ at: [0, 0, 0], size: [10, 10, 10] }], { revision: 2, design: "1234" });
     expect(linkState(accepted, same)).toBe("design-only");
-    expect(automaticMayAccept([instance(accepted)], DOC_A, same, "automatic", new UpdateMemory(), MASTER)).toBe(false);
+    expect(automaticMayAccept([instance(accepted)], L, same, { established: true, mode: "automatic", memory: new UpdateMemory(), masterId: MASTER })).toBe(false);
   });
 });
 
 describe("a result that arrives after a wait", () => {
   async function asked(shapes: WorkplaneShape[], agreed: Parameters<typeof takeUpdateTicket>[3] = {}) {
     const candidate = await v2();
-    const ticket = takeUpdateTicket(shapes, candidate, at, agreed);
+    const ticket = takeUpdateTicket(shapes, L, candidate, at, agreed);
     const now = { shapes, ...at, sourceRevisionId: candidate.revisionId, masterId: MASTER };
     return { ticket, now, candidate };
   }
@@ -92,7 +99,7 @@ describe("a result that arrives after a wait", () => {
     const { ticket, now, candidate } = await asked([first]);
     const later = [first, instance(first.linked!.version)];
     expect(judgeUpdate(ticket, { ...now, shapes: later })).toBeNull();
-    expect(withLinkedVersion(later, DOC_A, candidate).map((shape) => shape.linked!.version)).toEqual([candidate, candidate]);
+    expect(withLinkedVersion(later, L, candidate).map((shape) => shape.linked!.version)).toEqual([candidate, candidate]);
   });
 
   it.each([
@@ -109,14 +116,14 @@ describe("a result that arrives after a wait", () => {
   it("is refused when another version got there first", async () => {
     const { ticket, now } = await asked([instance(await v1())]);
     const other = await version([{ at: [0, 0, 0], size: [99, 10, 10] }], { revision: 3 });
-    expect(judgeUpdate(ticket, { ...now, shapes: withLinkedVersion(now.shapes, DOC_A, other) })).toEqual({ reason: "already-changed" });
+    expect(judgeUpdate(ticket, { ...now, shapes: withLinkedVersion(now.shapes, L, other) })).toEqual({ reason: "already-changed" });
   });
 
   it("asks again when something became protected that the person was not told about, and not when a lock came off", async () => {
     const free = instance(await v1(), { id: "a" });
     const held = instance(free.linked!.version, { id: "b", locked: true });
     const shapes = [free, held];
-    const { ticket, now } = await asked(shapes, { confirmed: protectedInstances(shapes, DOC_A) });
+    const { ticket, now } = await asked(shapes, { confirmed: protectedInstances(shapes, L) });
     expect(judgeUpdate(ticket, now)).toBeNull();
     expect(judgeUpdate(ticket, { ...now, shapes: [free, { ...held, locked: false }] })).toBeNull();
     expect(judgeUpdate(ticket, { ...now, shapes: [{ ...free, locked: true }, held] })).toMatchObject({ reason: "confirm" });

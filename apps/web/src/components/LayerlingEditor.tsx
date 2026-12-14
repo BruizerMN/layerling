@@ -2,9 +2,11 @@
 import { linkedEditRefused } from "@/lib/lso/rules";
 import { linkedExportFaceColors } from "@/lib/lso/exportColors";
 import { publicationBuilder } from "@/components/workplane/viewportShapeObjects";
-import { clipboardVersions, withClipboardVersions } from "@/lib/lso/clipboard";
+import { clipboardVersions, copiedHint, rememberCopiedHints, withClipboardVersions } from "@/lib/lso/clipboard";
+import { reconcilePasted } from "@/lib/lso/commands";
+import { linkedInstances } from "@/lib/lso/protection";
 import { compileOwnPublication } from "@/lib/lso/ownPublication";
-import type { LinkHints } from "@/lib/lso/stored";
+import type { LinkHints, LinkState } from "@/lib/lso/stored";
 import type { UpdateMode } from "@/lib/lso/updates";
 import { type GroupHoleChange, withHoleDiameters } from "@/lib/groupHoles";
 import { watchAutoTitles } from "@/lib/autoButtonTitles";
@@ -3257,6 +3259,7 @@ export function LayerlingEditor({
   initialAttachments,
   initialVisualGroups,
   initialLinks,
+  initialMasterId,
   initialShapes = [],
   initialHistory,
   initialHistoryIndex,
@@ -3314,6 +3317,8 @@ export function LayerlingEditor({
   nativeDocument?: { fileName: string | null; documentId: string; documentProjectId: string | null } | null;
   /** Native documents with linked objects: where their files were found and how updates are taken, as the file had them. */
   initialLinks?: { hints: LinkHints; updateMode: UpdateMode };
+  /** The identity the opened file carries, so that nothing pasted can make the document link itself. */
+  initialMasterId?: string;
   /** Native documents (protocol 3): told whenever the persistent content changes (revision) or the dirty flag flips. */
   onNativeDocumentChange?: (state: RevisionState) => void;
   /** Build 0121: a group is open for editing (native document): the host refuses to save, close or quit until it is resolved. */
@@ -5296,13 +5301,18 @@ export function LayerlingEditor({
   const noteSessionCapture = useCallback((fingerprint: string) => {
     if (editSessions.pending) sessionCaptureRef.current = { revision: documentStore.revision, fingerprint, generation: sessionCaptureRef.current.generation + 1 };
   }, [documentStore, editSessions]);
+  /** Where linked documents were found and how updates are taken. Outside history: Undo never moves a location. */
+  const linkStateRef = useRef<LinkState>({ hints: initialLinks?.hints ?? {}, updateMode: initialLinks?.updateMode ?? "automatic", openedMode: initialLinks?.updateMode ?? "automatic", chosen: {}, masterId: initialMasterId ?? null });
   const nativeSignature = useCallback(() => {
     const capture = sessionCaptureRef.current;
     const entryFingerprint = !editSessions.pending
       ? historyRef.current[historyIndexRef.current]?.fingerprint ?? ""
       : documentStore.revision === capture.revision ? capture.fingerprint : `in-progress:${capture.generation}`;
     const runtimeId = projectInfoRef.current.projectId;
+    const links = linkStateRef.current;
     return documentSignature({
+      // A location the person chose, or another update mode, is a change to the document; a hint the host repaired is not.
+      links: links.updateMode !== links.openedMode || Object.keys(links.chosen).length ? JSON.stringify([links.updateMode, links.chosen]) : undefined,
       entryFingerprint,
       attachments: attachmentsFingerprint(projectAttachmentsRef.current),
       // What a save would write: the groups as the objects that exist now see them (none: nothing to compute).
@@ -5337,11 +5347,19 @@ export function LayerlingEditor({
       stopSeparate();
     };
   }, [documentStore, nativeDocument, nativeSignature]);
-  /** Where linked documents were found and how updates are taken. Outside history: Undo never moves a location. */
-  const linkStateRef = useRef<{ hints: LinkHints; updateMode: UpdateMode }>(initialLinks ?? { hints: {}, updateMode: "automatic" });
   useEffect(() => {
     if (!nativeDocument || !nativeApiRef) return;
     const api: NativeSaveApi = {
+      // Locate and the update mode are the person's changes: the document is modified, and Undo is not involved.
+      setLinkLocation: (link, hint, byPerson) => {
+        const state = linkStateRef.current;
+        linkStateRef.current = { ...state, hints: { ...state.hints, [link]: hint }, chosen: byPerson ? { ...state.chosen, [link]: hint } : state.chosen };
+        nativeTrackerRef.current?.update(nativeSignature());
+      },
+      setLinkUpdateMode: (mode) => {
+        linkStateRef.current = { ...linkStateRef.current, updateMode: mode };
+        nativeTrackerRef.current?.update(nativeSignature());
+      },
       createPackage: async ({ fileName, signal, onPhase, recovery, layerling, fileIdentity, linkHints }): Promise<NativePackage> => {
         const tracker = nativeTrackerRef.current;
         if (!tracker) throw new NativeSaveError("internal", "The editor is not ready to save.");
@@ -5412,6 +5430,7 @@ export function LayerlingEditor({
         onPhase("serialize");
         // The host owns the identity: a native package is never written with one made up here.
         if (!layerling && !fileIdentity) throw new NativeSaveError("internal", "The app did not say which document this save belongs to.");
+        if (fileIdentity) linkStateRef.current = { ...linkStateRef.current, masterId: fileIdentity.documentId };
         // Where the linked documents are, as the host worked it out for the place being written to; its word replaces ours.
         if (linkHints) linkStateRef.current = { ...linkStateRef.current, hints: { ...linkStateRef.current.hints, ...linkHints } };
         // What documents that link this one will show. Never for a recovery snapshot, and never a reason for a save to fail.
@@ -8511,6 +8530,7 @@ export function LayerlingEditor({
       return;
     }
     const done = taken.length === 1 ? t("status.copiedOne") : t("status.copiedMany", { count: taken.length });
+    rememberCopiedHints(taken, linkStateRef.current.hints);
     putOnClipboard(taken, done);
     setNotice(done);
   }, [putOnClipboard, setNotice]);
@@ -8563,10 +8583,15 @@ export function LayerlingEditor({
           elevation: cleanNearZero((shape.elevation ?? 0) + centering.y),
         }))
         : pasteNudged(copies, sourceClipboard);
+      const linked = reconcilePasted(current as WorkplaneShape[], pasted, linkStateRef.current.masterId);
+      for (const { shape } of linkedInstances(linked.shapes)) {
+        const hint = copiedHint(shape.linked!.link);
+        if (hint && !linkStateRef.current.hints[shape.linked!.link]) linkStateRef.current = { ...linkStateRef.current, hints: { ...linkStateRef.current.hints, [shape.linked!.link]: hint } };
+      }
       return {
-        shapes: [...current, ...pasted],
-        selectedIds: pasted.map((shape) => shape.id),
-        message: pasted.length === 1 ? t("status.pastedOne") : t("status.pastedMany", { count: pasted.length }),
+        shapes: [...current, ...linked.shapes],
+        selectedIds: linked.shapes.map((shape) => shape.id),
+        message: linked.refused ? t("status.linkedPasteCircle") : linked.keptVersion ? t("status.linkedPasteKeptVersion") : linked.shapes.length === 1 ? t("status.pastedOne") : t("status.pastedMany", { count: linked.shapes.length }),
       };
     });
   }, [editWithTicket, takeAsyncTicket]);

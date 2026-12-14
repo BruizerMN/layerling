@@ -13,9 +13,14 @@ export const LINKED_FEATURE = "linked-objects-1";
 
 export const PUBLICATION_PATHS = { manifest: "published/manifest.json", geometry: "published/geometry.bin", appearance: "published/appearance.bin" } as const;
 
-/** Where a linked document was last found. The host works these out and the page writes what it is given. */
+/** Where a link's file was last found. The host works these out and the page writes what it is given. */
 export type LinkHint = { relativePath?: string; absolutePath?: string; bookmark?: string; folder?: string };
+/** What an open document holds about its links outside its history. */
+export type LinkState = { hints: LinkHints; updateMode: UpdateMode; openedMode: UpdateMode; chosen: LinkHints; masterId: string | null };
+/** By link key (the document's own), never by document identity. */
 export type LinkHints = Record<string, LinkHint>;
+/** One entry of `links`. */
+export type StoredLink = LinkHint & { documentId: string };
 
 /** One entry of `linkedVersions`: a version's description and the ids of its two assets. */
 export type StoredVersion = VersionRecord & { geometryAssetId: string; appearanceAssetId: string };
@@ -39,10 +44,13 @@ export async function versionsIn(states: readonly (readonly WorkplaneShape[])[])
   return [...found].sort(([a], [b]) => (a < b ? -1 : 1));
 }
 
-/** The hints for the documents these versions belong to; a hint nothing written needs is not written. */
-export function hintsFor(versions: readonly [string, PublishedVersion][], hints: LinkHints | undefined): LinkHints {
-  const wanted = [...new Set(versions.map(([, version]) => version.documentId))].sort();
-  return Object.fromEntries(wanted.filter((id) => hints?.[id]).map((id) => [id, hints![id]]));
+/** The links the written states use, each with its document and what is known about where its file is. */
+export function linksIn(states: readonly (readonly WorkplaneShape[])[], hints: LinkHints | undefined): Record<string, StoredLink> {
+  const found = new Map<string, string>();
+  for (const shapes of states) {
+    for (const { shape } of linkedInstances(shapes)) found.set(shape.linked!.link, shape.linked!.version.documentId);
+  }
+  return Object.fromEntries([...found].sort(([a], [b]) => (a < b ? -1 : 1)).map(([link, documentId]) => [link, { ...hints?.[link], documentId }]));
 }
 
 export function readHints(value: unknown): LinkHints {
@@ -100,7 +108,8 @@ export async function designContentHash({ state, linkedVersions, visualGroups, w
   const nodes = new Map(state.nodes.map((node) => [node.nodeId, node]));
   const tree = (nodeId: string): unknown => {
     const node = nodes.get(nodeId)!;
-    const { linkedVersion, ...definition } = node.definition;
+    // The link key is this document's own bookkeeping, not part of the design.
+    const { linkedVersion, linkKey: _linkKey, ...definition } = node.definition;
     const version = typeof linkedVersion === "string" ? linkedVersions?.[linkedVersion] : undefined;
     return {
       definition,

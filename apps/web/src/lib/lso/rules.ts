@@ -25,7 +25,7 @@ export function normalizeLinked(shape: WorkplaneShape): WorkplaneShape {
   const asked = [shape.width / w, shape.height / h, shape.depth / d].filter((ratio) => Number.isFinite(ratio) && ratio > 0);
   const furthest = asked.reduce((best, ratio) => (Math.abs(ratio - linked.scale) > Math.abs(best - linked.scale) ? ratio : best), linked.scale);
   const scale = close(furthest, linked.scale) ? linked.scale : clampLinkScale(furthest);
-  const next = scale === linked.scale ? linked : { version: linked.version, scale };
+  const next = scale === linked.scale ? linked : { link: linked.link, version: linked.version, scale };
   const size = linkedSize(next);
   if (next === linked && close(shape.width, size.width) && close(shape.height, size.height) && close(shape.depth, size.depth) && !shape.hole) return shape;
   return { ...shape, ...size, linked: next, hole: undefined };

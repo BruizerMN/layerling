@@ -2616,6 +2616,8 @@ export const MESSAGES_DA: Partial<Record<MessageKey, string>> = {
   "status.objectLocked": "Objekt låst",
   "status.groupShapeLocked": "\"{name}\" has its shape locked: unlock it before editing its parts",
   "status.groupLocked": "En låst del kan ikke grupperes eller bundtes. Lås den op med Ctrl+L, eller lås kun dens form med Ctrl+Shift+L: den del kan stadig grupperes",
+  "status.linkedPasteKeptVersion": "Pasted. Linked objects show the version this document already uses.",
+  "status.linkedPasteCircle": "Not everything was pasted: a linked object would make this document link to itself.",
   "status.linkedObjectRefused": "{name} is a linked object: it can be moved, turned, mirrored, scaled evenly, recoloured and bundled. To change its shape, edit the linked document.",
   "status.shapeLockRefused": "Formen er låst: den kan flyttes og drejes, men ikke ændres (Ctrl+Shift+L låser den op)",
   "status.shapeLockHeld": "\"{name}\" har låst form: størrelse, indstillinger og navn forbliver, som de er",

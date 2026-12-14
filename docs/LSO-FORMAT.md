@@ -13,15 +13,15 @@ does not know a listed name refuses the whole file. Nothing else below is presen
 |---|---|
 | `ancestors` | optional, after `requiredFeatures`: earlier `revisionId`s, newest first, at most 256, as the host gave them |
 | `linkedVersions` | `{ key: version }`, only the versions the written states use. Keys are opaque and local to the file |
-| `links` | `{ documentId: { relativePath?, absolutePath?, bookmark?, folder? } }`, only for documents in use |
+| `links` | `{ linkKey: { documentId, relativePath?, absolutePath?, bookmark?, folder? } }`, only for the links written states use; at most one per `documentId` in the current state |
 | `linkUpdateMode` | `"automatic"` (default) or `"manual"` |
 
 **Version record:** `documentId`, `revisionId`, `designContentHash`, `publishedContentHash`, `algorithm`, `ancestors`,
-`bounds: { min:[x,y,z], max:[x,y,z] }`, `dependencies: [{ documentId, designContentHash, publishedContentHash }]`,
+`bounds: { min:[x,y,z], max:[x,y,z] }`, `origin: [x,y,z]`, `dependencies: [{ documentId, designContentHash, publishedContentHash }]`,
 `bodies: [{ name, firstVertex, vertexCount, color, geometry, appearance }]` (`geometry`, `appearance`: `"ok"` or
 `"unavailable"`; ranges are contiguous from 0 and cover every vertex), `geometryAssetId`, `appearanceAssetId`.
 
-**Object node:** `objectType: "linked-instance"`; `definition.kind: "linked"`, `linkedVersion` (a key), `linkScale`
+**Object node:** `objectType: "linked-instance"`; `definition.kind: "linked"`, `linkKey` (a key of `links`, whose `documentId` equals the version's), `linkedVersion` (a key), `linkScale`
 (> 0), and the ordinary placement, size, colour, lock and visibility fields. No `importedMesh`, no grouped parts.
 
 ## 3. Assets
@@ -33,15 +33,16 @@ Listed in `assets` like every other, content-addressed, checked by `byteLength` 
 | `compiled-appearance` | `.lsocol` | 8 bytes `LSOCOL1\n`; uint32 *n*; 4 zero bytes; *n*×3 float32 **linear** RGB |
 
 Unindexed triangles: *n* is a multiple of 3, three vertices a triangle, outward winding. All values finite. The
-appearance has the same *n* as the geometry it is named with. Positions are millimetres **in the linked document's
-own frame** (y up).
+appearance has the same *n* as the geometry it is named with. Positions are millimetres (y up) **relative to the
+version's `origin`**, which is in the linked document's own frame, in full precision: `p = stored + origin`.
 
-Positions are float32: the precision the view draws with; within 1 µm up to 8 m from the origin. float64 would add
-half again to the file for nothing that is measured.
+So float32 precision depends on the size of the content, not on where it stands. Measured against double precision
+(`tests/unit/lso/precision.test.ts`; a 6 m wall with 0.4 mm and 0.05 mm details): worst 0.0001 mm at the document's
+origin, 10 m and 1 km away alike; 0.0004 mm for an instance turned, tipped, mirrored and scaled four times.
 
 ## 4. Placing an instance
 With `min`, `max` = the version's `bounds`: `size = max − min` (each at least 0.01), `foot = (mid x, min y, mid z)`.
-An instance has `width/height/depth = size × linkScale`. A published vertex `p` appears at
+An instance has `width/height/depth = size × linkScale`. A published vertex `p` (stored position plus `origin`) appears at
 ```
 local = (p − foot) × (width/sizeX, height/sizeY, depth/sizeZ)
 world = T(x, elevation + height/2, z) · R(rotationX, rotation, rotationZ; XYZ) · S(mirror) · (local − (0, height/2, 0))
@@ -52,7 +53,7 @@ A version with no vertices is an empty linked document: draw a placeholder 10 mm
 ## 5. designContentHash
 SHA-256 (hex) of `hundchen.design/1:<d1>:<d2>…:<rest>`, over the **current state** as written.
 - `dN` = SHA-256 of the canonical JSON of the N-th root object's tree: `{definition, linked?, mesh, brep, edges, parts, history}`;
-  `definition` without `linkedVersion`; `linked` = `{design, published}` hashes of its version; `mesh` = the node's
+  `definition` without `linkedVersion` and `linkKey`; `linked` = `{design, published}` hashes of its version; `mesh` = the node's
   `importedMesh` record; `brep`, `edges` = its asset ids; `parts` = the grouped children's trees; `history` = edge
   treatment entries `{id, feature, frame, before}`.
 - `rest` = canonical JSON of `{notes, visualGroups, workspace}`, the workspace without view preferences.
@@ -69,5 +70,5 @@ recomputed one. Missing, or past its time or size bound at Save: the document is
 linking it keep what they accepted. A reader never carries `published/` into a file it writes.
 
 **publishedContentHash:** SHA-256 of `hundchen.published/1:` + the SHA-256s, joined by `:`, of (a) every position
-component × 10⁶ rounded, as float64 bytes; (b) normals × 10⁴ likewise; (c) colours × 4096 likewise; (d) the JSON
+component (with `origin` added) × 10⁶ rounded, as float64 bytes; (b) normals × 10⁴ likewise; (c) colours × 4096 likewise; (d) the JSON
 of `[firstVertex, vertexCount, color, geometry, appearance]` per body.

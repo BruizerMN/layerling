@@ -18,9 +18,9 @@ export function linkedInstances(shapes: readonly WorkplaneShape[], above: readon
   ]);
 }
 
-export function protectedInstances(shapes: readonly WorkplaneShape[], documentId: string): ProtectedInstance[] {
+export function protectedInstances(shapes: readonly WorkplaneShape[], link: string): ProtectedInstance[] {
   return linkedInstances(shapes)
-    .filter(({ shape }) => shape.linked!.version.documentId === documentId)
+    .filter(({ shape }) => shape.linked!.link === link)
     .flatMap(({ shape, above }) => {
       const holders = [...above, shape].filter((object) => object.locked || object.shapeLocked).map((object) => ({ id: object.id, name: object.name }));
       return holders.length ? [{ id: shape.id, name: shape.name, holders }] : [];

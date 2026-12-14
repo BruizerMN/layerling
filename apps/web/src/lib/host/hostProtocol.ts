@@ -1,6 +1,6 @@
 import { parseDocumentDescriptor, type FileDocumentDescriptor } from "@/lib/host/hostDocument";
 import { parseFileIdentity, type FileIdentity } from "@/lib/fileIdentity";
-import { readHints, type LinkHints } from "@/lib/lso/stored";
+import { readHints, type LinkHint, type LinkHints } from "@/lib/lso/stored";
 
 /**
  * The host protocol: the narrow, versioned contract between the Layerling editor and a native host (the macOS app).
@@ -537,6 +537,9 @@ export type HostEvent =
   | { session: string; protocol: number; id: string; type: "ping"; payload: Record<string, never> }
   /** Protocol 2: the host is closing or reloading the document; the editor abandons an open in progress. */
   | { session: string; protocol: number; id: string; type: "document.cancel"; payload: { documentId: string } }
+  /** Linked objects. `link` is the document's link key. `byPerson`: Locate (modifies the document), not the host's own repair. */
+  | { session: string; protocol: number; id: string; type: "linked.location"; payload: { documentId: string; link: string; hint: LinkHint; byPerson: boolean } }
+  | { session: string; protocol: number; id: string; type: "linked.updateMode"; payload: { documentId: string; mode: "automatic" | "manual" } }
   /** Protocol 3: package the document now. `fileName` (no extension) is the native name the design takes. `uploadToken` names this save's upload endpoint.
    *  `fileIdentity` is written into the package as it is; required unless `reason` is "export-layerling" (a Layerling file has none). */
   | { session: string; protocol: number; id: string; type: "document.save"; payload: { documentId: string; saveId: string; uploadToken: string; fileName: string | null; reason: string; fileIdentity?: FileIdentity; linkHints?: LinkHints } }
@@ -650,6 +653,16 @@ export function parseHostEvent(value: unknown): HostEvent | { invalid: string } 
   const documentId = value.payload.documentId;
   const saveId = value.payload.saveId;
   const base = { session: value.session, protocol: value.protocol, id: value.id };
+  if (value.type === "linked.location") {
+    const { link, hint, byPerson } = value.payload;
+    if (!isText(documentId) || !isText(link) || link.length > 64 || typeof byPerson !== "boolean" || !isRecord(hint)) return { invalid: "linked.location needs documentId, link, hint and byPerson" };
+    return { ...base, type: "linked.location", payload: { documentId, link, hint: readHints({ [link]: hint })[link] ?? {}, byPerson } };
+  }
+  if (value.type === "linked.updateMode") {
+    const { mode } = value.payload;
+    if (!isText(documentId) || (mode !== "automatic" && mode !== "manual")) return { invalid: "linked.updateMode needs documentId and a mode" };
+    return { ...base, type: "linked.updateMode", payload: { documentId, mode } };
+  }
   if (value.type === "document.save") {
     if (!isText(documentId) || !isText(saveId) || !isText(value.payload.uploadToken)) return { invalid: "document.save needs documentId, saveId and uploadToken" };
     const reason = typeof value.payload.reason === "string" ? value.payload.reason : "save";

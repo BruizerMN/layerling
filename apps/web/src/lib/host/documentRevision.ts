@@ -42,6 +42,8 @@ export interface SignatureParts {
   savedViews: string;
   cornerRulers: string;
   tape: string;
+  /** Linked objects: the update mode and the locations the person chose, when either was changed; absent otherwise. */
+  links?: string;
 }
 
 /** Everything that a saved file would hold (apart from the camera, selection and the project name, which the file name decides). */
@@ -57,6 +59,7 @@ export function documentSignature(parts: SignatureParts): string {
     parts.savedViews,
     parts.cornerRulers,
     parts.tape,
+    ...(parts.links ? [parts.links] : []),
   ].join("\u0001");
 }
 

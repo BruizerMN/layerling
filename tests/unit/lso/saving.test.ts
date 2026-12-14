@@ -10,7 +10,7 @@ import { withLinkedVersion } from "@/lib/lso/replace";
 import { exportLylProject, importLylProject, readLinkedFile, type LylProjectExportInput } from "@/lib/lylProject";
 import { DEFAULT_SNAP_GRID, DEFAULT_WORKPLANE_WORKSPACE } from "@/lib/workplaneSettings";
 import type { WorkplaneShape } from "@/types/layerling";
-import { DOC_A, instance, MASTER, version } from "./fixtures";
+import { DOC_A, instance, linkOf, MASTER, version } from "./fixtures";
 
 const box = (patch: Partial<WorkplaneShape> = {}): WorkplaneShape => ({ id: "box", name: "Box", kind: "box", color: "#d41721", x: 30, z: 0, elevation: 0, width: 10, depth: 10, height: 10, size: 10, rotation: 0, ...patch }) as WorkplaneShape;
 const identity = { documentId: MASTER, revisionId: "00000000-0000-4000-8000-0000000000a1" };
@@ -44,11 +44,12 @@ describe("saving linked objects", () => {
   it("comes back the same, with one version shared by its instances", async () => {
     const accepted = await v1();
     const shapes = [instance(accepted, { id: "a", origin: [1, 2, 3], rotation: 30, scale: 2 }), instance(accepted, { id: "b", multicolor: false, color: "#123456", mirrorX: true, locked: true }), box()];
-    const hints = { [DOC_A]: { relativePath: "../Window.hly" }, unused: { relativePath: "gone.hly" } };
+    const link = linkOf(accepted);
+    const hints = { [link]: { relativePath: "../Window.hly" }, unused: { relativePath: "gone.hly" } };
     const saved = await exportLylProject(input(shapes, { linkHints: hints, linkUpdateMode: "manual" }));
     const { project } = open(saved);
     expect(project.requiredFeatures).toEqual([LINKED_FEATURE]);
-    expect(project.links).toEqual({ [DOC_A]: hints[DOC_A] });
+    expect(project.links).toEqual({ [link]: { ...hints[link], documentId: DOC_A } });
     expect(assets(saved)).toEqual(["compiled-appearance", "compiled-geometry"]);
 
     const restored = await importLylProject(saved, { accept: "native" });
@@ -61,14 +62,15 @@ describe("saving linked objects", () => {
       for (const key of ["id", "kind", "x", "z", "elevation", "width", "depth", "height", "rotation", "mirrorX", "multicolor", "color", "locked"] as const) expect(now[key], key).toEqual(was[key]);
       expect(now.linked!.scale).toBe(was.linked!.scale);
     }
-    expect(restored.linkHints).toEqual({ [DOC_A]: hints[DOC_A] });
+    expect(restored.linkHints).toEqual({ [link]: hints[link] });
+    expect([a.linked!.link, b.linked!.link]).toEqual([link, link]);
     expect(restored.linkUpdateMode).toBe("manual");
   });
 
   it("writes only the versions the saved states use, and writes an older one again after Undo", async () => {
     const [old, next] = [await v1(), await v2()];
     const before = [instance(old, { id: "a" })];
-    const after = withLinkedVersion(before, DOC_A, next);
+    const after = withLinkedVersion(before, linkOf(old), next);
     const table = async (shapes: WorkplaneShape[]) => Object.values(open(await exportLylProject(input(shapes))).project.linkedVersions as Record<string, { revisionId: string }>).map((entry) => entry.revisionId);
     expect(await table(after)).toEqual([next.revisionId]);
     expect(await table(before)).toEqual([old.revisionId]);
@@ -89,6 +91,7 @@ describe("saving linked objects", () => {
 
   it.each([
     ["does not say it holds linked objects", (_f: Record<string, Uint8Array>, p: any) => { p.requiredFeatures = []; }],
+    ["does not say which linked file an object belongs to", (_f: Record<string, Uint8Array>, p: any) => { p.links = {}; }],
     ["names a version it does not describe", (_f: Record<string, Uint8Array>, p: any) => { p.linkedVersions = {}; }],
     ["has lost its colour asset", (f: Record<string, Uint8Array>, p: any) => { delete f[p.assets.find((a: any) => a.kind === "compiled-appearance").path]; }],
     ["has altered geometry", (f: Record<string, Uint8Array>, p: any) => { const path = p.assets.find((a: any) => a.kind === "compiled-geometry").path; f[path] = f[path].map((byte, i) => (i === 40 ? byte ^ 1 : byte)); }],

@@ -8,6 +8,7 @@
  */
 
 /** Triangle soup, three corners a triangle, in the linked document's frame (its own origin, millimetres). */
+/** Positions are relative to the version's `origin`, so their precision depends on the content's size, not on where it stands. */
 export type PublishedGeometry = { readonly positions: Float32Array; readonly normals: Float32Array };
 
 /** Linear RGB per corner, as the linked document displays it with its own colours. */
@@ -38,6 +39,8 @@ export type VersionRecord = {
   readonly bodies: readonly PublishedBody[];
   readonly dependencies: readonly Dependency[];
   readonly bounds: Bounds;
+  /** What the stored positions are relative to, in the linked document's frame, in full precision. */
+  readonly origin: readonly [number, number, number];
   /** The colouring rules the appearance was worked out under. */
   readonly algorithm: string;
   /** Earlier revisions of the linked document that this one came from, newest first, as the host recorded them. */
@@ -58,6 +61,7 @@ export class PublishedVersion implements VersionRecord {
   readonly bodies: readonly PublishedBody[];
   readonly dependencies: readonly Dependency[];
   readonly bounds: Bounds;
+  readonly origin: readonly [number, number, number];
   readonly algorithm: string;
   readonly ancestors: readonly string[];
 
@@ -73,6 +77,7 @@ export class PublishedVersion implements VersionRecord {
     this.bodies = record.bodies;
     this.dependencies = record.dependencies;
     this.bounds = record.bounds;
+    this.origin = record.origin;
     this.algorithm = record.algorithm;
     this.ancestors = record.ancestors;
     Object.freeze(this);
@@ -83,8 +88,8 @@ export class PublishedVersion implements VersionRecord {
   }
 
   record(): VersionRecord {
-    const { documentId, revisionId, designContentHash, publishedContentHash, bodies, dependencies, bounds, algorithm, ancestors } = this;
-    return { documentId, revisionId, designContentHash, publishedContentHash, bodies, dependencies, bounds, algorithm, ancestors };
+    const { documentId, revisionId, designContentHash, publishedContentHash, bodies, dependencies, bounds, origin, algorithm, ancestors } = this;
+    return { documentId, revisionId, designContentHash, publishedContentHash, bodies, dependencies, bounds, origin, algorithm, ancestors };
   }
 
   /**
@@ -99,6 +104,11 @@ export class PublishedVersion implements VersionRecord {
 
 /** The part of a shape that makes it a linked instance. Immutable: a change makes a new one. */
 export type LinkedReference = {
+  /**
+   * Which source relationship of this document the instance belongs to: a key of this document's own, not the linked
+   * document's identity. Two files can carry one identity; relinking between them changes this key, and so Undo does too.
+   */
+  readonly link: string;
   readonly version: PublishedVersion;
   /** Uniform scale, 1 = the size the linked document models it at. */
   readonly scale: number;

@@ -7,7 +7,7 @@ import { sourceOrigin } from "@/lib/lso/placement";
 import { withLinkedVersion } from "@/lib/lso/replace";
 import { canonicalizeShape } from "@/lib/workplaneShapes";
 import type { WorkplaneShape } from "@/types/layerling";
-import { DOC_A, instance, version } from "./fixtures";
+import { instance, linkOf, version } from "./fixtures";
 
 const corner = new THREE.Vector3();
 /** Every corner the view draws for these objects, in the document's frame. */
@@ -48,7 +48,7 @@ describe("where a linked object is", () => {
   it.each(poses)("keeps the linked document's origin, and everything that did not change, where it was: %s", async (_name, pose) => {
     const [old, next] = [await before(), await after()];
     const shape = instance(old, pose);
-    const [updated] = withLinkedVersion([shape], DOC_A, next);
+    const [updated] = withLinkedVersion([shape], linkOf(next), next);
     expect(updated.linked!.version).toBe(next);
     expect(sourceOrigin(updated, updated.linked!).distanceTo(sourceOrigin(shape, shape.linked!))).toBeLessThan(1e-6);
     const now = new Set(cloud(drawn([updated])));
@@ -97,7 +97,7 @@ describe("a bundle holding a linked object", () => {
     ["mirrored", { mirrorX: true, mirrorY: true, rotation: 90 }],
   ] as [string, Partial<WorkplaneShape>][])("takes an update with every other part where it was: %s", async (_name, pose) => {
     const group = await bundled(pose);
-    const [updated] = withLinkedVersion([group], DOC_A, await after());
+    const [updated] = withLinkedVersion([group], linkOf(await after()), await after());
     expect(updated).not.toBe(group);
     const now = new Set(cloud(drawn([updated])));
     for (const point of cloud(drawn([group]))) expect(now).toContain(point);
@@ -107,6 +107,6 @@ describe("a bundle holding a linked object", () => {
   it("leaves objects that hold no instance as the very same objects", async () => {
     const other = { id: "o", name: "Other", kind: "box", color: "#000000", x: 0, z: 0, width: 1, depth: 1, height: 1, size: 1, rotation: 0 } as WorkplaneShape;
     const shapes = [other];
-    expect(withLinkedVersion(shapes, DOC_A, await after())).toBe(shapes);
+    expect(withLinkedVersion(shapes, linkOf(await after()), await after())).toBe(shapes);
   });
 });

@@ -1,4 +1,4 @@
-import { LINKED_FEATURE, PUBLICATION_PATHS, designContentHash, hintsFor, readHints, readUpdateMode, versionKey, versionsIn, type LinkHints, type StoredVersion } from "@/lib/lso/stored";
+import { LINKED_FEATURE, PUBLICATION_PATHS, designContentHash, linksIn, readHints, readUpdateMode, versionKey, versionsIn, type LinkHints, type StoredLink, type StoredVersion } from "@/lib/lso/stored";
 import { PUBLISHED_SCHEMA, encodeAppearance, encodeGeometry, readVersion, type PublishedManifest } from "@/lib/lso/publication";
 import type { PublishedVersion } from "@/lib/lso/types";
 import type { UpdateMode } from "@/lib/lso/updates";
@@ -254,7 +254,7 @@ export type LylProjectDocumentV1 = {
   requiredFeatures?: string[];
   /** Only in a document that holds linked objects: their versions by local key, where the files were, and how they update. */
   linkedVersions?: Record<string, StoredVersion>;
-  links?: LinkHints;
+  links?: Record<string, StoredLink>;
   linkUpdateMode?: UpdateMode;
   createdWithVersion: string;
   metadata: {
@@ -904,6 +904,7 @@ async function serializeShapeNode(
   const definition: Record<string, unknown> = { ...baseDefinition };
   if (linked) {
     definition.linkedVersion = await versionKey(linked.version);
+    definition.linkKey = linked.link;
     definition.linkScale = linked.scale;
   }
   // Display edges are the largest part of a CAD object and stay identical across
@@ -1335,7 +1336,7 @@ export async function exportLylProject(input: LylProjectExportInput) {
     ...(attachmentRecords.length > 0 ? { attachments: attachmentRecords } : {}),
     ...(designFonts.length ? { fonts: designFonts } : {}),
     ...(visualGroups ? { visualGroups } : {}),
-    ...(linkedVersions.length ? { linkedVersions: linkedTable, links: hintsFor(linkedVersions, input.linkHints), linkUpdateMode: input.linkUpdateMode ?? "automatic" } : {}),
+    ...(linkedVersions.length ? { linkedVersions: linkedTable, links: linksIn(stateShapes, input.linkHints), linkUpdateMode: input.linkUpdateMode ?? "automatic" } : {}),
     editor: {
       workspace: normalizeWorkspaceSettings(input.workspace),
       snapGrid: normalizeSnapGrid(input.snapGrid),
@@ -2313,6 +2314,8 @@ async function validateDocumentAndAssets(raw: unknown, files: ArchiveFiles) {
       if (definition.kind === "linked" || definition.linkedVersion !== undefined) {
         const entry = typeof definition.linkedVersion === "string" && Object.prototype.hasOwnProperty.call(document.linkedVersions ?? {}, definition.linkedVersion) ? document.linkedVersions![definition.linkedVersion] : undefined;
         if (document.schema !== HLY_SCHEMA_ID || definition.kind !== "linked" || !entry || !(finiteNumber(definition.linkScale, `object '${objectId}'.linkScale`) > 0)) throw new Error(`Linked object '${objectId}' is not described completely`);
+        const link = typeof definition.linkKey === "string" && definition.linkKey.length <= 64 && Object.prototype.hasOwnProperty.call(document.links ?? {}, definition.linkKey) ? document.links![definition.linkKey] : undefined;
+        if (!link || link.documentId !== entry.documentId) throw new Error(`Linked object '${objectId}' does not say which linked file it belongs to`);
         if (!(document.requiredFeatures ?? []).includes(LINKED_FEATURE)) throw new Error("This document holds linked objects without saying so, and was not opened");
         if (assetById.get(entry.geometryAssetId)?.kind !== "compiled-geometry" || assetById.get(entry.appearanceAssetId)?.kind !== "compiled-appearance") throw new Error(`Linked object '${objectId}' is missing its saved shape or colour information`);
       }
@@ -2520,7 +2523,8 @@ async function restoreShapeFromNode(
   if (typeof definition.linkedVersion === "string") {
     const version = linkedVersionsOf.get(files)?.get(definition.linkedVersion);
     if (!version) throw new Error(`Linked object '${node.objectId}' is missing its saved version`);
-    definition.linked = { version, scale: definition.linkScale as number };
+    definition.linked = { link: definition.linkKey as string, version, scale: definition.linkScale as number };
+    delete definition.linkKey;
     delete definition.linkedVersion;
     delete definition.linkScale;
   }

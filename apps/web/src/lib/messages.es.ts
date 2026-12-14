@@ -2026,6 +2026,8 @@ export const MESSAGES_ES: Partial<Record<MessageKey, string>> = {
   "status.objectLocked": "Objeto bloqueado",
   "status.groupShapeLocked": "\"{name}\" has its shape locked: unlock it before editing its parts",
   "status.groupLocked": "Una pieza bloqueada no se puede agrupar ni atar. Desbloquéala con Ctrl+L, o bloquea solo su forma con Ctrl+Shift+L: esa pieza se puede seguir agrupando",
+  "status.linkedPasteKeptVersion": "Pasted. Linked objects show the version this document already uses.",
+  "status.linkedPasteCircle": "Not everything was pasted: a linked object would make this document link to itself.",
   "status.linkedObjectRefused": "{name} is a linked object: it can be moved, turned, mirrored, scaled evenly, recoloured and bundled. To change its shape, edit the linked document.",
   "status.shapeLockRefused": "La forma está bloqueada: se puede mover y girar, pero no cambiar (Ctrl+Mayús+L la desbloquea)",
   "status.shapeLockHeld": "«{name}» tiene la forma bloqueada: su tamaño, sus ajustes y su nombre se quedan como están",

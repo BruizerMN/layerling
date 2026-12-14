@@ -3204,7 +3204,7 @@ function addLinkedShape(group: THREE.Group, material: THREE.Material, shape: Wor
     const { foot } = versionBox(version);
     const source = version.geometry.positions;
     const positions = new Float32Array(source.length);
-    for (let index = 0; index < source.length; index += 1) positions[index] = source[index] - foot[index % 3];
+    for (let index = 0; index < source.length; index += 1) positions[index] = source[index] + (version.origin[index % 3] - foot[index % 3]);
     const built = new THREE.BufferGeometry();
     built.setAttribute("position", new THREE.BufferAttribute(positions, 3));
     built.setAttribute("normal", new THREE.BufferAttribute(version.geometry.normals.slice(), 3));
