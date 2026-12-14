@@ -1508,6 +1508,7 @@ export const MESSAGES_SL: Partial<Record<MessageKey, string>> = {
   "status.objectLocked": "Objekt zaklenjen",
   "status.groupShapeLocked": "\"{name}\" has its shape locked: unlock it before editing its parts",
   "status.groupLocked": "Zaklenjenega dela ni mogoče združiti v skupino ali povezati. Odkleni ga s Ctrl+L ali zakleni samo njegovo obliko s Ctrl+Shift+L: tak del je še vedno mogoče združiti",
+  "status.linkedObjectRefused": "{name} is a linked object: it can be moved, turned, mirrored, scaled evenly, recoloured and bundled. To change its shape, edit the linked document.",
   "status.shapeLockRefused": "Oblika je zaklenjena: lahko jo premikaš in vrtiš, ne moreš pa je spremeniti (Ctrl+Shift+L jo odklene)",
   "status.shapeLockHeld": "»{name}« ima zaklenjeno obliko: velikost, nastavitve in ime ostanejo, kot so",
   "status.selectOneSolid": "Izberi eno trdno telo: {kind}",

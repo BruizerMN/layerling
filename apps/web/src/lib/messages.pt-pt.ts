@@ -1855,6 +1855,7 @@ export const MESSAGES_PT_PT: Partial<Record<MessageKey, string>> = {
   "status.shapeLockOff": "Forma desbloqueada",
   "status.objectLocked": "Objeto bloqueado",
   "status.groupShapeLocked": "\"{name}\" has its shape locked: unlock it before editing its parts",
+  "status.linkedObjectRefused": "{name} is a linked object: it can be moved, turned, mirrored, scaled evenly, recoloured and bundled. To change its shape, edit the linked document.",
   "status.shapeLockRefused": "A forma está bloqueada: pode ser movida e rodada, mas não alterada (Ctrl+Shift+L desbloqueia-a)",
   "status.shapeLockHeld": "A forma de \"{name}\" está bloqueada: o tamanho, as definições e o nome mantêm-se",
   "status.selectionToHole": "Seleção transformada numa forma de corte",

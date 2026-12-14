@@ -1985,6 +1985,7 @@ export const MESSAGES_PL: Partial<Record<MessageKey, string>> = {
   "status.objectLocked": "Obiekt zablokowany",
   "status.groupShapeLocked": "\"{name}\" has its shape locked: unlock it before editing its parts",
   "status.groupLocked": "Zablokowanej części nie można grupować ani wiązać. Odblokuj ją skrótem Ctrl+L albo zablokuj tylko jej kształt skrótem Ctrl+Shift+L: taką część nadal można grupować",
+  "status.linkedObjectRefused": "{name} is a linked object: it can be moved, turned, mirrored, scaled evenly, recoloured and bundled. To change its shape, edit the linked document.",
   "status.shapeLockRefused": "Kształt jest zablokowany: można go przesuwać i obracać, ale nie zmieniać (Ctrl+Shift+L go odblokowuje)",
   "status.shapeLockHeld": "„{name}” ma zablokowany kształt: rozmiar, ustawienia i nazwa pozostają bez zmian",
   "status.selectionToHole": "Zaznaczenie zmienione w otwór",

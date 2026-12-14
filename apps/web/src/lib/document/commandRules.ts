@@ -6,6 +6,7 @@
  * Plain TypeScript. These are the rules the editor already has, gathered where every converted command passes; none of
  * them is wider than before.
  */
+import { linkedEditRefused } from "@/lib/lso/rules";
 import { plateCenterX, plateCount, plateOfShape, shapeMovedAlongX } from "@/lib/buildPlates";
 import { prepareContextCommit } from "@/lib/editingContext";
 import { honeycombUpgradeHolds } from "@/lib/honeycombUpgrade";
@@ -222,7 +223,7 @@ export type EditReview =
   | { outcome: "apply" }
   | { outcome: "refused"; reason: "context" }
   | { outcome: "refused"; reason: "replaceLocked" | "replaceHeld" | "replaceInvalid"; shape?: WorkplaneShape }
-  | { outcome: "refused"; reason: "shapeLock" | "objectLock" | "removeLocked" | "removeHeld"; shape: WorkplaneShape }
+  | { outcome: "refused"; reason: "shapeLock" | "objectLock" | "removeLocked" | "removeHeld" | "linked"; shape: WorkplaneShape }
   | { outcome: "refused"; reason: "plateLocked"; shape: WorkplaneShape; plate: number };
 
 /**
@@ -253,6 +254,8 @@ export function reviewEdit(
     const unlocked = locksTakenOff(current, judged);
     if (unlocked) return { outcome: "refused", reason: unlocked.shapeLocked && !unlocked.locked ? "shapeLock" : "objectLock", shape: unlocked };
   }
+  const linked = linkedEditRefused(current, prepared.shapes);
+  if (linked) return { outcome: "refused", reason: "linked", shape: linked };
   const held = shapeLockBroken(current as WorkplaneShape[], options.upgrade ? judged : prepared.shapes);
   if (held) return { outcome: "refused", reason: "shapeLock", shape: held };
   const locked = objectLockBroken(current, judged);

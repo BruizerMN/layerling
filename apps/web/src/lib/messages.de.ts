@@ -2023,6 +2023,7 @@ export const MESSAGES_DE: Record<MessageKey, string> = {
   "status.objectLocked": "Objekt gesperrt",
   "status.groupShapeLocked": "\"{name}\" has its shape locked: unlock it before editing its parts",
   "status.groupLocked": "Ein gesperrtes Teil lässt sich nicht gruppieren oder bündeln. Entsperre es mit Strg+L oder sperre nur seine Form mit Strg+Umschalt+L: dieses Teil lässt sich weiter gruppieren",
+  "status.linkedObjectRefused": "{name} is a linked object: it can be moved, turned, mirrored, scaled evenly, recoloured and bundled. To change its shape, edit the linked document.",
   "status.shapeLockRefused": "Die Form ist gesperrt: Sie lässt sich verschieben und drehen, aber nicht ändern (Strg+Umschalt+L entsperrt sie)",
   "status.shapeLockHeld": "Bei „{name}“ ist die Form gesperrt: Größe, Einstellungen und Name bleiben, wie sie sind",
   "status.selectionToHole": "Auswahl ist jetzt eine Aussparung",

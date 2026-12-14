@@ -1,3 +1,4 @@
+import { normalizeLinked } from "@/lib/lso/rules";
 import { createLocalId } from "@/lib/localIds";
 import { repairClampedMeshBase } from "@/lib/importedMeshBase";
 import { fieldFormulasEqual } from "@/lib/fieldFormulas";
@@ -594,7 +595,7 @@ export function normalizeGroupResize(value: unknown): GroupResizeMode | undefine
 }
 
 export function canonicalizeShape(unrepaired: WorkplaneShape): WorkplaneShape {
-  const shape = repairClampedMeshBase(unrepaired);
+  const shape = normalizeLinked(repairClampedMeshBase(unrepaired));
   const next: WorkplaneShape = {
     ...shape,
     rotation: cleanRotationDegrees(shape.rotation ?? 0),

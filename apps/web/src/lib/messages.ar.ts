@@ -2028,6 +2028,7 @@ export const MESSAGES_AR: Partial<Record<MessageKey, string>> = {
   "status.objectLocked": "الجسم مقفل",
   "status.groupShapeLocked": "\"{name}\" has its shape locked: unlock it before editing its parts",
   "status.groupLocked": "لا يمكن تجميع جزء مقفل أو حزمه. ألغِ قفله بـ Ctrl+L، أو اقفل شكله فقط بـ Ctrl+Shift+L: يبقى هذا الجزء قابلاً للتجميع",
+  "status.linkedObjectRefused": "{name} is a linked object: it can be moved, turned, mirrored, scaled evenly, recoloured and bundled. To change its shape, edit the linked document.",
   "status.shapeLockRefused": "الشكل مقفل: يمكن تحريكه وتدويره، لكن لا يمكن تغييره (Ctrl+Shift+L يفك القفل)",
   "status.shapeLockHeld": "شكل \"{name}\" مقفل: يبقى حجمه وإعداداته واسمه كما هي",
   "status.selectionToHole": "تم تغيير التحديد إلى ثقب",

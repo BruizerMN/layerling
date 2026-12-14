@@ -2024,6 +2024,7 @@ export const MESSAGES_EN = {
   "status.objectLocked": "Object locked",
   "status.groupShapeLocked": "\"{name}\" has its shape locked: unlock it before editing its parts",
   "status.groupLocked": "A locked part can't be grouped or bundled. Unlock it with Ctrl+L, or lock only its shape with Ctrl+Shift+L: that part can still be grouped",
+  "status.linkedObjectRefused": "{name} is a linked object: it can be moved, turned, mirrored, scaled evenly, recoloured and bundled. To change its shape, edit the linked document.",
   "status.shapeLockRefused": "The shape is locked: it can be moved and turned, but not changed (Ctrl+Shift+L unlocks it)",
   "status.shapeLockHeld": "\"{name}\" has its shape locked: its size, settings and name stay as they are",
   "status.selectionToHole": "Changed selection to hole",

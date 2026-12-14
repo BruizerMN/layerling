@@ -1,4 +1,5 @@
 "use client";
+import { linkedEditRefused } from "@/lib/lso/rules";
 import { type GroupHoleChange, withHoleDiameters } from "@/lib/groupHoles";
 import { watchAutoTitles } from "@/lib/autoButtonTitles";
 import { deleteSketchDraft, loadSketchDraft, saveSketchDraft, sketchHasWork, type SketchDraft } from "@/lib/sketchDraftStore";
@@ -6017,6 +6018,8 @@ export function LayerlingEditor({
     }
     const held = shapeLockBroken(shapesRef.current, allowed);
     if (held) return refuse(t("status.shapeLockHeld", { name: displayShapeName(held) }));
+    const linked = linkedEditRefused(shapesRef.current, allowed);
+    if (linked) return refuse(t("status.linkedObjectRefused", { name: displayShapeName(linked) }));
     editSessions.write(() => setShapes(allowed));
     if (groupSessionRef.current) sessionEditedRef.current = true;
     return true;
@@ -6062,6 +6065,14 @@ export function LayerlingEditor({
           markCommit(false);
           return false;
         }
+      }
+      // A Linked Smart Object is never turned into geometry of this document, whatever tool got this far (lib/lso/rules.ts).
+      const linked = linkedEditRefused(shapesRef.current, canonicalNext);
+      if (linked) {
+        lastCommitRefusalRef.current = t("status.linkedObjectRefused", { name: displayShapeName(linked) });
+        setNotice(lastCommitRefusalRef.current, true);
+        markCommit(false);
+        return false;
       }
       // Build 0150, L1-3, L1-4: a change that passed every check ends what is in progress FIRST (a drag, a field, a held
       // key): that work is one step, this change another. Refused or empty commits end nothing. What follows is worked
@@ -6188,6 +6199,7 @@ export function LayerlingEditor({
       if (review.reason === "context") return refuse(t("status.contextProtected"), true);
       if (review.reason === "replaceLocked") return refuse(t("status.objectLocked"));
       if (review.reason === "replaceHeld") return refuse(t("status.shapeLockRefused"));
+      if (review.reason === "linked") return refuse(t("status.linkedObjectRefused", { name: displayShapeName(review.shape) }), true);
       if (review.reason === "replaceInvalid") return refuse(plan.staleMessage ?? t("status.groupChanged"));
       if (review.reason === "removeHeld") return refuse(t("status.shapeLockRefused"));
       return refuse(review.reason === "shapeLock" ? t("status.shapeLockHeld", { name: displayShapeName(review.shape) }) : t("status.objectLocked"));
