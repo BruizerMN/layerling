@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /*
  * The colour picker's continuous change (I1) in the real editor, together with the person's order (U1): a whole drag of the
- * Colors panel is one Undo step, Undo during it is refused like any held drag, a command asked for during it does not overtake it, and nothing stays held afterwards.
+ * Colors panel is one Undo step, Undo during it ends it as one step, a command asked for during it does not overtake it, and nothing stays held afterwards.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, box } from "./harness";
@@ -82,14 +82,14 @@ describe.each([["one object", ["A"]], ["a multiple selection", ["A", "B"]]] as c
     expect(await colours()).toEqual(START);
   });
 
-  it("Undo asked for during the drag is refused, as for any held drag; the drag goes on and is still one step", async () => {
+  it("Undo asked for during the drag ends it where it is (undoing nothing yet); the next Undo takes back the whole drag", async () => {
     await open();
     await drag([...ids]);
     await app.undo();
     expect(await colours()).toEqual(changed("#00ff00"));
-    expect((await app.ack(colour([...ids], "change", "#0000ff"))).status).toBe("applied");
-    await app.ack(colour([...ids], "end"));
+    expect((await app.ack(colour([...ids], "change", "#0000ff"))).status).toBe("interrupted");
     await app.settle(300);
+    expect(await colours()).toEqual(changed("#00ff00"));
     await app.undo();
     expect(await colours()).toEqual(START);
     app.rename("C", "Free"); // nothing is left holding the document
