@@ -1,4 +1,5 @@
 
+import { partColorCache } from "@/lib/partColor/contentCache";
 import type { DimmingRegistry } from "@/components/workplane/viewportDimming";
 import type { DimmingPresentation } from "@/lib/surroundings";
 import { Axis3d, Crosshair, Eye, EyeOff, Maximize2, MousePointer2, Plus, Rows3, X } from "lucide-react";
@@ -2632,6 +2633,7 @@ export function disposeObject(object: THREE.Object3D) {
     const mesh = child as THREE.Mesh | THREE.LineSegments;
     if ("geometry" in mesh && mesh.geometry) {
       releaseSharedShapeGeometry(mesh);
+      partColorCache.unpin(mesh);
       if (!mesh.geometry.userData.cached) {
         if ((mesh.geometry as THREE.BufferGeometry & { boundsTree?: unknown }).boundsTree) {
           disposeBoundsTree.call(mesh.geometry);

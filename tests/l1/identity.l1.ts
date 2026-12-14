@@ -18,7 +18,7 @@ import manifoldModule from "manifold-3d";
 import * as THREE from "three";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App, box } from "./harness";
-import { getPartColoredMeshGeometry, rebuildShapes } from "@/components/workplane/viewportShapeObjects";
+import { getPartColoredMeshGeometry, partColoredGeometryCache, rebuildShapes } from "@/components/workplane/viewportShapeObjects";
 import type { ThreeState } from "@/components/workplane/ViewportOverlays";
 import { buildGroupedShapeFromSelection } from "@/lib/editorBooleans";
 import { rememberManifoldRuntime } from "@/lib/manifoldHandle";
@@ -143,6 +143,8 @@ describe("A2: ordinary commits leave every unchanged group, at every depth, the 
     const view = viewState();
     rebuildShapes(view, state().shapes, []);
     const coloured = new Map(MULTICOLOR.map((name) => [name, getPartColoredMeshGeometry(byName(name))]));
+    // What the per-object colour cache is keyed by: each group's own mesh and parts array.
+    const keys = new Map(MULTICOLOR.map((name) => [name, [byName(name).importedMesh, byName(name).groupedShapes] as const]));
     const x = byName("X").id;
     const act = [
       () => app.inspector(x, "positionX", "setValue", { text: "210" }),
@@ -160,7 +162,13 @@ describe("A2: ordinary commits leave every unchanged group, at every depth, the 
       expect(state().shapes.filter((shape) => shape.id !== x).every((shape) => objectsBefore.includes(shape))).toBe(true);
       expect(rebuiltBy(view, state().shapes).filter((id) => id !== x)).toEqual([]);
     }
-    for (const name of MULTICOLOR) expect(getPartColoredMeshGeometry(byName(name)), name).toBe(coloured.get(name));
+    // The same colours, and by the same keys. The keys are asked for by themselves because the content cache under the
+    // per-object one would give a copy the same colours too.
+    for (const name of MULTICOLOR) {
+      expect(byName(name).importedMesh, name).toBe(keys.get(name)![0]);
+      expect(byName(name).groupedShapes, name).toBe(keys.get(name)![1]);
+      expect(getPartColoredMeshGeometry(byName(name)), name).toBe(coloured.get(name));
+    }
   });
 
   it("Lock and Unlock of everything (each group a new object) keep every parts array and mesh", async () => {
@@ -179,14 +187,20 @@ describe("A2: ordinary commits leave every unchanged group, at every depth, the 
     const view = viewState();
     rebuildShapes(view, state().shapes, []);
     const copied = preA2(state().shapes);
+    // The per-object cache knows the originals and nothing of a copied parts array. Asked before the view is built from the
+    // copies. (The content cache under it may well give them the same colours back.)
+    const known = (shape: WorkplaneShape) => partColoredGeometryCache.get(shape.importedMesh!)?.has(shape.groupedShapes!) ?? false;
+    for (const name of ["A", "B"]) {
+      expect(known(byName(name)), name).toBe(true);
+      expect(known(copied.find((shape) => shape.name === name)!), name).toBe(false);
+    }
     const reported = violations(before, identities(copied));
     for (const name of ["A", "B", "C", "D", "E"]) expect(reported, name).toContain(`${name}: parts array`);
     // The view builds what is shown: E is hidden (its arrays are still reported above).
     expect(rebuiltBy(view, copied).sort()).toEqual(expect.arrayContaining(["A", "B", "D"].map((name) => byName(name).id)));
-    // The groups the view colours by a probe (a bundle is drawn by its parts and has none): a copied parts array misses the cache.
+    // The groups the view colours by a probe (a bundle is drawn by its parts and has none): the originals checked above are among them.
     const probed = MULTICOLOR.filter((name) => getPartColoredMeshGeometry(byName(name)) !== null);
     expect(probed).toEqual(expect.arrayContaining(["A", "B"]));
-    for (const name of probed) expect(getPartColoredMeshGeometry(copied.find((shape) => shape.name === name)!), name).not.toBe(getPartColoredMeshGeometry(byName(name)));
   });
 });
 

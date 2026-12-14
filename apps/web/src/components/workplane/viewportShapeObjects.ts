@@ -2,8 +2,15 @@
 
 import { DimmingRegistry } from "@/components/workplane/viewportDimming";
 import * as THREE from "three";
-import { acceleratedRaycast, computeBoundsTree, disposeBoundsTree } from "three-mesh-bvh";
+import { acceleratedRaycast } from "three-mesh-bvh";
 import { groupDisplayMergeable, groupShowsPartColors } from "@/lib/groupColors";
+import { partColorCache } from "@/lib/partColor/contentCache";
+import { partColorKey, partFontStamp, type PartColorEnvironment } from "@/lib/partColor/contentKey";
+import { colorByOwnership } from "@/lib/partColor/ownership";
+import { geometryFromOutput, copyOfAttribute, sourceData, type ColourInput, type SourceData } from "@/lib/partColor/job";
+import { pageColourWorker, slicedRunner, workerRunner, type RunnerFactory } from "@/lib/partColor/runners";
+import { ColourScheduler, type ColourTarget } from "@/lib/partColor/scheduler";
+import { colourSourceParts, partColorSolids, sourceSurfaces, type PartObjects } from "@/lib/partColor/sources";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
@@ -42,7 +49,7 @@ import { createThreadGeometry } from "@/lib/threadGeometry";
 import { createSpringGeometry } from "@/lib/springGeometry";
 import { textDisplayGeometry } from "@/lib/textFill";
 import { loadedManifoldRuntime, manifoldRevision, requestManifoldRuntime } from "@/lib/manifoldHandle";
-import { buildGroupDisplayMesh, restoreGroupedChildren } from "@/lib/editorBooleans";
+import { buildGroupDisplayMesh } from "@/lib/editorBooleans";
 import { boundsForShapesOfVertices } from "@/lib/editorMeshCore";
 import { customFontRevision, customFontRevisionSnapshot } from "@/lib/textFonts";
 import { rulerTicks } from "@/lib/rulerDimensions";
@@ -124,7 +131,7 @@ function groupDisplayKey(shape: WorkplaneShape) {
 }
 
 function partColorsReady(mesh: GroupDisplayMesh, parts: WorkplaneShape[] | undefined) {
-  return !parts || mesh.triangleCount > PART_COLOR_TRIANGLE_LIMIT || Boolean(partColoredGeometryCache.get(mesh)?.has(parts));
+  return !parts || mesh.triangleCount > PART_COLOR_TRIANGLE_LIMIT || Boolean(partColoredGeometryCache.get(mesh)?.has(parts) && coloursCurrent(parts));
 }
 
 function scheduleGroupMerge(shape: WorkplaneShape, key: string) {
@@ -149,7 +156,10 @@ function mergeNextGroup() {
   const known = displayGroupMeshes.get(id);
   const mesh = known?.key === key ? known.mesh : buildGroupDisplayMesh(shape);
   // The part colours are the slow half: worked out here as well, not while the group is drawn.
-  if (mesh && groupShowsPartColors(shape)) getPartColoredMeshGeometry({ ...shape, importedMesh: mesh });
+  if (mesh && groupShowsPartColors(shape)) {
+    if (!asyncPartColors) getPartColoredMeshGeometry({ ...shape, importedMesh: mesh });
+    else if (readyPartColors({ ...shape, importedMesh: mesh }) === undefined) requestDisplayColours(shape, mesh);
+  }
   displayGroupMeshes.delete(id);
   displayGroupMeshes.set(id, { key, mesh, round: ++groupDisplayRound });
   while (displayGroupMeshes.size > DISPLAY_GROUP_MESH_LIMIT) {
@@ -167,7 +177,42 @@ export function flushGroupDisplayMerges() {
   while (mergeNextGroup()) { /* next group */ }
 }
 
+/** Set while the colouring builds its sources: what a source looks like must not depend on what the view has ready. */
+let buildingColourSources = false;
+const colourSourceMeshes = new WeakMap<WorkplaneShape, GroupDisplayMesh | null>();
+
+const unlocked = (group: WorkplaneShape): WorkplaneShape => ({ ...group, groupedShapes: group.groupedShapes?.map((part) => ({ ...part, locked: undefined })) });
+/** A plain group in one colour, which as a colour source is the one solid its parts make. A lock changes no geometry. */
+const isUnionSource = (group: WorkplaneShape) => !groupShowsPartColors(group) && groupDisplayMergeable(unlocked(group));
+
+/**
+ * Build 0135 left a plain group among the sources drawn from its separate parts until its display merge happened to be
+ * ready, and from the merged body afterwards. The group is one solid: it is probed as the union of its parts, made
+ * here and now, with the operands in list order (ids play no part). Where the union cannot be made, the separate parts
+ * stay, as in the view.
+ */
+function colourSourceMesh(group: WorkplaneShape): GroupDisplayMesh | null {
+  if (!loadedManifoldRuntime() || !isUnionSource(group)) return null;
+  let mesh = colourSourceMeshes.get(group);
+  if (mesh === undefined) {
+    const inListOrder = unlocked(group);
+    inListOrder.groupedShapes = inListOrder.groupedShapes!.map((part, index) => ({ ...part, id: String(index).padStart(6, "0") }));
+    mesh = buildGroupDisplayMesh(inListOrder);
+    colourSourceMeshes.set(group, mesh);
+  }
+  return mesh;
+}
+
+/** Whether a source of these parts looks different before the geometry kernel is there. */
+function partsNeedKernel(parts: WorkplaneShape[]): boolean {
+  return parts.some((part) => (
+    part.kind === "text" || part.kind === "gridfinity" || Boolean(part.paint?.length)
+    || Boolean(part.groupedShapes?.length && (isUnionSource(part) || partsNeedKernel(part.groupedShapes)))
+  ));
+}
+
 function displayMeshForGroup(shape: WorkplaneShape): GroupDisplayMesh | null {
+  if (buildingColourSources) return colourSourceMesh(shape);
   if (!loadedManifoldRuntime()) {
     // Asking for the kernel can throw where it cannot be fetched (no window, as in a unit test): the group stays drawn
     // as separate parts, as it is until the kernel arrives.
@@ -184,7 +229,7 @@ function displayMeshForGroup(shape: WorkplaneShape): GroupDisplayMesh | null {
   if (!known.mesh) return null;
   // Multicolor switched on after the merge: the separate parts show the colours until they are worked out.
   if (groupShowsPartColors(shape) && !partColorsReady(known.mesh, shape.groupedShapes)) {
-    scheduleGroupMerge(shape, key);
+    if (!displayColoursOnTheWay(known.mesh, shape.groupedShapes!)) scheduleGroupMerge(shape, key);
     return null;
   }
   return known.mesh;
@@ -222,7 +267,7 @@ export function groupDisplayStatus(shape: WorkplaneShape): GroupDisplayStatus {
   }
   if (!known.mesh) return "unavailable";
   if (groupShowsPartColors(shape) && !partColorsReady(known.mesh, parts)) {
-    scheduleGroupMerge(shape, key);
+    if (!displayColoursOnTheWay(known.mesh, parts)) scheduleGroupMerge(shape, key);
     return "pending";
   }
   return "ready";
@@ -736,6 +781,10 @@ export function shapeGeometrySignature(shape: WorkplaneShape): string {
       mesh: shapeResourceId(shape.importedMesh),
       // A cut group in its parts' colours carries them in the geometry.
       partColors: !shape.hole && groupShowsPartColors(shape) ? shapeResourceId(shape.groupedShapes) : 0,
+      partColorKernel: !shape.hole && groupShowsPartColors(shape) && partsNeedKernel(shape.groupedShapes ?? []) ? manifoldRevision() : undefined,
+      // Text among the sources: the object is built again when a font or its letters arrive, as a text shape is.
+      partColorFonts: !shape.hole && groupShowsPartColors(shape) && partsNeedKernel(shape.groupedShapes ?? []) ? partFontStamp(shape.groupedShapes ?? []) : undefined,
+      partColorRound: asyncPartColors && shape.groupedShapes ? colourRounds.get(shape.groupedShapes) : undefined,
       taper,
       deform,
       preserve: preservesEdgeTreatmentSize(shape)
@@ -1375,6 +1424,17 @@ export function applyDimming(state: ThreeState) {
   state.needsRender = true;
 }
 
+/** An object the view shows: its colours may arrive later (when the switch is on). */
+function createForView(...args: Parameters<typeof createShapeObject>) {
+  const outer = drawingForView;
+  drawingForView = true;
+  try {
+    return createShapeObject(...args);
+  } finally {
+    drawingForView = outer;
+  }
+}
+
 export function rebuildShapes(
   state: ThreeState | null,
   shapes: WorkplaneShape[],
@@ -1390,13 +1450,17 @@ export function rebuildShapes(
   if (state.presentationShapes?.length) shapes = [...shapes, ...state.presentationShapes];
   const selected = new Set(selectedIds);
   const visibleShapes = shapes.filter((shape) => !shape.hidden);
+  if (asyncPartColors) {
+    colourView = { camera: (state as { camera?: THREE.Camera }).camera ?? null, selected };
+    releaseGoneDisplayColours(visibleShapes);
+  }
 
   if (useOfficialModifierRendering) {
     disposeChildren(state.shapeLayer);
     state.shapeRecords.clear();
     state.officialShapeLayerActive = true;
     visibleShapes.forEach((shape) => {
-      const object = createShapeObject(shape, selected.has(shape.id), () => {
+      const object = createForView(shape, selected.has(shape.id), () => {
         state.needsRender = true;
       }, false);
       state.shapeLayer.add(object);
@@ -1438,7 +1502,7 @@ export function rebuildShapes(
     }
 
     if (!record) {
-      const object = createShapeObject(shape, selectedShape, () => {
+      const object = createForView(shape, selectedShape, () => {
         state.needsRender = true;
       });
       state.shapeLayer.add(object);
@@ -2618,10 +2682,13 @@ export function createShapeObject(
     case "mesh":
       if (shape.importedMesh) {
         const preserveEdgeSize = preservesEdgeTreatmentSize(shape);
-        const partColored = !preserveEdgeSize && !shape.hole && groupShowsPartColors(shape) ? getPartColoredMeshGeometry(shape) : null;
+        const wantsColors = !preserveEdgeSize && !shape.hole && groupShowsPartColors(shape);
+        const mayWait = asyncPartColors && drawingForView && !buildingColourSources;
+        const found = !wantsColors ? null : mayWait ? readyPartColors(shape) : getPartColoredMeshGeometry(shape);
+        const partColored = found ?? null;
         addMesh(
           group,
-          partColored ?? (preserveEdgeSize ? getPreservedImportedMeshGeometry(shape) : getImportedMeshGeometry(shape.importedMesh)),
+          partColored ?? (preserveEdgeSize ? getPreservedImportedMeshGeometry(shape) : (found === undefined ? waitingBodyGeometry(getImportedMeshGeometry(shape.importedMesh)) : getImportedMeshGeometry(shape.importedMesh))),
           partColored ? sharedShapeMaterial(shape, true) : material,
           shape,
           undefined,
@@ -2632,6 +2699,7 @@ export function createShapeObject(
             depth / Math.max(0.001, shape.importedMesh.baseDepth),
           ),
         );
+        if (found === undefined) requestPartColors(shape, group.children.find((child) => child.userData.shapeSurface)!);
       } else {
         addMesh(group, sharedShapeGeometry(geometryCacheKey, () => new THREE.BoxGeometry(size, Math.max(3, height * 0.35), size * 0.72)), material, shape);
       }
@@ -3113,6 +3181,7 @@ export function addMesh(
   const mesh = new THREE.Mesh(prepared, material);
   mesh.userData.shapeSurface = true;
   retainSharedShapeGeometry(mesh, prepared);
+  partColorCache.pin(mesh, prepared);
   retainSharedShapeMaterials(mesh, material);
   if (group.userData.acceleratedPicking !== false) {
     if (shape.edgeTreatments?.length) enableLazyMeshPicking(mesh, prepared);
@@ -3245,7 +3314,223 @@ export function getPreservedImportedMeshGeometry(shape: WorkplaneShape) {
 // Per mesh and per set of parts; a moved or resized group reuses the colours.
 export const partColoredGeometryCache = new WeakMap<object, WeakMap<object, THREE.BufferGeometry | null>>();
 export const PART_COLOR_TRIANGLE_LIMIT = 300_000;
-export const PART_COLOR_PROBE_DIRECTION = new THREE.Vector3(0.5774, 0.5773, 0.5775).normalize();
+
+/*
+ * Colouring away from the draw (MC-2), ON by default. An object whose colours are not known yet is drawn in its group
+ * colour and the colours are worked out by lib/partColor/scheduler.ts; when they arrive the view is asked to draw again,
+ * and the object asks for what its present content needs. Only the view's own objects wait like this: everything else
+ * (the colour sources among them, exports, tests of the colouring) is computed on the spot.
+ *
+ * A diagnostic escape hatch, to be removed after one release: the storage key below set to "1" (or "true", which is how
+ * a host hands on a boolean preference) colours during the draw again, as before. It is read once, when the page loads.
+ * Where there is no Worker at all the page also colours during the draw; a Worker that fails to start or dies is another
+ * matter and is handled by the queue, which then works in slices on the page's own thread.
+ */
+const SYNCHRONOUS_PART_COLORS_KEY = "layerling.partColors.synchronous";
+let asyncPartColors = (() => {
+  if (typeof Worker === "undefined") return false;
+  try {
+    const off = globalThis.localStorage?.getItem(SYNCHRONOUS_PART_COLORS_KEY);
+    return off !== "1" && off !== "true";
+  } catch {
+    return true;
+  }
+})();
+let colourRunners: { runner: RunnerFactory; fallback: RunnerFactory; timeoutMs?: number; onTiming?: ColourScheduler["onTiming"] } = { runner: workerRunner(pageColourWorker), fallback: slicedRunner() };
+let colourScheduler: ColourScheduler | null = null;
+/** Set while the view builds the objects it shows. */
+let drawingForView = false;
+let colourView: { camera: THREE.Camera | null; selected: Set<string> } = { camera: null, selected: new Set() };
+let colourDocument: () => string = () => "";
+const colourRounds = new WeakMap<object, number>();
+let colourRound = 0;
+/** Plain groups whose display merge is made and whose colours are on the way, by group id. */
+const displayColourHolders = new Map<string, object>();
+const awaitingDisplayColours = new WeakMap<object, WeakSet<object>>();
+
+function scheduler() {
+  if (!colourScheduler) {
+    colourScheduler = new ColourScheduler({ cache: partColorCache, ...colourRunners });
+    colourScheduler.onTiming = colourRunners.onTiming ?? null;
+    partColorCache.onRelease = (holder) => colourScheduler?.release(holder);
+  }
+  return colourScheduler;
+}
+
+/** Sets the mode, and in tests the runners to use. Turning it off gives up whatever is waiting. */
+export function configureAsyncPartColors(options: { enabled: boolean; runner?: RunnerFactory; fallback?: RunnerFactory; timeoutMs?: number; onTiming?: ColourScheduler["onTiming"] }) {
+  colourScheduler?.dispose();
+  colourScheduler = null;
+  partColorCache.onRelease = null;
+  displayColourHolders.clear();
+  asyncPartColors = options.enabled;
+  colourRunners = { runner: options.runner ?? workerRunner(pageColourWorker), fallback: options.fallback ?? slicedRunner(), timeoutMs: options.timeoutMs, onTiming: options.onTiming };
+}
+
+/** Names the document on show, so that a result asked for under another one is not delivered. */
+export function setPartColorDocument(name: () => string) {
+  // Only the step from "no document named yet" to a name can give a target one: a later naming (another store, a remount) never does.
+  const wasUnnamed = colourDocument() === "";
+  colourDocument = name;
+  if (wasUnnamed) colourScheduler?.adoptDocument(name());
+}
+
+const storeNames = new WeakMap<object, number>();
+let storeCount = 0;
+/** The same, from a document store: which store it is and how many times its document has been replaced. */
+export function setPartColorDocumentStore(store: { readonly replacements: number }) {
+  if (!storeNames.has(store)) storeNames.set(store, (storeCount += 1));
+  setPartColorDocument(() => `${storeNames.get(store)}:${store.replacements}`);
+}
+
+export function asyncPartColorStats() {
+  return colourScheduler?.stats() ?? null;
+}
+
+/** How colouring is going, as numbers: for diagnosis and for checking a built application. Changes nothing. */
+export function partColorDiagnostics() {
+  return { enabled: asyncPartColors, queue: asyncPartColorStats(), cache: partColorCache.stats() };
+}
+declare global {
+  interface Window {
+    layerlingPartColorDiagnostics?: typeof partColorDiagnostics;
+  }
+}
+if (typeof window !== "undefined") window.layerlingPartColorDiagnostics = partColorDiagnostics;
+
+/** The input of one colouring as copies, made source by source. */
+export function* colourInputSteps(mesh: NonNullable<WorkplaneShape["importedMesh"]>, parts: WorkplaneShape[]): Generator<void, ColourInput | null> {
+  const sources: SourceData[] = [];
+  for (const entry of colourSourceParts(parts)) {
+    for (const surface of sourceSurfaces(entry, partObjects)) sources.push(sourceData(surface));
+    yield;
+  }
+  if (!sources.length) return null;
+  const base = getImportedMeshGeometry(mesh);
+  return { positions: copyOfAttribute(base, "position")!, normals: copyOfAttribute(base, "normal"), offsetY: lowestY(mesh.positions), sources };
+}
+
+function colourPriority(object: THREE.Object3D | null, shapeId: string) {
+  if (colourView.selected.has(shapeId)) return 0;
+  const camera = colourView.camera;
+  const geometry = (object as THREE.Mesh | null)?.geometry;
+  if (!camera || !object || !geometry) return 1;
+  if (!geometry.boundingSphere) geometry.computeBoundingSphere();
+  object.updateWorldMatrix(true, false);
+  camera.updateMatrixWorld();
+  const frustum = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+  return frustum.intersectsSphere(geometry.boundingSphere!.clone().applyMatrix4(object.matrixWorld)) ? 1 : 2;
+}
+
+/**
+ * The fonts under which the colours kept for these parts were worked out. A colouring is kept by the identity of its
+ * objects, which a font arriving does not change, so it has to be told apart some other way.
+ */
+const colourStamps = new WeakMap<object, string>();
+const stampOf = (parts: WorkplaneShape[]) => (partsNeedKernel(parts) ? partFontStamp(parts) : "");
+/** Whether colours kept for these parts were worked out under the fonts there are now. */
+const coloursCurrent = (parts: WorkplaneShape[]) => colourStamps.get(parts) === stampOf(parts);
+
+function keepColours(mesh: object, parts: WorkplaneShape[], geometry: THREE.BufferGeometry | null) {
+  let byParts = partColoredGeometryCache.get(mesh);
+  if (!byParts) {
+    byParts = new WeakMap();
+    partColoredGeometryCache.set(mesh, byParts);
+  }
+  byParts.set(parts, geometry);
+  colourStamps.set(parts, stampOf(parts));
+}
+
+/** Colours already to hand for these very objects or this content; undefined when they still have to be worked out. */
+function readyPartColors(shape: WorkplaneShape): THREE.BufferGeometry | null | undefined {
+  const mesh = shape.importedMesh;
+  const parts = shape.groupedShapes;
+  if (!mesh || !parts?.length || mesh.triangleCount > PART_COLOR_TRIANGLE_LIMIT) return null;
+  const known = partColoredGeometryCache.get(mesh);
+  if (known?.has(parts) && coloursCurrent(parts)) return known.get(parts) ?? null;
+  if (!loadedManifoldRuntime() && partsNeedKernel(parts)) {
+    try { requestManifoldRuntime(); } catch { /* no way to load it here */ }
+    return null; // the signature changes when the kernel comes, and the object is built again
+  }
+  const content = partColorCache.get(partColorKey(mesh, parts, partColorCache.contents, partColorEnvironment).text);
+  if (content !== undefined) keepColours(mesh, parts, content);
+  return content;
+}
+
+function colourTarget(shape: WorkplaneShape, holder: object, object: THREE.Object3D | null, ready: () => void, unavailable: () => void): ColourTarget {
+  const mesh = shape.importedMesh!;
+  const parts = shape.groupedShapes!;
+  return {
+    holder,
+    priority: () => colourPriority(object, shape.id),
+    key: () => partColorKey(mesh, parts, partColorCache.contents, partColorEnvironment),
+    document: () => colourDocument(),
+    prepare: () => colourInputSteps(mesh, parts),
+    wrap: (output) => geometryFromOutput(getImportedMeshGeometry(mesh), output),
+    deliver: (geometry) => {
+      keepColours(mesh, parts, geometry);
+      ready();
+    },
+    unavailable,
+  };
+}
+
+/** A cut group's body drawn without colours asks for them; the body is built again when they come. */
+function requestPartColors(shape: WorkplaneShape, body: THREE.Object3D) {
+  body.userData.partColorsPending = true;
+  scheduler().request(colourTarget(shape, body, body, () => {
+    colourRounds.set(shape.groupedShapes!, (colourRound += 1));
+    groupDisplayListeners.forEach((listener) => listener());
+  }, () => {
+    body.userData.partColorsUnavailable = true;
+  }));
+}
+
+/** A plain group in Multicolor keeps showing its separate parts, which carry the colours, until the merged body's are there. */
+function requestDisplayColours(shape: WorkplaneShape, mesh: GroupDisplayMesh) {
+  const merged = { ...shape, importedMesh: mesh };
+  let awaiting = awaitingDisplayColours.get(mesh);
+  if (!awaiting) awaitingDisplayColours.set(mesh, (awaiting = new WeakSet()));
+  awaiting.add(shape.groupedShapes!);
+  const earlier = displayColourHolders.get(shape.id);
+  if (earlier) scheduler().release(earlier);
+  const holder = {};
+  displayColourHolders.set(shape.id, holder);
+  scheduler().request(colourTarget(merged, holder, null, () => {
+    displayColourHolders.delete(shape.id);
+    const entry = displayGroupMeshes.get(shape.id);
+    if (entry?.mesh === mesh) entry.round = ++groupDisplayRound;
+    groupDisplayListeners.forEach((listener) => listener());
+  }, () => undefined));
+}
+
+const displayColoursOnTheWay = (mesh: GroupDisplayMesh, parts: WorkplaneShape[]) => asyncPartColors && Boolean(awaitingDisplayColours.get(mesh)?.has(parts));
+
+/** Gives up the colours asked for by plain groups that are no longer shown. */
+function releaseGoneDisplayColours(shapes: WorkplaneShape[]) {
+  if (!displayColourHolders.size) return;
+  const shown = new Set<string>();
+  const walk = (list: WorkplaneShape[]) => list.forEach((shape) => {
+    if (shape.hidden) return;
+    shown.add(shape.id);
+    if (shape.groupedShapes) walk(shape.groupedShapes);
+  });
+  walk(shapes);
+  for (const [id, holder] of displayColourHolders) {
+    if (shown.has(id)) continue;
+    displayColourHolders.delete(id);
+    const entry = displayGroupMeshes.get(id);
+    if (entry?.mesh) awaitingDisplayColours.delete(entry.mesh);
+    scheduler().release(holder);
+  }
+}
+
+/** What outside the shapes changes how a colour source looks (contentKey.ts). */
+const partColorEnvironment: PartColorEnvironment = {
+  get rulerInch() {
+    return rulerInchScale;
+  },
+};
 
 /**
  * The mesh of a group drawn as one body, with each exposed triangle coloured
@@ -3261,23 +3546,18 @@ export function getPartColoredMeshGeometry(shape: WorkplaneShape): THREE.BufferG
     byParts = new WeakMap();
     partColoredGeometryCache.set(mesh, byParts);
   }
-  if (byParts.has(parts)) return byParts.get(parts) ?? null;
-  const geometry = buildPartColoredMeshGeometry(mesh, parts);
+  if (byParts.has(parts) && coloursCurrent(parts)) return byParts.get(parts) ?? null;
+  // Colours wait for the kernel where a source needs it; nothing is kept meanwhile, and the signature changes when it comes.
+  if (!loadedManifoldRuntime() && partsNeedKernel(parts)) {
+    try { requestManifoldRuntime(); } catch { /* no way to load it here */ }
+    return null;
+  }
+  // These objects are new here; their content may not be (a copy, a pasted object, a state come back to).
+  const key = partColorKey(mesh, parts, partColorCache.contents, partColorEnvironment);
+  const geometry = partColorCache.getOrCompute(key, () => buildPartColoredMeshGeometry(mesh, parts));
   byParts.set(parts, geometry);
+  colourStamps.set(parts, stampOf(parts));
   return geometry;
-}
-
-/**
- * Build 0135: a part that is itself a group showing its parts in their own colours (a nested Multicolor group) is probed as its parts, in the same frame, so the parent's surface takes the colours of THOSE parts.
- * Probed as one body it gave white: a vertex-coloured material's base colour is white. The editable hierarchy is untouched (this is only the list of colour sources); bundles keep their own rendering, and a group
- * that does not show its part colours stays one body in its colour.
- */
-function withOwnPartColors(parts: WorkplaneShape[]): WorkplaneShape[] {
-  return parts.flatMap((part) => (
-    !part.hole && !part.hidden && part.groupedShapes?.length && part.groupOperation !== "bundle" && groupShowsPartColors(part)
-      ? withOwnPartColors(restoreGroupedChildren(part))
-      : [part]
-  ));
 }
 
 export function buildPartColoredMeshGeometry(
@@ -3286,355 +3566,25 @@ export function buildPartColoredMeshGeometry(
 ): THREE.BufferGeometry | null {
   // The parts in the frame of the mesh: both are stored around the group's
   // centre, standing on its lowest point.
-  const solids: PartColorSolid[] = [];
-  withOwnPartColors(parts).forEach((part) => {
-      if (part.hole || part.hidden) return;
-      const object = createShapeObject(part, false, undefined, false);
-      object.updateMatrixWorld(true);
-      object.traverse((node) => {
-        if (!(node instanceof THREE.Mesh) || !node.visible) return;
-        const source = node.geometry as THREE.BufferGeometry;
-        if (!source.getAttribute("position")) return;
-        // A bin's letters in a colour of their own (#1308) are the faces of its mesh's second group: each colour's faces
-        // are a surface of their own, so a face of the merged body matches the letters' or the bin's, never both.
-        const ranges = part.kind === "gridfinity" && Array.isArray(node.material) ? source.groups : [null];
-        ranges.forEach((range) => {
-          const material = Array.isArray(node.material) ? node.material[range?.materialIndex ?? 0] : node.material;
-          const geometry = range
-            ? new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(source.getAttribute("position").array.slice(range.start * 3, (range.start + range.count) * 3), 3))
-            : source.index ? source.toNonIndexed() : source.clone();
-          geometry.applyMatrix4(node.matrixWorld);
-          geometry.computeBoundingBox();
-          computeBoundsTree.call(geometry, { targetLeafSize: 12 });
-          const probe = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
-          probe.raycast = acceleratedRaycast;
-          const color = material instanceof THREE.MeshStandardMaterial ? material.color.clone() : new THREE.Color(part.color);
-          solids.push({ probe, box: geometry.boundingBox ?? new THREE.Box3(), color, partKey: part.id, mirrored: node.matrixWorld.determinant() < 0 });
-        });
-      });
-      disposeObject(object);
-    });
+  const solids = partColorSolids(parts, partObjects);
   if (solids.length === 0) return null;
-
-  const base = getImportedMeshGeometry(mesh);
-  const positions = base.getAttribute("position");
-  const triangleCount = Math.floor(positions.count / 3);
-  const colors = new Float32Array(positions.count * 3);
-  const a = new THREE.Vector3();
-  const b = new THREE.Vector3();
-  const c = new THREE.Vector3();
-  const normal = new THREE.Vector3();
-  const edge = new THREE.Vector3();
-  const probePoint = new THREE.Vector3();
-  const raycaster = new THREE.Raycaster();
-  const size = new THREE.Box3().setFromBufferAttribute(positions as THREE.BufferAttribute).getSize(new THREE.Vector3()).length();
-  const inset = Math.min(0.05, Math.max(1e-4, size * 1e-4));
   // The plate stands the mesh on y = 0; the parts were placed against the
   // stored positions, which may sit a hair higher or lower.
-  const offsetY = lowestY(mesh.positions);
-  // When the same point lies inside several parts, prefer the part whose actual surface
-  // contributes the rendered boundary. Selection order is deliberately not a colour rule.
-  const stablePartOrder = (left: (typeof solids)[number], right: (typeof solids)[number]) => left.partKey < right.partKey ? -1 : left.partKey > right.partKey ? 1 : 0;
-  const insideOf = (point: THREE.Vector3) => {
-    const containing = solids.filter((solid) => {
-      if (!solid.box.containsPoint(point)) return false;
-      raycaster.set(point, PART_COLOR_PROBE_DIRECTION);
-      return raycaster.intersectObject(solid.probe, false).length % 2 === 1;
-    });
-    return containing.sort(stablePartOrder)[0] ?? null;
-  };
-  const nearestTo = (point: THREE.Vector3) => solids.reduce((best, solid) => {
-    const distance = solid.box.distanceToPoint(point);
-    const bestDistance = best.box.distanceToPoint(point);
-    return distance < bestDistance - 1e-8 || (Math.abs(distance - bestDistance) <= 1e-8 && stablePartOrder(solid, best) < 0) ? solid : best;
-  }, solids[0]);
-  const surfaceOwnerOf = (point: THREE.Vector3, faceNormal: THREE.Vector3) => {
-    const probeOffset = Math.max(1e-3, inset * 2);
-    const origin = point.clone().addScaledVector(faceNormal, probeOffset);
-    raycaster.set(origin, faceNormal.clone().negate());
-    let best: (typeof solids)[number] | null = null;
-    let bestError = Number.POSITIVE_INFINITY;
-    for (const solid of solids) {
-      if (!solid.box.containsPoint(point) && solid.box.distanceToPoint(point) > probeOffset * 2) continue;
-      const hit = raycaster.intersectObject(solid.probe, false)[0];
-      if (!hit) continue;
-      const error = Math.abs(hit.distance - probeOffset);
-      if (error < bestError - 1e-7 || (Math.abs(error - bestError) <= 1e-7 && best && stablePartOrder(solid, best) < 0)) {
-        best = solid;
-        bestError = error;
-      }
-    }
-    // A genuine contributor should have a source surface at the output triangle. If mesh tolerances
-    // prevent that match, fall back to a stable geometric probe rather than source triangle IDs.
-    return best && bestError <= Math.max(0.01, probeOffset * 1.5) ? best : insideOf(point.clone().addScaledVector(faceNormal, -inset)) ?? nearestTo(point);
-  };
-  const planeTolerance = Math.max(1e-3, size * 2e-5);
-  const baseNormals = base.getAttribute("normal");
-  const aP = new THREE.Vector3();
-  const bP = new THREE.Vector3();
-  const cP = new THREE.Vector3();
-  const e1 = new THREE.Vector3();
-  const e2 = new THREE.Vector3();
-  const rel = new THREE.Vector3();
-  const triangleBox = new THREE.Box3();
-  // Triangles whose face is shared by parts of different colours, cut along the edges of those parts' own faces.
-  const splitPieces = new Map<number, Array<{ corners: number[]; normals: number[]; color: THREE.Color }>>();
-  for (let triangle = 0; triangle < triangleCount; triangle += 1) {
-    const offset = triangle * 3;
-    a.fromBufferAttribute(positions, offset);
-    b.fromBufferAttribute(positions, offset + 1);
-    c.fromBufferAttribute(positions, offset + 2);
-    // Outward normal, then a step back from the face into the material.
-    normal.subVectors(b, a).cross(edge.subVectors(c, a)).normalize();
-    probePoint.addVectors(a, b).add(c).multiplyScalar(1 / 3);
-    probePoint.y += offsetY;
-    // Where two parts have faces in the same plane, the kernel merges them and re-triangulates the joint face, so one
-    // triangle can cover ground that belongs to one part and ground that belongs to another. A single colour per
-    // triangle cannot be right there: cut it along the edges of those faces first.
-    aP.copy(a); aP.y += offsetY;
-    bP.copy(b); bP.y += offsetY;
-    cP.copy(c); cP.y += offsetY;
-    let solid: PartColorSolid | null = null;
-    if (solids.length > 1) {
-      const pieces = splitTriangleByPartFaces(solids, aP, bP, cP, normal, planeTolerance, triangleBox, e1, e2, rel, stablePartOrder, (point) => surfaceOwnerOf(point, normal));
-      if (pieces?.uniform) solid = pieces.uniform;
-      else if (pieces) {
-        const pieceNormals = (point: THREE.Vector3) => {
-          if (!baseNormals) return [normal.x, normal.y, normal.z];
-          const [la, lb, lc] = barycentricWeights(point, aP, bP, cP);
-          const x = baseNormals.getX(offset) * la + baseNormals.getX(offset + 1) * lb + baseNormals.getX(offset + 2) * lc;
-          const y = baseNormals.getY(offset) * la + baseNormals.getY(offset + 1) * lb + baseNormals.getY(offset + 2) * lc;
-          const z = baseNormals.getZ(offset) * la + baseNormals.getZ(offset + 1) * lb + baseNormals.getZ(offset + 2) * lc;
-          const length = Math.hypot(x, y, z) || 1;
-          return [x / length, y / length, z / length];
-        };
-        splitPieces.set(triangle, pieces.cells.map((cell) => ({
-          corners: cell.corners.flatMap((corner) => [corner.x, corner.y - offsetY, corner.z]),
-          normals: cell.corners.flatMap((corner) => pieceNormals(corner)),
-          color: cell.solid.color,
-        })));
-        solid = pieces.cells[0].solid;
-      }
-    }
-    solid ??= surfaceOwnerOf(probePoint, normal);
-    for (let corner = 0; corner < 3; corner += 1) {
-      colors[(offset + corner) * 3] = solid.color.r;
-      colors[(offset + corner) * 3 + 1] = solid.color.g;
-      colors[(offset + corner) * 3 + 2] = solid.color.b;
-    }
-  }
-  solids.forEach(({ probe }) => {
-    disposeBoundsTree.call(probe.geometry);
-    probe.geometry.dispose();
-    (probe.material as THREE.Material).dispose();
-  });
-
-  const geometry = new THREE.BufferGeometry();
-  const normals = base.getAttribute("normal");
-  if (splitPieces.size === 0) {
-    geometry.setAttribute("position", positions);
-    if (normals) geometry.setAttribute("normal", normals);
-    geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
-  } else {
-    // Rebuilt triangle by triangle: the untouched ones are copied, the cut ones become their pieces.
-    const outPositions: number[] = [];
-    const outNormals: number[] = [];
-    const outColors: number[] = [];
-    for (let triangle = 0; triangle < triangleCount; triangle += 1) {
-      const offset = triangle * 3;
-      const pieces = splitPieces.get(triangle);
-      if (!pieces) {
-        for (let corner = 0; corner < 3; corner += 1) {
-          outPositions.push(positions.getX(offset + corner), positions.getY(offset + corner), positions.getZ(offset + corner));
-          if (normals) outNormals.push(normals.getX(offset + corner), normals.getY(offset + corner), normals.getZ(offset + corner));
-          outColors.push(colors[(offset + corner) * 3], colors[(offset + corner) * 3 + 1], colors[(offset + corner) * 3 + 2]);
-        }
-        continue;
-      }
-      for (const piece of pieces) {
-        const cornerCount = piece.corners.length / 3;
-        for (let fan = 1; fan < cornerCount - 1; fan += 1) {
-          for (const index of [0, fan, fan + 1]) {
-            outPositions.push(piece.corners[index * 3], piece.corners[index * 3 + 1], piece.corners[index * 3 + 2]);
-            outNormals.push(piece.normals[index * 3], piece.normals[index * 3 + 1], piece.normals[index * 3 + 2]);
-            outColors.push(piece.color.r, piece.color.g, piece.color.b);
-          }
-        }
-      }
-    }
-    geometry.setAttribute("position", new THREE.Float32BufferAttribute(outPositions, 3));
-    if (normals) geometry.setAttribute("normal", new THREE.Float32BufferAttribute(outNormals, 3));
-    geometry.setAttribute("color", new THREE.Float32BufferAttribute(outColors, 3));
-    // The cuts only add corners along the edges of the joint face: the neighbouring triangles do not have them. The
-    // edge lines keep reading the uncut mesh, or every such corner would show as a stray stroke.
-    geometry.userData.edgesSource = base;
-    geometry.userData.splitTriangleCount = splitPieces.size;
-  }
-  geometry.boundingBox = base.boundingBox?.clone() ?? null;
-  geometry.boundingSphere = base.boundingSphere?.clone() ?? null;
-  geometry.userData.cached = true;
-  return geometry;
+  return colorByOwnership(getImportedMeshGeometry(mesh), lowestY(mesh.positions), solids);
 }
 
-type PartColorSolid = { probe: THREE.Mesh; box: THREE.Box3; color: THREE.Color; partKey: string; mirrored: boolean };
-type Point2 = [number, number];
-
-/** Weights of a point in the plane of a triangle, for the corners a, b and c. */
-function barycentricWeights(point: THREE.Vector3, a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3): [number, number, number] {
-  const triangle = new THREE.Triangle(a, b, c);
-  const target = new THREE.Vector3();
-  triangle.getBarycoord(point, target);
-  return [target.x, target.y, target.z];
-}
-
-function polygonArea(polygon: Point2[]) {
-  let area = 0;
-  for (let index = 0; index < polygon.length; index += 1) {
-    const [x1, y1] = polygon[index];
-    const [x2, y2] = polygon[(index + 1) % polygon.length];
-    area += x1 * y2 - x2 * y1;
-  }
-  return Math.abs(area) / 2;
-}
-
-/** A convex polygon cut by the line through (px, py) and (qx, qy). Corners on the line belong to both halves. */
-function splitConvexPolygon(polygon: Point2[], px: number, py: number, qx: number, qy: number, tolerance: number): [Point2[], Point2[]] {
-  const length = Math.hypot(qx - px, qy - py);
-  const side = (point: Point2) => ((qx - px) * (point[1] - py) - (qy - py) * (point[0] - px)) / length;
-  const left: Point2[] = [];
-  const right: Point2[] = [];
-  for (let index = 0; index < polygon.length; index += 1) {
-    const from = polygon[index];
-    const to = polygon[(index + 1) % polygon.length];
-    const fromSide = side(from);
-    const toSide = side(to);
-    if (fromSide >= -tolerance) left.push(from);
-    if (fromSide <= tolerance) right.push(from);
-    if ((fromSide > tolerance && toSide < -tolerance) || (fromSide < -tolerance && toSide > tolerance)) {
-      const t = fromSide / (fromSide - toSide);
-      const crossing: Point2 = [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t];
-      left.push(crossing);
-      right.push(crossing);
+const partObjects: PartObjects = {
+  create: (part) => {
+    const outer = buildingColourSources;
+    buildingColourSources = true;
+    try {
+      return createShapeObject(part, false, undefined, false);
+    } finally {
+      buildingColourSources = outer;
     }
-  }
-  return [left, right];
-}
-
-const PART_COLOR_CELL_LIMIT = 96;
-const PART_COLOR_LINE_LIMIT = 72;
-
-/**
- * Cuts one triangle of the merged mesh along the edges of every part face lying in the same plane, facing the same
- * way. Each piece then sits wholly inside or outside each of those faces, so one colour is true for all of it.
- * Returns null when no part other than the triangle's own colour shares its plane (nothing to cut), a `uniform`
- * part when every piece comes out as the same part, and otherwise the pieces with their colours.
- */
-function splitTriangleByPartFaces(
-  solids: PartColorSolid[],
-  a: THREE.Vector3,
-  b: THREE.Vector3,
-  c: THREE.Vector3,
-  normal: THREE.Vector3,
-  planeTolerance: number,
-  triangleBox: THREE.Box3,
-  e1: THREE.Vector3,
-  e2: THREE.Vector3,
-  rel: THREE.Vector3,
-  stableOrder: (left: PartColorSolid, right: PartColorSolid) => number,
-  fallbackOwner: (point: THREE.Vector3) => PartColorSolid,
-): { uniform?: PartColorSolid; cells: Array<{ corners: THREE.Vector3[]; solid: PartColorSolid }> } | null {
-  triangleBox.setFromPoints([a, b, c]).expandByScalar(planeTolerance);
-  // Cheap exit: a triangle only one part reaches has nothing to share.
-  const reaching = solids.filter((solid) => solid.box.intersectsBox(triangleBox));
-  if (reaching.length < 2) return null;
-
-  e1.subVectors(b, a).normalize();
-  e2.crossVectors(normal, e1);
-  const project = (point: THREE.Vector3): Point2 => {
-    rel.subVectors(point, a);
-    return [rel.dot(e1), rel.dot(e2)];
-  };
-  const lift = (point: Point2) => a.clone().addScaledVector(e1, point[0]).addScaledVector(e2, point[1]);
-
-  const faces: Array<{ solid: PartColorSolid; corners: [Point2, Point2, Point2] }> = [];
-  const corner = new THREE.Vector3();
-  const faceNormal = new THREE.Vector3();
-  for (const solid of reaching) {
-    const tree = solid.probe.geometry.boundsTree;
-    if (!tree) continue;
-    tree.shapecast({
-      intersectsBounds: (box) => box.intersectsBox(triangleBox),
-      intersectsTriangle: (triangle) => {
-        triangle.getNormal(faceNormal);
-        if (solid.mirrored) faceNormal.negate();
-        if (faceNormal.dot(normal) < 0.999) return false;
-        for (const vertex of [triangle.a, triangle.b, triangle.c]) {
-          corner.copy(vertex).sub(a);
-          if (Math.abs(corner.dot(normal)) > planeTolerance) return false;
-        }
-        faces.push({ solid, corners: [project(triangle.a), project(triangle.b), project(triangle.c)] });
-        return false;
-      },
-    });
-  }
-  if (new Set(faces.map((face) => face.solid)).size < 2) return null;
-
-  const cornerA = project(a);
-  const cornerB = project(b);
-  const cornerC = project(c);
-  let cells: Point2[][] = [[cornerA, cornerB, cornerC]];
-  const cuts = new Set<string>();
-  const lineTolerance = planeTolerance * 0.01;
-  for (const face of faces) {
-    for (let index = 0; index < 3; index += 1) {
-      const [px, py] = face.corners[index];
-      const [qx, qy] = face.corners[(index + 1) % 3];
-      const length = Math.hypot(qx - px, qy - py);
-      if (length < 1e-9) continue;
-      // The same line comes from every face that shares the edge: cut once.
-      let nx = -(qy - py) / length;
-      let ny = (qx - px) / length;
-      if (nx < -1e-9 || (Math.abs(nx) <= 1e-9 && ny < 0)) { nx = -nx; ny = -ny; }
-      const key = `${Math.round(nx * 1e4)}:${Math.round(ny * 1e4)}:${Math.round((nx * px + ny * py) * 1e3)}`;
-      if (cuts.has(key)) continue;
-      cuts.add(key);
-      if (cuts.size > PART_COLOR_LINE_LIMIT) return null;
-      const next: Point2[][] = [];
-      for (const cell of cells) {
-        const [left, right] = splitConvexPolygon(cell, px, py, qx, qy, lineTolerance);
-        const halves = [left, right].filter((half) => half.length >= 3 && polygonArea(half) > 1e-10);
-        // A cell the line only touches stays as it was.
-        if (halves.length === 2) next.push(...halves);
-        else next.push(cell);
-      }
-      cells = next;
-      if (cells.length > PART_COLOR_CELL_LIMIT) return null;
-    }
-  }
-
-  const inside = (point: Point2, face: [Point2, Point2, Point2]) => {
-    let sign = 0;
-    for (let index = 0; index < 3; index += 1) {
-      const [px, py] = face[index];
-      const [qx, qy] = face[(index + 1) % 3];
-      const cross = (qx - px) * (point[1] - py) - (qy - py) * (point[0] - px);
-      if (Math.abs(cross) < 1e-12) continue;
-      if (sign === 0) sign = Math.sign(cross);
-      else if (Math.sign(cross) !== sign) return false;
-    }
-    return true;
-  };
-  const owned = cells.map((cell) => {
-    const centre: Point2 = [0, 0];
-    for (const point of cell) { centre[0] += point[0] / cell.length; centre[1] += point[1] / cell.length; }
-    const owners = faces.filter((face) => inside(centre, face.corners)).map((face) => face.solid);
-    const solid = owners.length > 0 ? owners.reduce((best, candidate) => (stableOrder(candidate, best) < 0 ? candidate : best)) : fallbackOwner(lift(centre));
-    return { corners: cell.map(lift), solid };
-  });
-  const first = owned[0].solid;
-  if (owned.every((cell) => cell.solid === first || cell.solid.color.equals(first.color))) return { uniform: first, cells: owned };
-  return { cells: owned };
-}
+  },
+  dispose: (object) => disposeObject(object),
+};
 
 export function lowestY(positions: ArrayLike<number>) {
   let lowest = Number.POSITIVE_INFINITY;
@@ -3642,9 +3592,31 @@ export function lowestY(positions: ArrayLike<number>) {
   return Number.isFinite(lowest) ? lowest : 0;
 }
 
+/**
+ * The body drawn while its colours are on the way is a thin view of the merged mesh's geometry (the same attribute
+ * objects). Building the picking tree of a geometry that has no index gives it one, in the tree's order, so a body drawn
+ * straight from the merged mesh's geometry would leave that geometry indexed, and the finished body's edge lines, which
+ * are read from it, would run in the tree's order and not in the mesh's own, as they do when the colours are worked out
+ * before the first draw. The view takes the index instead, and its edge lines are kept apart from the mesh's.
+ */
+const waitingViews = new WeakMap<THREE.BufferGeometry, THREE.BufferGeometry>();
+function waitingBodyGeometry(base: THREE.BufferGeometry): THREE.BufferGeometry {
+  let view = waitingViews.get(base);
+  if (!view) {
+    view = new THREE.BufferGeometry();
+    for (const [name, attribute] of Object.entries(base.attributes)) view.setAttribute(name, attribute);
+    view.boundingBox = base.boundingBox?.clone() ?? null;
+    view.boundingSphere = base.boundingSphere?.clone() ?? null;
+    view.userData.cached = true;
+    view.userData.waitingView = true;
+    waitingViews.set(base, view);
+  }
+  return view;
+}
+
 export function getEdgesGeometry(shape: WorkplaneShape, geometry: THREE.BufferGeometry, threshold: number) {
   // A painted body is drawn from a mesh of its own, not the import's (paintedBodyGeometry): its edges are worked out from it.
-  const importedCache = shape.importedMesh && !geometry.userData.paintColors && !preservesEdgeTreatmentSize(shape) && !shapeHasShapeDeform(shape)
+  const importedCache = shape.importedMesh && !geometry.userData.paintColors && !geometry.userData.waitingView && !preservesEdgeTreatmentSize(shape) && !shapeHasShapeDeform(shape)
     ? getImportedMeshCache(shape.importedMesh).edges
     : null;
   let cache = importedCache ?? sharedEdgesGeometryCache.get(geometry);

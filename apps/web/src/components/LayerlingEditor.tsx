@@ -206,7 +206,7 @@ import { GroupEditingContextBar } from "@/components/workplane/GroupEditingConte
 import { ViewIsolationContextBar } from "@/components/workplane/ViewIsolationContextBar";
 import { afterCommit as isolationAfterCommit, applySidebarFocus, applySidebarSelection, beginGroupEditing as beginIsolationGroupEditing, createViewIsolation, recordHistoryTarget, restoreFromHistory, setEnabled as setIsolationEnabled, setIsolationOpacity, setIsolationReferences, type ViewIsolationState } from "@/lib/viewIsolation";
 import { resolveIsolationView, type IsolationView } from "@/lib/isolationView";
-import { groupDisplayStatus } from "@/components/workplane/viewportShapeObjects";
+import { groupDisplayStatus, setPartColorDocumentStore } from "@/components/workplane/viewportShapeObjects";
 import { beginSurroundingsSession, dimmingOf, referenceShapesOf, setSurroundingsOpacity, setUseAsReferences, type SurroundingsState } from "@/lib/surroundings";
 import { finishChain, notesAfterChain } from "@/lib/groupFinishChain";
 import { activationChanged, contextChain, editableIds, groupActionAllowed, notesViolation, onlyEditable, prepareContextCommit } from "@/lib/editingContext";
@@ -7823,6 +7823,11 @@ export function LayerlingEditor({
       if (incoming.some((shape) => shape.hidden)) hiddenNoticePendingRef.current = true;
     }
   }, [initialAssets, initialAttachments, initialVisualGroups, initialHistory, initialHistoryIndex, initialPlacementElevation, initialPlacementWorkplane, initialShapes, projectId, projectRevision]);
+
+  // Multicolor colours worked out behind the view are not delivered across a document replacement (display only).
+  // Declared AFTER the hydration above: that replaces the store with the opened document on mount, and the store must be
+  // named once it holds that document, or every colour asked for at first draw is taken as belonging to a previous one.
+  useEffect(() => setPartColorDocumentStore(documentStore), [documentStore]);
 
   // A design opened with hidden shapes says so once, with a button to show them (#489). Only once the
   // language and the shapes have settled, or the message would be wiped as out of date.
