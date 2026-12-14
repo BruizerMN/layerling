@@ -231,6 +231,7 @@ function displayMeshForGroup(shape: WorkplaneShape): GroupDisplayMesh | null {
   if (!known.mesh) return null;
   // Multicolor switched on after the merge: the separate parts show the colours until they are worked out.
   if (groupShowsPartColors(shape) && !partColorsReady(known.mesh, shape.groupedShapes)) {
+    if (displayColoursFailed(known.mesh, shape.groupedShapes!)) return null;
     if (!displayColoursOnTheWay(known.mesh, shape.groupedShapes!)) scheduleGroupMerge(shape, key);
     return null;
   }
@@ -269,6 +270,7 @@ export function groupDisplayStatus(shape: WorkplaneShape): GroupDisplayStatus {
   }
   if (!known.mesh) return "unavailable";
   if (groupShowsPartColors(shape) && !partColorsReady(known.mesh, parts)) {
+    if (displayColoursFailed(known.mesh, parts)) return "unavailable";
     if (!displayColoursOnTheWay(known.mesh, parts)) scheduleGroupMerge(shape, key);
     return "pending";
   }
@@ -3390,8 +3392,14 @@ let colourDocument: () => string = () => "";
 const colourRounds = new WeakMap<object, number>();
 let colourRound = 0;
 /** Plain groups whose display merge is made and whose colours are on the way, by group id. */
-const displayColourHolders = new Map<string, object>();
+const displayColourHolders = new Map<string, { holder: object; mesh: object; parts: object }>();
 const awaitingDisplayColours = new WeakMap<object, WeakSet<object>>();
+/** Parts whose colouring for a merged body failed, with the fonts it was tried under: those colours are not coming. */
+const failedDisplayColours = new WeakMap<object, WeakMap<object, string>>();
+/** The note "on the way" goes with the request it stands for: given up, delivered or failed, it must not outlive it. */
+function forgetAwaited(asked: { mesh: object; parts: object }) {
+  awaitingDisplayColours.get(asked.mesh)?.delete(asked.parts);
+}
 
 function scheduler() {
   if (!colourScheduler) {
@@ -3534,20 +3542,35 @@ function requestPartColors(shape: WorkplaneShape, body: THREE.Object3D) {
 /** A plain group in Multicolor keeps showing its separate parts, which carry the colours, until the merged body's are there. */
 function requestDisplayColours(shape: WorkplaneShape, mesh: GroupDisplayMesh) {
   const merged = { ...shape, importedMesh: mesh };
+  const parts = shape.groupedShapes!;
+  const earlier = displayColourHolders.get(shape.id);
+  if (earlier) {
+    forgetAwaited(earlier);
+    scheduler().release(earlier.holder);
+  }
   let awaiting = awaitingDisplayColours.get(mesh);
   if (!awaiting) awaitingDisplayColours.set(mesh, (awaiting = new WeakSet()));
-  awaiting.add(shape.groupedShapes!);
-  const earlier = displayColourHolders.get(shape.id);
-  if (earlier) scheduler().release(earlier);
+  awaiting.add(parts);
   const holder = {};
-  displayColourHolders.set(shape.id, holder);
+  const asked = { holder, mesh, parts };
+  displayColourHolders.set(shape.id, asked);
   scheduler().request(colourTarget(merged, holder, null, () => {
+    forgetAwaited(asked);
     displayColourHolders.delete(shape.id);
     const entry = displayGroupMeshes.get(shape.id);
     if (entry?.mesh === mesh) entry.round = ++groupDisplayRound;
     groupDisplayListeners.forEach((listener) => listener());
-  }, () => undefined));
+  }, () => {
+    forgetAwaited(asked);
+    displayColourHolders.delete(shape.id);
+    let failed = failedDisplayColours.get(mesh);
+    if (!failed) failedDisplayColours.set(mesh, (failed = new WeakMap()));
+    failed.set(parts, stampOf(parts));
+    groupDisplayListeners.forEach((listener) => listener());
+  }));
 }
+
+const displayColoursFailed = (mesh: GroupDisplayMesh, parts: WorkplaneShape[]) => asyncPartColors && failedDisplayColours.get(mesh)?.get(parts) === stampOf(parts);
 
 const displayColoursOnTheWay = (mesh: GroupDisplayMesh, parts: WorkplaneShape[]) => asyncPartColors && Boolean(awaitingDisplayColours.get(mesh)?.has(parts));
 
@@ -3561,12 +3584,11 @@ function releaseGoneDisplayColours(shapes: WorkplaneShape[]) {
     if (shape.groupedShapes) walk(shape.groupedShapes);
   });
   walk(shapes);
-  for (const [id, holder] of displayColourHolders) {
+  for (const [id, asked] of displayColourHolders) {
     if (shown.has(id)) continue;
     displayColourHolders.delete(id);
-    const entry = displayGroupMeshes.get(id);
-    if (entry?.mesh) awaitingDisplayColours.delete(entry.mesh);
-    scheduler().release(holder);
+    forgetAwaited(asked);
+    scheduler().release(asked.holder);
   }
 }
 

@@ -1,4 +1,5 @@
 "use client";
+import { partColorCache } from "@/lib/partColor/contentCache";
 import { createPortal } from "react-dom";
 import { useInspectorDock } from "@/lib/inspectorDock";
 import { setToolBlocked, useSurfaceHandles } from "@/lib/inspector/surfaceStore";
@@ -6240,6 +6241,8 @@ export function WorkplaneViewport({
       }
     }
     syncPickHighlightObjects(state, object ? [object] : [], "nested-focus-highlight");
+    // The object was built only for its outline and is never disposed of, so it must not keep its colours pinned in the cache.
+    object?.traverse((node) => partColorCache.unpin(node as THREE.Mesh));
   }, [nestedFocusKey]);
   // A row of the clearance check clicked: the camera goes to its place, from the side the view looks from.
   const clearanceRequest = clearanceMark?.request ?? 0;
