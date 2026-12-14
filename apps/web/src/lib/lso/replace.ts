@@ -38,7 +38,7 @@ const settle = (value: number) => {
  * part that grew moves that frame's middle: the parts are shifted back to it and the bundle is moved by the same amount
  * the other way, through its stretch, mirroring and rotation.
  */
-function reframed(group: WorkplaneShape, parts: WorkplaneShape[]): WorkplaneShape {
+export function reframed(group: WorkplaneShape, parts: WorkplaneShape[]): WorkplaneShape {
   // A cut body, a hull or a deformed group is computed from its parts; it cannot be re-framed here (lso/rules.ts keeps such groups from holding links).
   if (group.groupOperation !== "bundle" || group.importedMesh || shapeHasShapeDeform(group)) throw new LinkedUpdateRefused("group-shape", group.id);
   const [sx, sy, sz] = groupedContentScale(group, boundsForShapes(group.groupedShapes!));
