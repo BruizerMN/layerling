@@ -108,3 +108,13 @@ describe("the design hash", () => {
     expect(await designContentHash({ shapes: one, notes: [{ id: "n" } as never] })).not.toBe(hash);
   });
 });
+
+describe("the content hash", () => {
+  it("changes when only surface colours change, as when one part of a Multicolour body is recoloured", async () => {
+    const accepted = await version([{ at: [0, 0, 0], size: [2, 2, 2] }]);
+    const appearance = accepted.appearance.slice();
+    appearance[0] = appearance[1] = appearance[2] = 0.5;
+    expect(await publishedContentHash(accepted.geometry, accepted.appearance, accepted.bodies)).toBe(accepted.publishedContentHash);
+    expect(await publishedContentHash(accepted.geometry, appearance, accepted.bodies)).not.toBe(accepted.publishedContentHash);
+  });
+});
