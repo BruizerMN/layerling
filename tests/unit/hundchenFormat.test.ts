@@ -164,7 +164,7 @@ describe("format 2: the file identity", () => {
     ["no documentId", (d: any) => { delete d.documentId; }, /documentId or revisionId/],
     ["a malformed revisionId", (d: any) => { d.revisionId = "1234"; }, /documentId or revisionId/],
     ["an uppercase documentId", (d: any) => { d.documentId = d.documentId.toUpperCase(); }, /documentId or revisionId/],
-    ["an unknown asset kind", (d: any) => { d.assets.push({ id: "x", kind: "compiled-geometry", path: "published/x", byteLength: 0, sha256: "", mediaType: "application/octet-stream" }); }, /unknown type/],
+    ["an unknown asset kind", (d: any) => { d.assets.push({ id: "x", kind: "compiled-nonsense", path: "published/x", byteLength: 0, sha256: "", mediaType: "application/octet-stream" }); }, /unknown type/],
   ])("refuses %s, whole", async (_label, change, message) => {
     const bytes = mutate(await native(), change);
     const before = bytes.slice();

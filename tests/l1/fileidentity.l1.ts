@@ -31,7 +31,9 @@ describe("file identity through the app", () => {
     const saved = await app.save("save", IDENTITY);
     const written = unzipSync(saved.bytes);
     expect(JSON.parse(strFromU8(written["project.json"]))).toMatchObject({ formatVersion: 2, minimumReaderVersion: 2, ...IDENTITY, requiredFeatures: [] });
-    expect(Object.keys(written).filter((name) => name.startsWith("published/"))).toEqual([]);
+    // The save writes its own publication (LSO); the foreign published/mesh.bin is not carried.
+    expect(Object.keys(written).filter((name) => name.startsWith("published/")).sort())
+      .toEqual(["published/appearance.bin", "published/geometry.bin", "published/manifest.json"]);
     app.close();
 
     app = await App.openBytes(saved.bytes);
