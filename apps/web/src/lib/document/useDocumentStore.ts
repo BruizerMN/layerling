@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { documentSettingsSignature } from "@/lib/host/documentRevision";
 import { sameElements, type DocumentKey, type DocumentState, type DocumentStore, type DocumentStoreOptions, type Update } from "@/lib/document/store";
+import { reselected } from "@/lib/editorHistory";
 
 /** Development and tests freeze what the store holds; a shipped build does not walk the document to do so. */
 export function freezeDocuments(): boolean {
@@ -52,6 +53,6 @@ export function recordSelectionInHistory(store: DocumentStore): void {
     const index = Math.min(historyIndex, Math.max(0, history.length - 1));
     const entry = history[index];
     if (!entry || entry.selectedIds.join("\0") === selectedIds.join("\0")) return history;
-    return history.map((candidate, at) => (at === index ? { ...entry, selectedIds: [...selectedIds] } : candidate));
+    return history.map((candidate, at) => (at === index ? reselected(entry, [...selectedIds]) : candidate));
   });
 }

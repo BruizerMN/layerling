@@ -180,4 +180,23 @@ describe("Import Hundchen Layers, Undo and Redo", () => {
     await app.redo();
     expect((await registry()).length).toBe(4);
   });
+
+  /* Found in the manual acceptance of Build 0186: selecting anything between the import and the Undo rewrites the step for its selection, and the record of the groups the import made was left behind. */
+  it("a selection made after the import does not cost Undo its groups", async () => {
+    app = await here();
+    await bring();
+    const imported = await registry();
+    const { shapes } = await saved();
+    const id = (name: string) => shapes.filter((shape) => shape.name === name).at(-1)!.id;
+    await vg("select", { ids: [id("Key")], mode: "replace" });
+    await vg("select", { ids: [id("Plate"), id("Orphan")], mode: "replace" });
+    await app.undo();
+    expect((await saved()).shapes.map((shape) => shape.name)).toEqual(["Old", "Kept"]);
+    expect(await tree()).toEqual(BEFORE);
+    await app.redo();
+    expect(await registry()).toEqual(imported);
+    await vg("select", { ids: [], mode: "replace" });
+    await app.undo();
+    expect(await tree()).toEqual(BEFORE);
+  });
 });
