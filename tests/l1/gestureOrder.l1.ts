@@ -291,3 +291,41 @@ describe("the 3D view's menu and typed boxes take their turn too", () => {
     expect([after.height, after.width].sort()).toContain(50);
   });
 });
+
+describe("the other handles, several bodies, and Redo", () => {
+  const held = () => (window as unknown as { __layerlingViewportHandlers: { current: { documentState(): { shapes: Array<Record<string, any>> } } } }).__layerlingViewportHandlers.current.documentState().shapes;
+  const shapeB = () => held().find((shape) => shape.id === "B")!;
+
+  it("a turn starts from the typed height", async () => {
+    await rebuilding();
+    await app.commitField("B", "height", "37");
+    const handle = document.querySelector<HTMLElement>("button.rotate-handle")!;
+    const from = centreOf(handle);
+    drag(handle, from, { x: 70, y: 50 });
+    await app.settle(900);
+    await finish();
+    const after = shapeB();
+    expect(after.height).toBe(37);
+    expect(JSON.stringify([after.rotation, after.rotationX, after.rotationZ, after.orientation])).not.toBe(JSON.stringify([0, undefined, undefined, undefined]));
+  });
+
+  it("several bodies move together after the typed value, as one step; Redo brings everything back", async () => {
+    await rebuilding();
+    app.select("B", "C");
+    await app.settle(600);
+    await app.commitField("B", "height", "37");
+    dragBody(0);
+    await app.settle(900);
+    await finish();
+    const moved = await scene();
+    expect(moved.B.height).toBe(37);
+    expect(moved.B.x).toBeGreaterThan(0);
+    expect(moved.C.x - 60).toBeCloseTo(moved.B.x, 5);
+    await app.undo(); // Q's rebuild, which landed last
+    await app.undo();
+    expect([(await scene()).B.x, (await scene()).C.x]).toEqual([0, 60]);
+    await app.redo();
+    await app.redo();
+    expect(await scene()).toEqual(moved);
+  });
+});
