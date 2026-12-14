@@ -62,7 +62,7 @@ describe("a late rebuild and the selection", () => {
     expect(selection()).toEqual([]);
   });
 
-  it("stays put when an edit still waiting its turn is refused for the object no longer being selected (existing behaviour)", async () => {
+  it("stays put when an edit still waiting its turn lands on its object after something else was selected", async () => {
     await rebuilding(); // Q rebuilding; the queue is busy
     const waiting = app.inspector("R", "qr.text", "setValue", { text: "r2" });
     await app.settle();
@@ -70,9 +70,9 @@ describe("a late rebuild and the selection", () => {
     await app.settle(300);
     await release();
     await release();
-    expect(await app.ack(waiting)).toMatchObject({ status: "refused" }); // a card edit works on the selection: NOT fixed here
+    expect(await app.ack(waiting)).toMatchObject({ status: "applied" });
     expect(selection()).toEqual(["B"]);
-    expect(await textOf("R")).toBe("one");
+    expect(await textOf("R")).toBe("r2");
   });
 
   it("is one step to undo, and Undo gives back the text", async () => {

@@ -308,13 +308,21 @@ export class NativeInspector {
   }
 
   private act(payload: InspectorActPayload) {
+    // U1: an action on several objects that was right when it was asked for stays for those objects while it waits its turn.
+    const chosen = this.env.getSelectedIds();
+    const named = payload.objectIds ?? [];
+    const addressed = payload.action.startsWith("multi.") && named.length > 1 && named.length === chosen.length && named.every((id) => chosen.includes(id));
     return this.engine.enqueue(async () => {
+      const lent = addressed ? this.env.selectFor?.(named) : null;
+      const giveBack = lent ? await lent : null;
+      if (lent && !giveBack) return;
       let result: { status: "applied" | "unchanged" | "refused" | "gone" | "unsupported"; message?: string };
       try {
         result = this.runAct(payload);
       } catch (error) {
         result = { status: "refused", message: error instanceof Error ? error.message : "failed" };
       }
+      giveBack?.();
       this.send("inspector.actAck", { opId: payload.opId, seq: payload.seq, status: result.status, ...(result.message ? { message: result.message } : {}) });
       this.notify();
       // The editor's handlers work from the last render: let it render before the next queued act runs, so two quick acts never start from the same stale base.

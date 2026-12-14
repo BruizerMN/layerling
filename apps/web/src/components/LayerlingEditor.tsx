@@ -21279,12 +21279,22 @@ export function LayerlingEditor({
     // Only what is still there (what the command removed is left out), and through the one gated setter: a selection put back never reaches
     // outside the editing context.
     set: (ids) => gatedSelectRef.current(ids.filter((id) => documentStore.state.shapes.some((shape) => shape.id === id))),
+    shown: () => shownSelectionRef.current,
   }));
+  const shownSelectionRef = useRef(selectedIds);
+  shownSelectionRef.current = selectedIds;
   const keyHandlerRef = useRef<(event: KeyboardEvent) => void>(() => {});
   const gatedSelectRef = useRef<(ids: string[]) => void>(() => {});
   gatedSelectRef.current = (ids) => setSelectedIds(ids);
   selectedByHandRef.current = (ids) => commandOrder.selectedByHand(ids);
   const replayingKeyRef = useRef(false);
+  // U1: a double-click into a group does not come through the command gate either; opening would hide objects whose edits are still waiting.
+  const openGroupPartInOrder = useCallback((groupId: string, partId: string) => {
+    if (nativeDocument) commandOrder.run(true, () => openGroupPartRef.current(groupId, partId));
+    else openGroupPartRef.current(groupId, partId);
+  }, [commandOrder, nativeDocument]);
+  const openGroupPartRef = useRef<(groupId: string, partId: string) => void>(() => {});
+  openGroupPartRef.current = openGroupPartForEditing;
   // L1-3: THE boundary for operations from the host (menus, toolbar, sidebars): no command has to remember it.
   useEffect(() => {
     if (!nativeDocument) return;
@@ -21326,6 +21336,7 @@ export function LayerlingEditor({
       updateShape: (id, patch) => applyShapeUpdateRef.current(id, patch),
       beginDeferred: (base) => beginDeferredWriteRef.current(base),
       card: (id, name, args) => inspectorCardRef.current(id, name, args),
+      selectFor: (ids) => commandOrder.borrow(ids),
       surfaceTools: (id) => (inspectorCardControlsRef.current.id === id ? inspectorCardControlsRef.current.surface : null),
       surfaceOpen: (open) => setSurfaceTextureOpen(open),
       referenceImage: (id) => (inspectorCardControlsRef.current.id === id ? inspectorCardControlsRef.current.referenceImage : null),
@@ -21546,7 +21557,7 @@ export function LayerlingEditor({
       align: alignSelectionTo, mirror: mirrorSelectionAcross, layFlat: layFlatOnFace, carryDrop: dropCarried, arrange: buildPlates.arrange,
       wrap: wrapSelectionAroundCylinder, textBlock: makeTextBlock, iconTags: makeIconTags, removeTexture: removeSelectedSurfaceTexture,
       portScrews: choosePortPresetWithScrewHoles, vaseAccessories: layOutVaseAccessories, scalePercent: scaleSelectionByPercent, moveInList: moveShapeInList,
-      addShape, select: selectShape, plateMove: buildPlates.move, plateRemove: buildPlates.remove, toPlate: buildPlates.moveSelectionToPlate,
+      addShape, select: selectShape, openPart: openGroupPartInOrder, plateMove: buildPlates.move, plateRemove: buildPlates.remove, toPlate: buildPlates.moveSelectionToPlate,
       // L1-4 (P18): the rest of the plates bar (Add, Rename) and the workplane settings (another plate size), for the plate transactions.
       honeycombKept: () => Object.fromEntries(honeycombKeptRef.current),
       // A24 (P23): writes the plate list directly (the test of the L1-V92 restoration: no product path changes the plates inside a session any more).
@@ -22828,7 +22839,7 @@ export function LayerlingEditor({
             onAddToGroup={addShapesToGroup}
             onTakeOutOfGroup={takePartOutOfGroup}
             onOpenGroup={openGroupForEditing}
-            onOpenGroupPart={openGroupPartForEditing}
+            onOpenGroupPart={openGroupPartInOrder}
             openGroupPartIds={openGroup?.childIds}
             onClose={() => setOutlinerOpen(false)}
           />
