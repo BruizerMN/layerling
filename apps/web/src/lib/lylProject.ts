@@ -1312,7 +1312,7 @@ export async function exportLylProject(input: LylProjectExportInput) {
     formatVersion: hundchen ? HLY_FORMAT_VERSION : neededVersion ?? LYL_FORMAT_VERSION,
     minimumReaderVersion: hundchen ? HLY_MINIMUM_READER_VERSION : neededVersion ?? LYL_MINIMUM_READER_VERSION,
     // Keep these before metadata, assets and states: the identity is then within the first 4 KB of project.json.
-    ...(fileIdentity ? { documentId: fileIdentity.documentId, revisionId: fileIdentity.revisionId, requiredFeatures: linkedVersions.length ? [LINKED_FEATURE] : [], ...(fileIdentity.ancestors?.length ? { ancestors: fileIdentity.ancestors } : {}) } : {}),
+    ...(fileIdentity ? { documentId: fileIdentity.documentId, revisionId: fileIdentity.revisionId, requiredFeatures: linkedVersions.length ? [LINKED_FEATURE] : [], ...(fileIdentity.ancestors?.length ? { ancestors: fileIdentity.ancestors } : {}), ...(fileIdentity.identityOrigin ? { identityOrigin: fileIdentity.identityOrigin } : {}) } : {}),
     createdWithVersion: hundchen ? input.writerVersion || "Hundchen Layers" : LYL_CREATED_WITH_VERSION,
     metadata: {
       ...(input.projectId ? { projectId: input.projectId } : {}),
