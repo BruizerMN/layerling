@@ -148,10 +148,17 @@ describe.skipIf(!file)("publication compilation cost", () => {
       await scenario("recolour a part of a cut body (its colours have to be worked out; the page not done yet)", edit((part) => ({ ...part, color: "#00aa66" })));
       await scenario("move a part of a cut body (as above)", edit((part) => ({ ...part, x: part.x + 1 })));
     }
+    const input = { identity: "hundchen" as const, writerVersion: "perf", projectId: "perf", projectName: "perf", createdAt: 1, modifiedAt: 2, shapes, history: [editorHistoryEntry(shapes, [])], historyIndex: 0, assets: project.assets ?? [], workspace: DEFAULT_WORKPLANE_WORKSPACE, snapGrid: DEFAULT_SNAP_GRID, placementElevation: 0, compressionLevel: 1 as const, retainStates: "latest" as const };
+    const fileIdentity = { documentId: "11111111-1111-4111-8111-111111111111", revisionId: "00000000-0000-4000-8000-000000000001", ancestors: [] };
     // A document that links the whole design: the nested bodies come from the accepted version and need no colour work.
     const linkedHost = [{ id: "own", name: "Own", kind: "box", color: "#d41721", x: 900, z: 0, elevation: 0, width: 10, depth: 10, height: 10, size: 10, rotation: 0 } as unknown as WorkplaneShape, linkedInstanceShape("l", published, "Linked design", { x: 0, y: 0, z: 0 })];
     const nested = await inFreshWorker(linkedHost, false);
     scenarios.push(`  scenario "document that links this design (nested bodies)": ${nested.ms} ms`);
+    // What the nested document weighs: with the link alone, and with its own publication (which bakes the inner bodies again).
+    const hostInput = { ...input, shapes: linkedHost, history: [editorHistoryEntry(linkedHost, [])], assets: [] };
+    const hostOwn = await compilePublication({ shapes: linkedHost, documentId: "d", revisionId: "r", designContentHash: "0".repeat(64), algorithm: "perf" }, publicationBuilder);
+    const hostLinkOnly = await exportLylProject({ ...hostInput, fileIdentity } as never);
+    const hostWithOwn = await exportLylProject({ ...hostInput, fileIdentity, publication: hostOwn } as never);
     t = performance.now();
     await publishedContentHash(published.geometry, published.appearance, published.bodies, published.origin);
     const hashMs = ms(t);
@@ -166,8 +173,6 @@ describe.skipIf(!file)("publication compilation cost", () => {
     const cloned = serialize(packed.value).byteLength;
     const cloneMs = ms(t);
 
-    const input = { identity: "hundchen" as const, writerVersion: "perf", projectId: "perf", projectName: "perf", createdAt: 1, modifiedAt: 2, shapes, history: [editorHistoryEntry(shapes, [])], historyIndex: 0, assets: project.assets ?? [], workspace: DEFAULT_WORKPLANE_WORKSPACE, snapGrid: DEFAULT_SNAP_GRID, placementElevation: 0, compressionLevel: 1 as const, retainStates: "latest" as const };
-    const fileIdentity = { documentId: "11111111-1111-4111-8111-111111111111", revisionId: "00000000-0000-4000-8000-000000000001", ancestors: [] };
     t = performance.now();
     const without = await exportLylProject({ ...input, fileIdentity } as never);
     const writeWithoutMs = ms(t);
@@ -175,6 +180,7 @@ describe.skipIf(!file)("publication compilation cost", () => {
     const withIt = await exportLylProject({ ...input, fileIdentity, publication: published } as never);
     const writeWithMs = ms(t);
 
+    scenarios.push(`  storage: the design ${(without.length / 1048576).toFixed(1)} MB without a publication, ${(withIt.length / 1048576).toFixed(1)} MB with it; a document that only links it ${(hostLinkOnly.length / 1048576).toFixed(1)} MB, and ${(hostWithOwn.length / 1048576).toFixed(1)} MB when it publishes itself too`);
     const rows = [...kinds].sort((a, b) => b[1].create - a[1].create).slice(0, 8).map(([kind, v]) => `${kind} x${v.n / 4} create ${Math.round(v.create / 4)} ms`);
     const report = ([
       `[publication] ${file!.split("/").pop()}`,
