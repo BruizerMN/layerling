@@ -8,6 +8,8 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { strFromU8, unzipSync } from "fflate";
 import type { WorkplaneShape } from "@/types/layerling";
 import { App, box } from "./harness";
+import { readLinkedFile } from "@/lib/lylProject";
+import { instance, version } from "../unit/lso/fixtures";
 
 let app: App | null = null;
 // The export is the editor's own, asked for over the development bridge the harness answers.
@@ -214,6 +216,27 @@ describe("a linked copy exports what its source exports", () => {
     await group(app!, names.slice(1), "bundle");
     expectSame(await exported(app!), loose);
   }, 240_000);
+
+  it("is not exported when the source never published part of it, and says so when the source cannot be checked", async () => {
+    const whole = await sourceDocument([cube("A", {}), cube("B", { x: 20 })]);
+    // The same file with one body's geometry recorded as never published, hashes made to match.
+    const read = await readLinkedFile(whole.bytes);
+    if (read.status !== "ok") throw new Error("unavailable");
+    const broken = await version([{ at: [-5, 0, -5], size: [10, 10, 10] }, { at: [15, 0, -5], size: [10, 10, 10], geometry: "unavailable" }]);
+    app = await App.open([instance(broken, { id: "Window", name: "Window" })]);
+    const refused = await app.mcp("export_mesh", { format: "3mf" });
+    expect([refused.ok, refused.error]).toEqual([false, expect.stringContaining("Window")]);
+    app.close();
+
+    app = await App.open([instance(read.version, { id: "Window", name: "Window", link: "lost" })]);
+    expect((await app.mcp("export_mesh", { format: "3mf" })).data.linkedSourcesUnchecked).toBeUndefined();
+    app.send("linked.state", { link: "lost", status: "missing" });
+    await app.settle(300);
+    const answer = await app.mcp("export_mesh", { format: "3mf" });
+    expect([answer.ok, answer.data.linkedSourcesUnchecked]).toEqual([true, ["Window"]]);
+    // The hatch is for the screen: the file is the same as ever.
+    expectSame(triangles(Uint8Array.from(Buffer.from(answer.data.base64, "base64"))), whole.looks);
+  }, 180_000);
 
   it("takes a colour-only change through the editor", async () => {
     const first = await sourceDocument([cube("A", {})]);

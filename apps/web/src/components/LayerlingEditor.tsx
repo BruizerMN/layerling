@@ -2,6 +2,7 @@
 import { linkedEditRefused } from "@/lib/lso/rules";
 import { linkedChangeJudged, type LinkedChange } from "@/lib/lso/declared";
 import { linkedExportFaceColors } from "@/lib/lso/exportColors";
+import { linkedMissingGeometry, linkedUnchecked } from "@/lib/lso/exportGate";
 import { publicationBuilder } from "@/components/workplane/viewportShapeObjects";
 import { clipboardVersions, copiedHint, rememberCopiedHints, withClipboardVersions } from "@/lib/lso/clipboard";
 import { reconcilePasted } from "@/lib/lso/commands";
@@ -19723,6 +19724,9 @@ export function LayerlingEditor({
         const scoped = ids.length ? [...chosen, ...all.filter((shape) => shape.hole && !chosen.some((picked) => picked.id === shape.id))] : chosen;
         const { visible, hiddenNote } = visibleExportShapes(scoped);
         if (!visible.some((shape) => !shape.hole && !isNonSolidShape(shape))) throw new Error(t(hiddenNote ? "status.exportOnlyHidden" : "status.addSolidBeforeExport"));
+        const linkedIncomplete = linkedMissingGeometry(visible);
+        if (linkedIncomplete.length) throw new Error(t("status.linkedExportIncomplete", { names: linkedIncomplete.join(", ") }));
+        const unchecked = linkedUnchecked(visible);
         const invalidSvg = visible.map(invalidSvgMeshReason).find((reason): reason is string => Boolean(reason));
         if (invalidSvg) throw new Error(t("status.svgInvalid", { reason: invalidSvg }));
         if (format === "dxf") {
@@ -19802,6 +19806,7 @@ export function LayerlingEditor({
           mergedBodies: joined.verschmolzen,
           failedMerges: joined.gescheitert + holeCutsFailed,
           loosePiecesLeftOut: joined.splinters,
+          ...(unchecked.length ? { linkedSourcesUnchecked: unchecked } : {}),
           base64: btoa(binary),
         };
       }
@@ -20302,11 +20307,18 @@ export function LayerlingEditor({
     plateRun: { shapes: WorkplaneShape[]; collect: (fileName: string, content: Blob | string) => Promise<void> } | null = null,
   ): Promise<void> => {
     if (refuseWhileEditingGroup("export")) return;
+    // A linked body that was never published cannot be written: nothing is, rather than a file that only looks complete (lso/exportGate.ts).
+    const refusedForLinks = (shapes: readonly WorkplaneShape[]) => {
+      const incomplete = linkedMissingGeometry(shapes);
+      if (incomplete.length) setNotice(t("status.linkedExportIncomplete", { names: incomplete.join(", ") }), true);
+      return incomplete.length > 0;
+    };
     // "One file per plate" (#456): every plate with something to print as a file of its own, in one ZIP.
     if (!plateRun && buildPlates.exportPlate === "each" && buildPlates.count > 1 && !historyViewStateRef.current && !hasSelection && (format === "stl" || format === "3mf" || format === "obj")) {
       const files: Record<string, Uint8Array> = {};
       const workspaceNow = workspaceSettingsRef.current;
       const baseName = exportName.trim() || projectName;
+      if (refusedForLinks(shapesRef.current)) return;
       for (let index = 0; index < buildPlates.count; index += 1) {
         const onPlate = shapesOnPlateFrame(workspaceNow, shapesRef.current, index);
         if (!onPlate.some((shape) => !shape.hole && !shape.hidden && !isNonSolidShape(shape))) continue;
@@ -20332,12 +20344,15 @@ export function LayerlingEditor({
     const selectionScoped = source.selection;
     // Ausgeblendetes bleibt draussen, wie bei vergleichbaren Programmen: ein beiseitegelegtes
     // Teil soll nicht unbemerkt mitgedruckt werden (Discussion #80).
-    const { visible: sourceShapes, hiddenNote } = visibleExportShapes(source.shapes);
+    const { visible: sourceShapes, hiddenNote: leftOutNote } = visibleExportShapes(source.shapes);
+    const unchecked = linkedUnchecked(sourceShapes);
+    const hiddenNote = leftOutNote + (unchecked.length ? ` ${t("status.linkedExportUnchecked", { names: unchecked.join(", ") })}` : "");
     const exportable = sourceShapes.filter((shape) => !shape.hole && !isNonSolidShape(shape));
     if (exportable.length === 0) {
       setNotice(hiddenNote ? t("status.exportOnlyHidden") : selectionScoped ? t("status.selectSolidBeforeExport") : t("status.addSolidBeforeExport"));
       return;
     }
+    if (refusedForLinks(sourceShapes)) return;
     const invalidSvg = exportable.map(invalidSvgMeshReason).find((reason): reason is string => Boolean(reason));
     if (invalidSvg) {
       setNotice(t("status.svgInvalid", { reason: invalidSvg }), true);
@@ -20511,7 +20526,7 @@ export function LayerlingEditor({
         else if (bedPrinter && exportOverhangs.length > 0) setNotice(bedOverhangMessage(exportOverhangs, `${bedPrinter.vendor} ${bedPrinter.model}`), true);
         else if (verschmolzen > 0) setNotice(t("status.exportUnioned", { count: verschmolzen, label }) + (savedOn ? ` ${savedOn}` : "") + hiddenNote + splinterNote);
         else if (savedFile) setNotice(t("status.stlSavedToFile", { name: savedFile.name }) + hiddenNote + splinterNote);
-        else if (splinters > 0) setNotice((savedOn ? `${savedOn} ` : "") + t("status.exportSplinters", { count: splinters }));
+        else if (splinters > 0) setNotice((savedOn ? `${savedOn} ` : "") + t("status.exportSplinters", { count: splinters }) + hiddenNote);
         else finishNotice(label);
       })
       .catch((error: unknown) => failNotice(label, error));
@@ -20530,6 +20545,8 @@ export function LayerlingEditor({
       : source.shapes;
     const { visible, hiddenNote } = visibleExportShapes(scopedShapes);
     if (!visible.some((shape) => !shape.hole && !isNonSolidShape(shape))) return { drawing: null, hiddenNote };
+    const incomplete = linkedMissingGeometry(visible);
+    if (incomplete.length) throw new Error(t("status.linkedExportIncomplete", { names: incomplete.join(", ") }));
     const { generateDrawing } = await import("@/lib/drawingExport");
     const { meshes, holeCutsFailed } = await exportBodiesWithLooseHoles(visible);
     if (holeCutsFailed) throw new Error(t("status.drawingHoleCutFailed"));
@@ -20575,6 +20592,11 @@ export function LayerlingEditor({
     }
     if (sourceShapes.some((shape) => shape.hole) && !sourceShapes.some((shape) => !shape.hole)) {
       setNotice(t("status.selectSolidForStep"));
+      return;
+    }
+    const incompleteLinks = linkedMissingGeometry(sourceShapes);
+    if (incompleteLinks.length) {
+      setNotice(t("status.linkedExportIncomplete", { names: incompleteLinks.join(", ") }), true);
       return;
     }
     setStepExporting(true);

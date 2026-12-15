@@ -1981,6 +1981,8 @@ export const MESSAGES_ZH_TW: Partial<Record<MessageKey, string>> = {
   "status.groupLocked": "已鎖定的零件無法群組或綑綁。請用 Ctrl+L 解鎖，或用 Ctrl+Shift+L 僅鎖定其形狀：這樣的零件仍可群組",
   "status.linkedPasteKeptVersion": "Pasted. Linked objects show the version this document already uses.",
   "status.linkedPasteCircle": "Not everything was pasted: a linked object would make this document link to itself.",
+  "status.linkedExportIncomplete": "Not exported: the shape of part of {names} was never published by its source. Save the source again, then update the link.",
+  "status.linkedExportUnchecked": "Exported. The source of {names} could not be checked, so the file holds the last accepted version.",
   "status.linkedObjectRefused": "{name} is a linked object: it can be moved, turned, mirrored, scaled evenly, recoloured and bundled. To change its shape, edit the linked document.",
   "status.shapeLockRefused": "形狀已鎖定：可以移動和旋轉，但不能變更（Ctrl+Shift+L 解鎖）",
   "status.shapeLockHeld": "「{name}」的形狀已鎖定：尺寸、設定和名稱保持不變",

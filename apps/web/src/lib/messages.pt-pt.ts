@@ -1857,6 +1857,8 @@ export const MESSAGES_PT_PT: Partial<Record<MessageKey, string>> = {
   "status.groupShapeLocked": "\"{name}\" has its shape locked: unlock it before editing its parts",
   "status.linkedPasteKeptVersion": "Pasted. Linked objects show the version this document already uses.",
   "status.linkedPasteCircle": "Not everything was pasted: a linked object would make this document link to itself.",
+  "status.linkedExportIncomplete": "Not exported: the shape of part of {names} was never published by its source. Save the source again, then update the link.",
+  "status.linkedExportUnchecked": "Exported. The source of {names} could not be checked, so the file holds the last accepted version.",
   "status.linkedObjectRefused": "{name} is a linked object: it can be moved, turned, mirrored, scaled evenly, recoloured and bundled. To change its shape, edit the linked document.",
   "status.shapeLockRefused": "A forma está bloqueada: pode ser movida e rodada, mas não alterada (Ctrl+Shift+L desbloqueia-a)",
   "status.shapeLockHeld": "A forma de \"{name}\" está bloqueada: o tamanho, as definições e o nome mantêm-se",

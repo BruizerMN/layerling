@@ -2025,6 +2025,8 @@ export const MESSAGES_NL: Record<MessageKey, string> = {
   "status.groupLocked": "Een vergrendeld onderdeel kan niet worden gegroepeerd of gebundeld. Ontgrendel het met Ctrl+L, of vergrendel alleen de vorm met Ctrl+Shift+L: dat onderdeel kan wel gegroepeerd worden",
   "status.linkedPasteKeptVersion": "Pasted. Linked objects show the version this document already uses.",
   "status.linkedPasteCircle": "Not everything was pasted: a linked object would make this document link to itself.",
+  "status.linkedExportIncomplete": "Not exported: the shape of part of {names} was never published by its source. Save the source again, then update the link.",
+  "status.linkedExportUnchecked": "Exported. The source of {names} could not be checked, so the file holds the last accepted version.",
   "status.linkedObjectRefused": "{name} is a linked object: it can be moved, turned, mirrored, scaled evenly, recoloured and bundled. To change its shape, edit the linked document.",
   "status.shapeLockRefused": "De vorm is vergrendeld: hij kan worden verplaatst en gedraaid, maar niet veranderd (Ctrl+Shift+L ontgrendelt hem)",
   "status.shapeLockHeld": "Van \"{name}\" is de vorm vergrendeld: maat, instellingen en naam blijven zoals ze zijn",

@@ -5559,6 +5559,8 @@ export const MESSAGES_HU: Partial<Record<MessageKey, string>> = {
   "status.groupLocked": "Zárolt rész nem csoportosítható és nem fogható össze. Oldd fel a Ctrl+L billentyűvel, vagy zárold csak az alakját a Ctrl+Shift+L billentyűvel: az ilyen rész csoportosítható",
   "status.linkedPasteKeptVersion": "Pasted. Linked objects show the version this document already uses.",
   "status.linkedPasteCircle": "Not everything was pasted: a linked object would make this document link to itself.",
+  "status.linkedExportIncomplete": "Not exported: the shape of part of {names} was never published by its source. Save the source again, then update the link.",
+  "status.linkedExportUnchecked": "Exported. The source of {names} could not be checked, so the file holds the last accepted version.",
   "status.linkedObjectRefused": "{name} is a linked object: it can be moved, turned, mirrored, scaled evenly, recoloured and bundled. To change its shape, edit the linked document.",
   "status.shapeLockRefused": "Az alak zárolva van: mozgatható és forgatható, de nem módosítható (a Ctrl+Shift+L feloldja)",
   "status.shapeLockHeld": "„{name}”: az alakja zárolva van; a mérete, a beállításai és a neve változatlan marad",
