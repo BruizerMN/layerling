@@ -7,6 +7,7 @@ import { clipboardVersions, copiedHint, rememberCopiedHints, withClipboardVersio
 import { reconcilePasted } from "@/lib/lso/commands";
 import { linkedInstances } from "@/lib/lso/protection";
 import { compileOwnPublication } from "@/lib/lso/ownPublication";
+import { spawnPublicationWorker } from "@/lib/lso/publicationWorker";
 import type { LinkHint, LinkHints, LinkState } from "@/lib/lso/stored";
 import { linkSummary, MAX_OPENED_LINKS, openedSource, planLinked, type LinkedPlan, type LinkedReason, type LinkStatus } from "@/lib/lso/hostSession";
 import { UpdateMemory } from "@/lib/lso/updates";
@@ -5428,7 +5429,7 @@ export function LayerlingEditor({
         // Where the linked documents are, as the host worked it out for the place being written to; its word replaces ours.
         if (linkHints) linkStateRef.current = { ...linkStateRef.current, hints: { ...linkStateRef.current.hints, ...linkHints } };
         // What documents that link this one will show. Never for a recovery snapshot, and never a reason for a save to fail.
-        const own = !layerling && !recovery ? await compileOwnPublication(input.shapes, publicationBuilder, { signal }).catch(() => { throw new NativeSaveError("cancelled", "The save was cancelled."); }) : null;
+        const own = !layerling && !recovery ? await compileOwnPublication(input.shapes, publicationBuilder, { signal, spawn: typeof Worker === "undefined" ? undefined : spawnPublicationWorker }).catch(() => { throw new NativeSaveError("cancelled", "The save was cancelled."); }) : null;
         // Build 0152: the document is written in Hundchen's own identity; Export writes a Layerling file instead (the document is not touched).
         const bytes = layerling
           ? await exportForLayerling(input)

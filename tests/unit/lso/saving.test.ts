@@ -128,7 +128,8 @@ describe("a document's own publication", () => {
     const content = await readLinkedFile(await published([box(), instance(await v1())], { fileIdentity: { ...identity, ancestors } }));
     if (content.status !== "ok") throw new Error("unavailable");
     expect([content.version.documentId, content.version.revisionId, content.version.ancestors]).toEqual([MASTER, identity.revisionId, ancestors]);
-    expect(content.version.bodies).toHaveLength(2);
+    // The box, and the two bodies of the linked object inside, each on its own.
+    expect(content.version.bodies).toHaveLength(3);
     expect(content.version.dependencies.map((entry) => entry.documentId)).toEqual([DOC_A]);
   });
 

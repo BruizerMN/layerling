@@ -9,6 +9,7 @@
  */
 import * as THREE from "three";
 import { expandBundles } from "@/lib/editorBooleans";
+import { linkedBodies } from "@/lib/lso/bodies";
 import { dependenciesOf } from "@/lib/lso/dependencies";
 import { boundsOf, publishedContentHash } from "@/lib/lso/publication";
 import { PublishedVersion, type PublishedBody } from "@/lib/lso/types";
@@ -93,12 +94,16 @@ function bake(object: THREE.Object3D, fallback: string, into: Soup) {
 export function* compileSteps(input: CompileInput, builder: PublicationBuilder): Generator<void, { geometry: { positions: Float32Array; normals: Float32Array }; origin: [number, number, number]; appearance: Float32Array; bodies: PublishedBody[] }> {
   const soup: Soup = { positions: [], normals: [], colors: [] };
   const bodies: PublishedBody[] = [];
-  for (const shape of publishedRoots(input.shapes)) {
+  // A linked object inside goes out as the bodies its source shows, not as one, so they stay apart however deep the links go.
+  for (const shape of publishedRoots(input.shapes).flatMap(linkedBodies)) {
+    const inner = shape.linked?.version.bodies.length === 1 ? shape.linked.version.bodies[0] : undefined;
     const first = soup.positions.length / 3;
     let geometry: PublishedBody["geometry"] = "ok";
     let appearance: PublishedBody["appearance"] = "ok";
     try {
-      if (builder.coloursUnavailable(shape)) appearance = "unavailable";
+      // What the linked document could not publish, this one cannot either.
+      if (builder.coloursUnavailable(shape) || inner?.appearance === "unavailable") appearance = "unavailable";
+      if (inner?.geometry === "unavailable") geometry = "unavailable";
       const object = builder.create(shape);
       try {
         bake(object, shape.color, soup);
@@ -111,7 +116,7 @@ export function* compileSteps(input: CompileInput, builder: PublicationBuilder):
     }
     const vertexCount = soup.positions.length / 3 - first;
     if (vertexCount === 0 && geometry === "ok") geometry = "unavailable";
-    bodies.push({ name: shape.name, firstVertex: first, vertexCount, color: shape.color, geometry, appearance });
+    bodies.push({ name: inner?.name ?? shape.name, firstVertex: first, vertexCount, color: shape.color, geometry, appearance });
     yield;
   }
   // Stored relative to the middle of the content: far from the document's origin, single precision would otherwise coarsen.

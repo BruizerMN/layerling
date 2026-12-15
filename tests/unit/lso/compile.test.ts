@@ -4,6 +4,8 @@ import * as THREE from "three";
 import { createShapeObject, publicationBuilder } from "@/components/workplane/viewportShapeObjects";
 import { compilePublication } from "@/lib/lso/compile";
 import { publishedContentHash, readVersion, writeVersion } from "@/lib/lso/publication";
+import manifoldModule from "manifold-3d";
+import { rememberManifoldRuntime } from "@/lib/manifoldHandle";
 import type { WorkplaneShape } from "@/types/layerling";
 import { DOC_A, DOC_B, instance, version } from "./fixtures";
 
@@ -23,10 +25,12 @@ function seen(shapes: WorkplaneShape[]) {
       if (!(node instanceof THREE.Mesh) || !node.userData.shapeSurface) return;
       const position = node.geometry.getAttribute("position") as THREE.BufferAttribute;
       const colors = node.geometry.getAttribute("color") as THREE.BufferAttribute | undefined;
-      const material = node.material as THREE.MeshStandardMaterial;
+      const materials = (Array.isArray(node.material) ? node.material : [node.material]) as THREE.MeshStandardMaterial[];
       const indexed = node.geometry.index;
       for (let at = 0; at < (indexed ? indexed.count : position.count); at += 1) {
         const vertex = indexed ? indexed.getX(at) : at;
+        const group = materials.length > 1 ? node.geometry.groups.find((entry) => at >= entry.start && at < entry.start + entry.count) : undefined;
+        const material = materials[group?.materialIndex ?? 0];
         corner.fromBufferAttribute(position, vertex).applyMatrix4(node.matrixWorld);
         const color = material.vertexColors && colors ? new THREE.Color(colors.getX(vertex), colors.getY(vertex), colors.getZ(vertex)) : material.color;
         out.add([...corner.toArray().map(round), color.getHexString()].join(" "));
@@ -101,5 +105,22 @@ describe("the content hash", () => {
     appearance[0] = appearance[1] = appearance[2] = 0.5;
     expect(await publishedContentHash(accepted.geometry, accepted.appearance, accepted.bodies, accepted.origin)).toBe(accepted.publishedContentHash);
     expect(await publishedContentHash(accepted.geometry, appearance, accepted.bodies, accepted.origin)).not.toBe(accepted.publishedContentHash);
+  });
+});
+
+describe("paint in a publication", () => {
+  const painted = () => box({ id: "p", width: 20, depth: 20, height: 20, size: 20, x: 0, z: 0, paint: [{ mode: "circle", color: "#00ff00", size: [20, 20, 20], point: [0, 20, 0], normal: [0, 1, 0], diameter: 8 }] });
+
+  it("is marked unavailable when the kernel that cuts it in is not there, and is exact when it is", async () => {
+    // Before anything loads the kernel, the circle cannot be cut into the face.
+    const without = await compile([painted()]);
+    expect(without.bodies[0].appearance).toBe("unavailable");
+    const runtime = await manifoldModule();
+    runtime.setup();
+    rememberManifoldRuntime(runtime);
+    const cut = await compile([painted()]);
+    expect(cut.bodies[0].appearance).toBe("ok");
+    expect(seen([instance(cut)])).toEqual(seen([painted()]));
+    expect(seen([instance(cut)]).some((corner) => corner.endsWith("00ff00"))).toBe(true);
   });
 });

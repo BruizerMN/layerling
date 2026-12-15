@@ -3644,7 +3644,11 @@ export function buildPartColoredMeshGeometry(
 export const publicationBuilder: PublicationBuilder = {
   create: (shape) => createShapeObject(shape, false, undefined, false),
   dispose: (object) => disposeObject(object),
-  coloursUnavailable: (shape) => !shape.hole && Boolean(shape.importedMesh && shape.groupedShapes?.length) && groupShowsPartColors(shape) && !loadedManifoldRuntime() && partsNeedKernel(shape.groupedShapes!),
+  // Without the kernel a cut body's part colours cannot be told, and paint falls on whole faces instead of its outline.
+  coloursUnavailable: (shape) => !shape.hole && !loadedManifoldRuntime() && (
+    Boolean(shape.paint?.length || shape.groupedShapes?.some((part) => part.paint?.length))
+    || (Boolean(shape.importedMesh && shape.groupedShapes?.length) && groupShowsPartColors(shape) && partsNeedKernel(shape.groupedShapes!))
+  ),
 };
 
 const partObjects: PartObjects = {

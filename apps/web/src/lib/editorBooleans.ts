@@ -1,4 +1,5 @@
 
+import { linkedBodies } from "@/lib/lso/bodies";
 import { bentTubeParameterPatch, bentTubeProfileRadii, bentTubeSettings } from "@/lib/bentTubeGeometry";
 import { BUNDLE_SCOPE_BASE } from "@/lib/cadModifierGroups";
 import { removeLooseSplinters, type DrawnMesh } from "@/lib/meshSplinters";
@@ -1520,7 +1521,9 @@ async function unionOverlappingExportMeshesRaw(shapes: WorkplaneShape[], meshes:
  * A body cut away entirely drops out; one whose cut fails stays whole and is counted.
  */
 export async function exportBodiesWithLooseHoles(visible: readonly WorkplaneShape[], options: { painted?: boolean } = {}) {
-  const solids = visible.filter((shape) => !shape.hole && !isNonSolidShape(shape));
+  // A linked object goes out body by body, as its source would (lso/bodies.ts).
+  const solids = visible.filter((shape) => !shape.hole && !isNonSolidShape(shape)).flatMap(linkedBodies)
+    .filter((shape) => !shape.linked || shape.linked.version.vertexCount > 0);
   // A file that keeps colours (3MF, OBJ) takes a painted body cut along its paint (paintMesh.ts), the kernel loaded
   // first so the strokes are cut in rather than coloured on whole faces. An STL stays one colour and as it was.
   if (options.painted && solids.some((shape) => shape.paint?.length)) await getManifoldRuntime().catch(() => null);
