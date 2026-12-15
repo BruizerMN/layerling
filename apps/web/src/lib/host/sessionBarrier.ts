@@ -20,6 +20,7 @@ export function endsEditingSession(event: HostEvent): boolean {
     case "visualGroups.invoke":
     case "inspector.act":
     case "designInsert.insert":
+    case "linked.apply":
       return true;
     default:
       return false;

@@ -2,8 +2,7 @@ import type { HostBridge } from "@/lib/host/hostBridge";
 import type { SaveFailureCode, SavePhase } from "@/lib/host/hostProtocol";
 import type { FileIdentity } from "@/lib/fileIdentity";
 import type { PublicationOmitted } from "@/lib/lso/ownPublication";
-import type { LinkHint, LinkHints } from "@/lib/lso/stored";
-import type { UpdateMode } from "@/lib/lso/updates";
+import type { LinkHints } from "@/lib/lso/stored";
 
 /** What the editor hands over after packaging the document for a native Save. */
 export interface NativePackage {
@@ -21,8 +20,6 @@ export interface NativePackage {
 
 export interface NativeSaveApi {
   /** Where a link's file is: chosen by the person (the document is modified) or repaired by the host (it is not). */
-  setLinkLocation(link: string, hint: LinkHint, byPerson: boolean): void;
-  setLinkUpdateMode(mode: UpdateMode): void;
   /** Waits for a quiet moment, takes the snapshot, packages it (the same exportLylProject as the browser) and returns the .lyl bytes. */
   createPackage(options: { fileName: string | null; signal: AbortSignal; onPhase: (phase: SavePhase) => void; recovery?: boolean; layerling?: boolean; fileIdentity?: FileIdentity; linkHints?: LinkHints }): Promise<NativePackage>;
   /** The host committed the package: its signature is the saved one now. */

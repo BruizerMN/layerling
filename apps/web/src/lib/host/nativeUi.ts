@@ -107,7 +107,7 @@ export function publishSettingsState(payload: { workspace: Record<string, unknow
   void bridge.sendUi("settings.state", { documentId, ...payload });
 }
 
-type UiEvent = Extract<HostEvent, { type: "ui.command" | "settings.apply" | "settings.watch" | "designInsert.insert" }>;
+type UiEvent = Extract<HostEvent, { type: "ui.command" | "settings.apply" | "settings.watch" | "designInsert.insert" | "linked.open" | "linked.release" | "linked.apply" | "linked.setUpdateMode" | "linked.state" }>;
 
 /** Subscribes to the host's ui events for as long as the page lives, also when the bridge appears after the subscription. */
 export function subscribeNativeUiEvents(listener: (event: UiEvent) => void): () => void {
@@ -116,8 +116,8 @@ export function subscribeNativeUiEvents(listener: (event: UiEvent) => void): () 
     offEvents?.();
     offEvents = bridge
       ? bridge.onEvent((event) => {
-          if (event.type === "ui.command" || event.type === "settings.apply" || event.type === "settings.watch" || event.type === "designInsert.insert") {
-            if (documentId === null || event.payload.documentId === documentId) listener(event);
+          if (event.type === "ui.command" || event.type === "settings.apply" || event.type === "settings.watch" || event.type === "designInsert.insert" || event.type.startsWith("linked.")) {
+            if (documentId === null || event.payload.documentId === documentId) listener(event as UiEvent);
           }
         })
       : null;

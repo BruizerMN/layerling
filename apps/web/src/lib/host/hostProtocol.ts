@@ -1,6 +1,9 @@
 import { parseDocumentDescriptor, type FileDocumentDescriptor } from "@/lib/host/hostDocument";
 import { parseFileIdentity, type FileIdentity } from "@/lib/fileIdentity";
-import { readHints, type LinkHint, type LinkHints } from "@/lib/lso/stored";
+import { readHints, type LinkHints } from "@/lib/lso/stored";
+import type { ConflictChoice } from "@/lib/lso/commands";
+import type { LinkStatus, LinkedOperation } from "@/lib/lso/hostSession";
+import type { ProtectedInstance } from "@/lib/lso/protection";
 
 /**
  * The host protocol: the narrow, versioned contract between the Layerling editor and a native host (the macOS app).
@@ -69,6 +72,8 @@ export const VISUAL_GROUPS_OPS = ["create", "rename", "delete", "toggleGroup", "
  * and what did not, file by file. The files are only read.
  */
 export const DESIGN_INSERT_CAPABILITY = "designInsert.v1";
+/** Linked objects (additive; needs `ui.v1`): the host reads and finds linked files, the page validates them and changes the document. */
+export const LINKED_CAPABILITY = "linkedObjects.v1";
 /** The most files one insert may carry (the host panel is not limited; a bigger selection is refused with a message, never cut). */
 export const DESIGN_INSERT_MAX_FILES = 500;
 /** One entry of a native menu. `items` makes it a submenu. */
@@ -326,6 +331,14 @@ export interface DesignInsertResultRequest {
   protocol: number;
   payload: { documentId: string; requestId: string; imported: Array<{ fileName: string; objectCount: number; omitted?: string[] }>; failures: Array<{ fileName: string; reason: string }> };
 }
+/** `linkedObjects.v1`: the three things the page tells the host (lib/lso/hostSession.ts builds their payloads). */
+export interface LinkedRequest {
+  id: string;
+  session: string;
+  type: "linked.opened" | "linked.result" | "linked.needed";
+  protocol: number;
+  payload: { documentId: string } & Record<string, unknown>;
+}
 /** Build 0007 (`ui.menu.v1`): show a native menu at a point of the page. Answered at once; the choice comes back as the event `menu.result`. */
 export interface MenuShowRequest {
   id: string;
@@ -483,6 +496,7 @@ export type HostRequest =
   | VisualGroupsChooseRequest
   | VisualGroupsPickRequest
   | DesignInsertResultRequest
+  | LinkedRequest
   | HelloRequest
   | ReadyRequest
   | PingRequest
@@ -537,9 +551,12 @@ export type HostEvent =
   | { session: string; protocol: number; id: string; type: "ping"; payload: Record<string, never> }
   /** Protocol 2: the host is closing or reloading the document; the editor abandons an open in progress. */
   | { session: string; protocol: number; id: string; type: "document.cancel"; payload: { documentId: string } }
-  /** Linked objects. `link` is the document's link key. `byPerson`: Locate (modifies the document), not the host's own repair. */
-  | { session: string; protocol: number; id: string; type: "linked.location"; payload: { documentId: string; link: string; hint: LinkHint; byPerson: boolean } }
-  | { session: string; protocol: number; id: string; type: "linked.updateMode"; payload: { documentId: string; mode: "automatic" | "manual" } }
+  /** `linkedObjects.v1`. `documentId` is this window's; a linked file's identity is `sourceDocumentId`; `link` is the document's link key. */
+  | { session: string; protocol: number; id: string; type: "linked.open"; payload: { documentId: string; requestId: string; file: FileDocumentDescriptor } }
+  | { session: string; protocol: number; id: string; type: "linked.release"; payload: { documentId: string; requestId: string } }
+  | { session: string; protocol: number; id: string; type: "linked.apply"; payload: { documentId: string; requestId: string; operation: LinkedOperation; opened?: string; confirmed?: ProtectedInstance[]; onConflict?: ConflictChoice } }
+  | { session: string; protocol: number; id: string; type: "linked.setUpdateMode"; payload: { documentId: string; requestId: string; mode: "automatic" | "manual" } }
+  | { session: string; protocol: number; id: string; type: "linked.state"; payload: { documentId: string; link: string; status: LinkStatus } }
   /** Protocol 3: package the document now. `fileName` (no extension) is the native name the design takes. `uploadToken` names this save's upload endpoint.
    *  `fileIdentity` is written into the package as it is; required unless `reason` is "export-layerling" (a Layerling file has none). */
   | { session: string; protocol: number; id: string; type: "document.save"; payload: { documentId: string; saveId: string; uploadToken: string; fileName: string | null; reason: string; fileIdentity?: FileIdentity; linkHints?: LinkHints } }
@@ -588,6 +605,58 @@ export type HostEvent =
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const isText = (value: unknown): value is string => typeof value === "string" && value.length > 0;
 const isVersionNumber = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 1;
+
+const isLinkKey = (value: unknown): value is string => isText(value) && value.length <= 64;
+const isTexts = (value: unknown): value is string[] => Array.isArray(value) && value.every(isText);
+
+function parseLinkedOperation(value: unknown): LinkedOperation | null {
+  if (!isRecord(value)) return null;
+  const { kind, link, existingLink, ids } = value;
+  const hint = value.hint === undefined ? undefined : isRecord(value.hint) ? readHints({ link: value.hint }).link ?? {} : null;
+  if (hint === null || (existingLink !== undefined && !isLinkKey(existingLink))) return null;
+  const known = { ...(existingLink ? { existingLink } : {}), ...(hint ? { hint } : {}) };
+  if (kind === "insert") return isText(value.name) ? { kind, name: value.name.slice(0, 200), ...known } : null;
+  if (!isLinkKey(link)) return null;
+  if (kind === "relink") return ids === undefined || (isTexts(ids) && ids.length > 0) ? { kind, link, ...(ids ? { ids } : {}), ...known } : null;
+  if (kind === "locate" || kind === "repairHint") return hint ? { kind, link, hint } : null;
+  if (kind !== "update") return null;
+  const { showing, sourceRevisionId, byPerson, establishedSource, descends, incomplete } = value;
+  if (!isTexts(showing) || !isText(sourceRevisionId) || typeof byPerson !== "boolean" || typeof establishedSource !== "boolean" || typeof descends !== "boolean") return null;
+  return { kind, link, showing: [...showing].sort(), sourceRevisionId, byPerson, establishedSource, descends, ...(incomplete === true ? { incomplete } : {}), ...(hint ? { hint } : {}) };
+}
+
+type LinkedEventType = "linked.open" | "linked.release" | "linked.apply" | "linked.setUpdateMode" | "linked.state";
+
+/** The `linkedObjects.v1` events. */
+function parseLinkedEvent(type: string, payload: Record<string, unknown>): { type: LinkedEventType; payload: Record<string, unknown> } | { invalid: string } {
+  const { documentId, requestId } = payload;
+  const bad = { invalid: `${type} payload is incomplete` };
+  if (!isText(documentId)) return bad;
+  if (type === "linked.state") {
+    const { link, status } = payload;
+    const statuses = ["available", "missing", "ambiguous", "divergent", "unreadable", "unavailable"];
+    return isLinkKey(link) && isText(status) && statuses.includes(status) ? { type, payload: { documentId, link, status } } : bad;
+  }
+  if (!isText(requestId)) return bad;
+  if (type === "linked.release") return { type, payload: { documentId, requestId } };
+  if (type === "linked.setUpdateMode") {
+    const { mode } = payload;
+    return mode === "automatic" || mode === "manual" ? { type, payload: { documentId, requestId, mode } } : bad;
+  }
+  if (type === "linked.open") {
+    const file = parseDocumentDescriptor(payload.file);
+    return "invalid" in file || file.kind !== "file" ? bad : { type, payload: { documentId, requestId, file } };
+  }
+  if (type !== "linked.apply") return { invalid: `unknown event ${type}` };
+  const operation = parseLinkedOperation(payload.operation);
+  const { opened, confirmed, onConflict } = payload;
+  if (!operation || (opened !== undefined && !isText(opened))) return bad;
+  if (operation.kind !== "locate" && operation.kind !== "repairHint" && !opened) return bad;
+  if (onConflict !== undefined && onConflict !== "keep-current" && onConflict !== "use-new-for-all") return bad;
+  const named = (entry: unknown) => isRecord(entry) && isText(entry.id) && Array.isArray(entry.holders) && entry.holders.every((holder) => isRecord(holder) && isText(holder.id));
+  if (confirmed !== undefined && !(Array.isArray(confirmed) && confirmed.every(named))) return bad;
+  return { type, payload: { documentId, requestId, operation, ...(opened ? { opened } : {}), ...(confirmed ? { confirmed } : {}), ...(onConflict ? { onConflict } : {}) } };
+}
 
 export function parseProtocolRange(value: unknown): ProtocolRange | null {
   if (!isRecord(value) || !isVersionNumber(value.min) || !isVersionNumber(value.max) || value.min > value.max) return null;
@@ -653,15 +722,9 @@ export function parseHostEvent(value: unknown): HostEvent | { invalid: string } 
   const documentId = value.payload.documentId;
   const saveId = value.payload.saveId;
   const base = { session: value.session, protocol: value.protocol, id: value.id };
-  if (value.type === "linked.location") {
-    const { link, hint, byPerson } = value.payload;
-    if (!isText(documentId) || !isText(link) || link.length > 64 || typeof byPerson !== "boolean" || !isRecord(hint)) return { invalid: "linked.location needs documentId, link, hint and byPerson" };
-    return { ...base, type: "linked.location", payload: { documentId, link, hint: readHints({ [link]: hint })[link] ?? {}, byPerson } };
-  }
-  if (value.type === "linked.updateMode") {
-    const { mode } = value.payload;
-    if (!isText(documentId) || (mode !== "automatic" && mode !== "manual")) return { invalid: "linked.updateMode needs documentId and a mode" };
-    return { ...base, type: "linked.updateMode", payload: { documentId, mode } };
+  if (typeof value.type === "string" && value.type.startsWith("linked.")) {
+    const parsed = parseLinkedEvent(value.type, value.payload);
+    return "invalid" in parsed ? parsed : ({ ...base, ...parsed } as HostEvent);
   }
   if (value.type === "document.save") {
     if (!isText(documentId) || !isText(saveId) || !isText(value.payload.uploadToken)) return { invalid: "document.save needs documentId, saveId and uploadToken" };

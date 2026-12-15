@@ -161,14 +161,6 @@ export function NativeDocumentShell() {
         savesRef.current.forEach((save) => save.abort());
         return;
       }
-      if (event.type === "linked.location") {
-        nativeApiRef.current?.setLinkLocation(event.payload.link, event.payload.hint, event.payload.byPerson);
-        return;
-      }
-      if (event.type === "linked.updateMode") {
-        nativeApiRef.current?.setLinkUpdateMode(event.payload.mode);
-        return;
-      }
       if (event.type === "document.renamed") {
         setDisplayName(event.payload.fileName);
         return;

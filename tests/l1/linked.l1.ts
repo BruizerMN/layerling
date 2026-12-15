@@ -177,7 +177,7 @@ describe("two copies of one linked document side by side", () => {
 describe("where linked documents are, and how they update (P48)", () => {
   const dirty = () => ([...app.posts].reverse().find((post) => post.type === "document.changed")?.payload as { dirty: boolean } | undefined)?.dirty ?? false;
   const location = async (path: string, byPerson: boolean) => {
-    app.send("linked.location", { link: `link-to-${DOC_A}`, hint: { absolutePath: path }, byPerson });
+    app.send("linked.apply", { requestId: "at", operation: { kind: byPerson ? "locate" : "repairHint", link: `link-to-${DOC_A}`, hint: { absolutePath: path } } });
     await app.settle(300);
   };
   const links = async () => (await app.save()).document.links;
@@ -200,12 +200,12 @@ describe("where linked documents are, and how they update (P48)", () => {
 
   it("the update mode modifies the document, is saved, and is not an Undo step", async () => {
     await open();
-    app.send("linked.updateMode", { mode: "manual" });
+    app.send("linked.setUpdateMode", { requestId: "m1", mode: "manual" });
     await app.settle(300);
     expect(dirty()).toBe(true);
     await app.undo();
     expect((await app.save()).document.linkUpdateMode).toBe("manual");
-    app.send("linked.updateMode", { mode: "automatic" });
+    app.send("linked.setUpdateMode", { requestId: "m2", mode: "automatic" });
     await app.settle(300);
     expect(dirty()).toBe(false);
   });

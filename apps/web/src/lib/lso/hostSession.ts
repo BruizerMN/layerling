@@ -1,0 +1,139 @@
+/**
+ * The page side of the host's linked-object messages (`linkedObjects.v1`): what an operation does to the document, and
+ * what the host is told about the document's links. Pure; the editor supplies the objects and performs the write.
+ *
+ * The host reads files, finds them, watches them and owns every dialog. The page validates what it is given and judges
+ * locks and dependency circles itself, at the moment of the write, whatever the host concluded earlier.
+ */
+import { insertLinked, relinkInstances, type ConflictChoice, type LinkRefusal } from "@/lib/lso/commands";
+import type { LinkedChange } from "@/lib/lso/declared";
+import { linkedInstances, protectedInstances, type ProtectedInstance } from "@/lib/lso/protection";
+import { LinkedUpdateRefused, withLinkedVersion } from "@/lib/lso/replace";
+import type { LinkHint, LinkHints } from "@/lib/lso/stored";
+import type { PublishedVersion, VersionRecord } from "@/lib/lso/types";
+import { automaticMayAccept, incompleteBodies, judgeUpdate, linkState, type UpdateMemory, type UpdateMode } from "@/lib/lso/updates";
+import type { WorkplaneShape } from "@/types/layerling";
+
+export type LinkedOperation =
+  | { kind: "insert"; name: string; existingLink?: string; hint?: LinkHint }
+  /** `ids`: only those instances; without it, the whole relationship. */
+  | { kind: "relink"; link: string; ids?: string[]; existingLink?: string; hint?: LinkHint }
+  /** `showing`: the published content the host saw on the link when it asked. `sourceRevisionId`: the file's, re-read just before sending. */
+  | { kind: "update"; link: string; showing: string[]; sourceRevisionId: string; byPerson: boolean; establishedSource: boolean; descends: boolean; incomplete?: boolean; hint?: LinkHint }
+  /** The person's Locate: the document is modified, Undo is not involved. */
+  | { kind: "locate"; link: string; hint: LinkHint }
+  /** The host's own repair of a hint: written with the next save, not a modification. */
+  | { kind: "repairHint"; link: string; hint: LinkHint };
+
+export type LinkedReason =
+  | "confirm" | "version-conflict" | "ask" | "circle" | "self" | "gone" | "incomplete" | "changed"
+  | "unreadable" | "stale" | "busy" | "sketch" | "presentation" | "refused";
+
+export type LinkedRefusal = {
+  outcome: "refused";
+  reason: LinkedReason;
+  protected?: ProtectedInstance[];
+  current?: { revisionId: string; publishedContentHash: string };
+  instances?: { id: string; name: string }[];
+};
+
+export type LinkedPlan =
+  | LinkedRefusal
+  | { outcome: "unchanged"; link: string }
+  | { outcome: "apply"; shapes: WorkplaneShape[]; change: LinkedChange; link: string; ids: string[] };
+
+export type LinkStatus = "available" | "missing" | "ambiguous" | "divergent" | "unreadable" | "unavailable";
+
+/** At most this many opened files are held; the oldest is let go and its operation then answers "stale". */
+export const MAX_OPENED_LINKS = 16;
+
+const refusal = (reason: LinkedReason, extra: Partial<LinkedRefusal> = {}): LinkedRefusal => ({ outcome: "refused", reason, ...extra });
+
+const commandRefusal = (refused: LinkRefusal): LinkedRefusal => {
+  if (refused.reason === "confirm") return refusal("confirm", { protected: refused.protected });
+  if (refused.reason === "version-conflict") {
+    const { revisionId, publishedContentHash } = refused.current;
+    return refusal("version-conflict", { current: { revisionId, publishedContentHash }, instances: refused.instances });
+  }
+  return refusal(refused.reason);
+};
+
+const instancesOf = (shapes: readonly WorkplaneShape[], link: string) => linkedInstances(shapes).map(({ shape }) => shape).filter((shape) => shape.linked!.link === link);
+
+export function planLinked(
+  shapes: readonly WorkplaneShape[],
+  operation: Extract<LinkedOperation, { kind: "insert" | "relink" | "update" }>,
+  version: PublishedVersion,
+  at: { masterId: string; mode: UpdateMode; memory: UpdateMemory; confirmed?: readonly ProtectedInstance[]; onConflict?: ConflictChoice },
+): LinkedPlan {
+  const { masterId, confirmed, onConflict } = at;
+  if (operation.kind === "insert") {
+    const result = insertLinked(shapes, { version, link: operation.existingLink, onConflict, confirmed, masterId, name: operation.name, origin: { x: 0, y: 0, z: 0 } });
+    if ("refused" in result) return commandRefusal(result.refused);
+    const added = result.shapes.find((shape) => shape.id === result.id)!;
+    return { outcome: "apply", shapes: result.shapes, change: result.change, link: added.linked!.link, ids: [result.id] };
+  }
+  const present = instancesOf(shapes, operation.link);
+  if (operation.kind === "relink") {
+    const ids = operation.ids ?? present.map((shape) => shape.id);
+    const result = relinkInstances(shapes, { version, link: operation.existingLink, onConflict, confirmed, masterId, ids });
+    if ("refused" in result) return commandRefusal(result.refused);
+    const before = new Map(linkedInstances(shapes).map(({ shape }) => [shape.id, shape.linked!]));
+    const after = linkedInstances(result.shapes).map(({ shape }) => shape);
+    const link = after.find((shape) => shape.id === ids[0])!.linked!.link;
+    const same = after.every((shape) => before.get(shape.id)!.link === shape.linked!.link && before.get(shape.id)!.version === shape.linked!.version);
+    return same ? { outcome: "unchanged", link } : { outcome: "apply", shapes: result.shapes, change: result.change, link, ids };
+  }
+
+  const { link, byPerson } = operation;
+  if (!present.length) return refusal("gone");
+  if (present.every((shape) => linkState(shape.linked!.version, version) === "current")) return { outcome: "unchanged", link };
+  // Unattended: only the established file's own later version, in automatic mode, with nothing protected.
+  if (!byPerson && !(operation.establishedSource && operation.descends && automaticMayAccept(shapes, link, version, { established: true, mode: at.mode, memory: at.memory, masterId }))) {
+    return refusal("ask");
+  }
+  const document = { store: at, replacements: 0 };
+  const refused = judgeUpdate(
+    { link, candidate: version, showing: operation.showing, confirmed: byPerson ? confirmed ?? [] : [], acceptedIncomplete: Boolean(operation.incomplete), document, context: 0 },
+    { shapes, document, context: 0, sourceRevisionId: operation.sourceRevisionId, masterId },
+  );
+  if (refused) {
+    if (refused.reason === "confirm") return refusal("confirm", { protected: refused.protected });
+    if (refused.reason === "incomplete" || refused.reason === "circle") return refusal(refused.reason);
+    if (refused.reason === "link-gone") return refusal("gone");
+    return refusal("changed");
+  }
+  const ids = present.map((shape) => shape.id);
+  try {
+    return { outcome: "apply", shapes: withLinkedVersion(shapes, link, version), change: { moves: [{ ids, link, version }] }, link, ids };
+  } catch (error) {
+    if (error instanceof LinkedUpdateRefused) return refusal("refused");
+    throw error;
+  }
+}
+
+/** What an opened file is, for the host to compare and decide by. */
+export const openedSource = (version: VersionRecord) => ({
+  sourceDocumentId: version.documentId,
+  revisionId: version.revisionId,
+  ancestors: version.ancestors,
+  publishedContentHash: version.publishedContentHash,
+  designContentHash: version.designContentHash,
+  incompleteBodies: incompleteBodies(version).length,
+});
+
+/** The document's links as they stand, for the host to resolve and watch. One entry per link and version shown. */
+export function linkSummary(shapes: readonly WorkplaneShape[], hints: LinkHints) {
+  const found = new Map<string, { link: string; version: PublishedVersion; instances: number }>();
+  for (const { shape } of linkedInstances(shapes)) {
+    const { link, version } = shape.linked!;
+    const key = `${link} ${version.publishedContentHash} ${version.designContentHash}`;
+    const entry = found.get(key);
+    if (entry) entry.instances += 1;
+    else found.set(key, { link, version, instances: 1 });
+  }
+  return [...found.values()].map(({ link, version, instances }) => {
+    const { incompleteBodies: _incomplete, ...source } = openedSource(version);
+    return { link, ...source, instances, protected: protectedInstances(shapes, link).length, hint: hints[link] ?? {} };
+  });
+}

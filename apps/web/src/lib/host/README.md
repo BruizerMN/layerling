@@ -89,6 +89,32 @@ The editor packages **its current state only** (one history entry, ZIP level 1, 
 
 Fixtures: `fixtures/v3/`.
 
+## Capability `linkedObjects.v1`: Linked Smart Objects (additive, needs `ui.v1`)
+
+The host reads, finds and watches linked files and owns every dialog. The page validates what it is sent, changes the document, and judges locks and
+dependency circles at the moment of the write. `documentId` is always this window's; a linked file's identity is `sourceDocumentId`; `link` is the
+document's link key. Fixtures: `fixtures/linked/`.
+
+| Direction | Message | Payload (besides `documentId`) |
+|---|---|---|
+| host -> editor | `linked.open` | `requestId`, `file` (descriptor as in `designInsert.insert`) |
+| editor -> host | `linked.opened` | `requestId`, `status`: `ok`, `unavailable` (no usable publication) or `unreadable`; `source`: `sourceDocumentId`, `revisionId`, and when ok `ancestors`, `publishedContentHash`, `designContentHash`, `incompleteBodies` |
+| host -> editor | `linked.release` | `requestId` of the open. The page holds at most 16 opened files and drops them all when the document is replaced |
+| host -> editor | `linked.apply` | `requestId`, `operation`, `opened` (the open's `requestId`; not for `locate`, `repairHint`), `confirmed?`, `onConflict?`: `keep-current` or `use-new-for-all` |
+| host -> editor | `linked.setUpdateMode` | `requestId`, `mode`. Modifies the document; no Undo step |
+| editor -> host | `linked.result` | `requestId`, `outcome`: `applied`, `unchanged`, `refused`; `link?`, `ids?`, `reason?`, `protected?`, `current?`, `instances?` |
+| editor -> host | `linked.needed` | `updateMode`, `links`: `link`, `sourceDocumentId`, `revisionId`, `ancestors`, `publishedContentHash`, `designContentHash`, `instances`, `protected` (count), `hint`. Sent whenever it changes |
+| host -> editor | `linked.state` | `link`, `status`: `available`, `missing`, `ambiguous`, `divergent`, `unreadable`, `unavailable` |
+
+Operations: `insert {name, existingLink?, hint?}`; `relink {link, ids?, existingLink?, hint?}` (`ids`: only those instances); `update {link, showing,
+sourceRevisionId, byPerson, establishedSource, descends, incomplete?, hint?}`; `locate {link, hint}` (modifies, no Undo); `repairHint {link, hint}`
+(neither). Insert, relink and update are one Undo step each. The host re-reads the file's revision just before sending `update`.
+
+Reasons: `confirm` (show ONE confirmation, resend with `confirmed` = `protected`; asked again if the set has grown), `version-conflict` (resend with
+`onConflict`), `ask` (an unattended update the page will not make: not the established file, not a descendant, manual mode, declined by Undo, or
+protected), `circle`, `self`, `gone`, `incomplete`, `changed`, `unreadable`, `stale` (opened file released or document replaced), `busy`, `sketch`,
+`presentation`, `refused`. A refusal changes nothing.
+
 ## Capability `designInsert.v1`: Import Layerling Files (Build 0070; additive, needs `ui.v1`)
 
 The host owns the menu command (File > Import Layerling Files…) and the file panel; the editor owns the import. Its engine is "Insert into this design" (`insertDesignFile`: `importLylProject` + `placeInsertedDesign`), run for a list of files and committed ONCE.

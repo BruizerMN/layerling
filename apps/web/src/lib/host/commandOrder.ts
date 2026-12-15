@@ -31,6 +31,8 @@ export function commandChanges(event: HostEvent): boolean | null {
       return isEditingCommand(event.payload.command);
     case "ribbon.invoke":
     case "designInsert.insert":
+    case "linked.apply":
+    case "linked.setUpdateMode":
       return true;
     case "objects.invoke":
       return !["select", "focus", "isolation"].includes(event.payload.op);

@@ -7,7 +7,10 @@ import { clipboardVersions, copiedHint, rememberCopiedHints, withClipboardVersio
 import { reconcilePasted } from "@/lib/lso/commands";
 import { linkedInstances } from "@/lib/lso/protection";
 import { compileOwnPublication } from "@/lib/lso/ownPublication";
-import type { LinkHints, LinkState } from "@/lib/lso/stored";
+import type { LinkHint, LinkHints, LinkState } from "@/lib/lso/stored";
+import { linkSummary, MAX_OPENED_LINKS, openedSource, planLinked, type LinkedPlan, type LinkedReason, type LinkStatus } from "@/lib/lso/hostSession";
+import { UpdateMemory } from "@/lib/lso/updates";
+import type { PublishedVersion } from "@/lib/lso/types";
 import type { UpdateMode } from "@/lib/lso/updates";
 import { type GroupHoleChange, withHoleDiameters } from "@/lib/groupHoles";
 import { watchAutoTitles } from "@/lib/autoButtonTitles";
@@ -264,7 +267,7 @@ import { documentSettingsView, effectiveWorkspace, splitWorkspace } from "@/lib/
 import { useFileAccept } from "@/lib/fileAccept";
 import { NATIVE_SAVE_UNAVAILABLE } from "@/lib/host/nativeStrings";
 import { exportForLayerling } from "@/lib/layerlingExport";
-import { exportLylProject, LYL_CREATED_WITH_VERSION, LYL_MEDIA_TYPE, lylThumbnailFiles } from "@/lib/lylProject";
+import { exportLylProject, LYL_CREATED_WITH_VERSION, LYL_MEDIA_TYPE, lylThumbnailFiles, readLinkedFile } from "@/lib/lylProject";
 import { saveWithLessHistoryIfNeeded } from "@/lib/historyTrim";
 import { projectThumbnailPngBytes } from "@/lib/backupDownload";
 import { isBuildMessage, reportWorkerBuild } from "@/lib/buildStamp";
@@ -5351,16 +5354,6 @@ export function LayerlingEditor({
   useEffect(() => {
     if (!nativeDocument || !nativeApiRef) return;
     const api: NativeSaveApi = {
-      // Locate and the update mode are the person's changes: the document is modified, and Undo is not involved.
-      setLinkLocation: (link, hint, byPerson) => {
-        const state = linkStateRef.current;
-        linkStateRef.current = { ...state, hints: { ...state.hints, [link]: hint }, chosen: byPerson ? { ...state.chosen, [link]: hint } : state.chosen };
-        nativeTrackerRef.current?.update(nativeSignature());
-      },
-      setLinkUpdateMode: (mode) => {
-        linkStateRef.current = { ...linkStateRef.current, updateMode: mode };
-        nativeTrackerRef.current?.update(nativeSignature());
-      },
       createPackage: async ({ fileName, signal, onPhase, recovery, layerling, fileIdentity, linkHints }): Promise<NativePackage> => {
         const tracker = nativeTrackerRef.current;
         if (!tracker) throw new NativeSaveError("internal", "The editor is not ready to save.");
@@ -15959,6 +15952,112 @@ export function LayerlingEditor({
         .finally(() => { designInsertBusyRef.current = false; });
     });
   }, [nativeDocument, setNotice]);
+  // Linked objects (`linkedObjects.v1`, lib/lso/hostSession.ts). The host reads and finds files and owns the dialogs; the page validates what it is sent,
+  // judges locks and circles at the moment of the write, and reports the document's links. Opened versions are held until released, or until the document
+  // is replaced. Link statuses are kept for the looks of missing and unavailable links, which are not drawn yet.
+  const linkedSessionRef = useRef({ opened: new Map<string, { version: PublishedVersion; replacements: number }>(), memory: new UpdateMemory(), statuses: new Map<string, LinkStatus>(), sent: "" });
+  const publishLinked = useCallback(() => {
+    const bridge = getHostBridge();
+    const documentId = nativeDocument?.documentId;
+    if (!bridge?.supportsLinked() || !documentId) return;
+    const { hints, updateMode } = linkStateRef.current;
+    const links = linkSummary(documentStore.state.shapes, hints);
+    const signature = JSON.stringify([updateMode, links]);
+    const session = linkedSessionRef.current;
+    if (signature === session.sent || (!links.length && !session.sent)) return;
+    session.sent = signature;
+    void bridge.sendUi("linked.needed", { documentId, updateMode, links });
+  }, [documentStore, nativeDocument]);
+  useEffect(() => { publishLinked(); }, [publishLinked, shapes]);
+  useEffect(() => {
+    if (!nativeDocument) return;
+    const session = linkedSessionRef.current;
+    const changed = () => {
+      nativeTrackerRef.current?.update(nativeSignature());
+      publishLinked();
+    };
+    const setHint = (link: string, hint: LinkHint, byPerson: boolean) => {
+      const state = linkStateRef.current;
+      linkStateRef.current = { ...state, hints: { ...state.hints, [link]: hint }, chosen: byPerson ? { ...state.chosen, [link]: hint } : state.chosen };
+    };
+    return subscribeNativeUiEvents((event) => {
+      if (event.type !== "linked.open" && event.type !== "linked.release" && event.type !== "linked.apply" && event.type !== "linked.setUpdateMode" && event.type !== "linked.state") return;
+      const { documentId } = event.payload;
+      if (event.type === "linked.state") {
+        session.statuses.set(event.payload.link, event.payload.status);
+        return;
+      }
+      const { requestId } = event.payload;
+      const send = (type: "linked.opened" | "linked.result", payload: Record<string, unknown>) => void getHostBridge()?.sendUi(type, { documentId, requestId, ...payload });
+      if (event.type === "linked.release") {
+        session.opened.delete(requestId);
+        return;
+      }
+      if (event.type === "linked.open") {
+        const replacements = documentStore.replacements;
+        const { file } = event.payload;
+        void (async () => {
+          try {
+            const content = await readLinkedFile(await fetchDocumentBytes(file));
+            if (content.status !== "ok") return send("linked.opened", { status: "unavailable", source: { sourceDocumentId: content.documentId, revisionId: content.revisionId } });
+            for (const [key, entry] of session.opened) if (entry.replacements !== documentStore.replacements) session.opened.delete(key);
+            session.opened.set(requestId, { version: content.version, replacements });
+            while (session.opened.size > MAX_OPENED_LINKS) session.opened.delete(session.opened.keys().next().value!);
+            send("linked.opened", { status: "ok", source: openedSource(content.version) });
+          } catch {
+            send("linked.opened", { status: "unreadable" });
+          }
+        })();
+        return;
+      }
+      if (event.type === "linked.setUpdateMode") {
+        linkStateRef.current = { ...linkStateRef.current, updateMode: event.payload.mode };
+        changed();
+        send("linked.result", { outcome: "applied" });
+        return;
+      }
+      const { operation, opened, confirmed, onConflict } = event.payload;
+      const refuse = (reason: LinkedReason) => send("linked.result", { outcome: "refused", reason });
+      const current = designInsertRef.current;
+      if (current.presentation) return refuse("presentation");
+      if (current.sketch) return refuse("sketch");
+      if (operation.kind === "locate" || operation.kind === "repairHint") {
+        if (!linkStateRef.current.hints[operation.link] && !linkedInstances(documentStore.state.shapes).some(({ shape }) => shape.linked!.link === operation.link)) return refuse("gone");
+        setHint(operation.link, operation.hint, operation.kind === "locate");
+        changed();
+        send("linked.result", { outcome: "applied", link: operation.link });
+        return;
+      }
+      if (designInsertBusyRef.current) return refuse("busy");
+      const entry = session.opened.get(opened!);
+      if (!entry || entry.replacements !== documentStore.replacements) return refuse("stale");
+      let plan: LinkedPlan | null = null;
+      const written = editShapes("Linked object", (shapesNow) => {
+        plan = planLinked(shapesNow, operation, entry.version, {
+          masterId: linkStateRef.current.masterId ?? "", mode: linkStateRef.current.updateMode, memory: session.memory, confirmed, onConflict,
+        });
+        if (plan.outcome === "refused") return { refused: "" };
+        if (plan.outcome === "unchanged") return null;
+        return { shapes: plan.shapes, linkedChange: plan.change, ...(operation.kind === "insert" ? { selectedIds: plan.ids } : {}) };
+      });
+      const result = plan as LinkedPlan | null;
+      // Never composed: the boundary refused before asking (history view, an editing session it could not close).
+      if (!result) return refuse("refused");
+      if (result.outcome === "refused") {
+        const { outcome, ...rest } = result;
+        return send("linked.result", { outcome, ...rest });
+      }
+      if (result.outcome === "unchanged") {
+        if (operation.hint) setHint(result.link, operation.hint, false);
+        return send("linked.result", { outcome: "unchanged", link: result.link });
+      }
+      if (written !== "applied") return refuse("refused");
+      if (operation.hint) setHint(result.link, operation.hint, false);
+      if (operation.kind === "update" && !operation.byPerson) session.memory.noteAutomatic(result.link, entry.version);
+      publishLinked();
+      send("linked.result", { outcome: "applied", link: result.link, ids: result.ids });
+    });
+  }, [documentStore, editShapes, nativeDocument, nativeSignature, publishLinked]);
   /**
    * A custom shape put into the design, from the shapes panel or the command search: like the shapes of the library it
    * hangs on the pointer and sits down where you click, also on a face (#463). Without "click to place" it stays where

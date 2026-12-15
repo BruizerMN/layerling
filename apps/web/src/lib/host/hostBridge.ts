@@ -11,6 +11,7 @@ import {
   OBJECTS_CAPABILITY,
   INSPECTOR_CAPABILITY,
   DESIGN_INSERT_CAPABILITY,
+  LINKED_CAPABILITY,
   HOST_BOOTSTRAP_KEY,
   HOST_HANDLER_NAME,
   HOST_PROTOCOL_MAX,
@@ -145,6 +146,8 @@ export interface HostBridge {
   supportsInspector(): boolean;
   /** True once the host granted `designInsert.v1` (File > Import Layerling Files). */
   supportsDesignInsert(): boolean;
+  /** True once the host granted `linkedObjects.v1`. */
+  supportsLinked(): boolean;
   getConnection(): HostConnection;
   subscribe(listener: (connection: HostConnection) => void): () => void;
   dispose(): void;
@@ -169,7 +172,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 export type DocumentMessageType = "document.request" | "document.progress" | "document.opened" | "document.failed";
-export type UiMessageType = "ui.state" | "ui.action" | "settings.state" | "menu.show" | "ribbon.state" | "visualGroups.state" | "visualGroups.choose" | "visualGroups.pick" | "objects.tree" | "objects.patch" | "objects.selection" | "objects.focus" | "objects.isolation" | "inspector.context" | "inspector.values" | "inspector.ack" | "inspector.flushed" | "inspector.surface" | "inspector.actAck" | "designInsert.result";
+export type UiMessageType = "ui.state" | "ui.action" | "settings.state" | "menu.show" | "ribbon.state" | "visualGroups.state" | "visualGroups.choose" | "visualGroups.pick" | "objects.tree" | "objects.patch" | "objects.selection" | "objects.focus" | "objects.isolation" | "inspector.context" | "inspector.values" | "inspector.ack" | "inspector.flushed" | "inspector.surface" | "inspector.actAck" | "designInsert.result" | "linked.opened" | "linked.result" | "linked.needed";
 export type SaveMessageType = "document.changed" | "document.save.progress" | "document.save.commit" | "document.save.failed";
 
 export function createHostBridge(env: HostEnvironment | null, options: HostBridgeOptions): HostBridge {
@@ -226,6 +229,7 @@ export function createHostBridge(env: HostEnvironment | null, options: HostBridg
   const inspectorGranted = () => uiGranted() && (connection.state === "connected" || connection.state === "ready") && connection.capabilities.includes(INSPECTOR_CAPABILITY);
   const objectsGranted = () => uiGranted() && (connection.state === "connected" || connection.state === "ready") && connection.capabilities.includes(OBJECTS_CAPABILITY);
   const designInsertGranted = () => uiGranted() && (connection.state === "connected" || connection.state === "ready") && connection.capabilities.includes(DESIGN_INSERT_CAPABILITY);
+  const linkedGranted = () => uiGranted() && (connection.state === "connected" || connection.state === "ready") && connection.capabilities.includes(LINKED_CAPABILITY);
   const menuGranted = () => uiGranted() && (connection.state === "connected" || connection.state === "ready") && connection.capabilities.includes(UI_MENU_CAPABILITY);
 
   const receive: HostReceiver = (event) => {
@@ -240,8 +244,8 @@ export function createHostBridge(env: HostEnvironment | null, options: HostBridg
       eventListeners.forEach((listener) => listener(parsed));
       return { ok: true };
     }
-    if (parsed.type === "ui.command" || parsed.type === "settings.apply" || parsed.type === "settings.watch" || parsed.type === "menu.result" || parsed.type === "menu.highlight" || parsed.type === "ribbon.invoke" || parsed.type === "ribbon.native" || parsed.type === "visualGroups.invoke" || parsed.type === "visualGroups.watch" || parsed.type === "objects.invoke" || parsed.type === "objects.watch" || parsed.type === "inspector.invoke" || parsed.type === "inspector.watch" || parsed.type === "inspector.act" || parsed.type === "inspector.flush" || parsed.type === "designInsert.insert") {
-      if (!uiGranted() || (parsed.type === "designInsert.insert" && !designInsertGranted()) || ((parsed.type === "ribbon.invoke" || parsed.type === "ribbon.native") && !ribbonGranted()) || ((parsed.type === "visualGroups.invoke" || parsed.type === "visualGroups.watch") && !visualGroupsGranted()) || ((parsed.type === "objects.invoke" || parsed.type === "objects.watch") && !objectsGranted()) || ((parsed.type === "inspector.invoke" || parsed.type === "inspector.watch" || parsed.type === "inspector.act" || parsed.type === "inspector.flush") && !inspectorGranted())) return { ok: false, code: "bad-request", message: "ui events were not negotiated" };
+    if (parsed.type === "ui.command" || parsed.type === "settings.apply" || parsed.type === "settings.watch" || parsed.type === "menu.result" || parsed.type === "menu.highlight" || parsed.type === "ribbon.invoke" || parsed.type === "ribbon.native" || parsed.type === "visualGroups.invoke" || parsed.type === "visualGroups.watch" || parsed.type === "objects.invoke" || parsed.type === "objects.watch" || parsed.type === "inspector.invoke" || parsed.type === "inspector.watch" || parsed.type === "inspector.act" || parsed.type === "inspector.flush" || parsed.type === "designInsert.insert" || parsed.type.startsWith("linked.")) {
+      if (!uiGranted() || (parsed.type === "designInsert.insert" && !designInsertGranted()) || (parsed.type.startsWith("linked.") && !linkedGranted()) || ((parsed.type === "ribbon.invoke" || parsed.type === "ribbon.native") && !ribbonGranted()) || ((parsed.type === "visualGroups.invoke" || parsed.type === "visualGroups.watch") && !visualGroupsGranted()) || ((parsed.type === "objects.invoke" || parsed.type === "objects.watch") && !objectsGranted()) || ((parsed.type === "inspector.invoke" || parsed.type === "inspector.watch" || parsed.type === "inspector.act" || parsed.type === "inspector.flush") && !inspectorGranted())) return { ok: false, code: "bad-request", message: "ui events were not negotiated" };
       env?.log("debug", `host event ${parsed.type}`);
       const deliver = () => eventListeners.forEach((listener) => listener(parsed));
       if (commandBarrier) commandBarrier(parsed, deliver);
@@ -329,7 +333,7 @@ export function createHostBridge(env: HostEnvironment | null, options: HostBridg
       return outcome.kind === "ok" ? { ok: true as const, payload: outcome.payload } : { ok: false as const, failure: outcome.failure };
     },
     async sendUi(type, payload) {
-      if (!uiGranted() || (type === "menu.show" && !menuGranted()) || (type === "ribbon.state" && !ribbonGranted()) || ((type === "visualGroups.state" || type === "visualGroups.choose" || type === "visualGroups.pick") && !visualGroupsGranted()) || ((type === "objects.tree" || type === "objects.patch" || type === "objects.selection" || type === "objects.focus" || type === "objects.isolation") && !objectsGranted()) || ((type === "inspector.context" || type === "inspector.values" || type === "inspector.ack" || type === "inspector.flushed" || type === "inspector.surface" || type === "inspector.actAck") && !inspectorGranted()) || (type === "designInsert.result" && !designInsertGranted())) return { ok: false as const, failure: { code: "unsupported-capability" as const, message: "the host did not grant ui support" } };
+      if (!uiGranted() || (type === "menu.show" && !menuGranted()) || (type === "ribbon.state" && !ribbonGranted()) || ((type === "visualGroups.state" || type === "visualGroups.choose" || type === "visualGroups.pick") && !visualGroupsGranted()) || ((type === "objects.tree" || type === "objects.patch" || type === "objects.selection" || type === "objects.focus" || type === "objects.isolation") && !objectsGranted()) || ((type === "inspector.context" || type === "inspector.values" || type === "inspector.ack" || type === "inspector.flushed" || type === "inspector.surface" || type === "inspector.actAck") && !inspectorGranted()) || (type === "designInsert.result" && !designInsertGranted()) || (type.startsWith("linked.") && !linkedGranted())) return { ok: false as const, failure: { code: "unsupported-capability" as const, message: "the host did not grant ui support" } };
       const request = { id: nextId(), session, type, protocol: negotiated, payload } as HostRequest;
       const outcome = await exchange(request, `${type}.ok`);
       return outcome.kind === "ok" ? { ok: true as const, payload: outcome.payload } : { ok: false as const, failure: outcome.failure };
@@ -341,6 +345,7 @@ export function createHostBridge(env: HostEnvironment | null, options: HostBridg
     supportsObjects: objectsGranted,
     supportsInspector: inspectorGranted,
     supportsDesignInsert: designInsertGranted,
+    supportsLinked: linkedGranted,
     supportsDocuments: documentsGranted,
     supportsSave: saveGranted,
 
@@ -384,7 +389,7 @@ export function startHostBridge(win?: HostWindow): () => void {
   const bridge = createHostBridge(env, {
     editorVersion: process.env.NEXT_PUBLIC_APP_VERSION ?? "unknown",
     editorBuild: process.env.NEXT_PUBLIC_BUILD_ID ?? "unknown",
-    capabilities: [DOCUMENT_CAPABILITY, SAVE_CAPABILITY, UI_CAPABILITY, UI_MENU_CAPABILITY, RIBBON_CAPABILITY, VISUAL_GROUPS_CAPABILITY, OBJECTS_CAPABILITY, INSPECTOR_CAPABILITY, DESIGN_INSERT_CAPABILITY],
+    capabilities: [DOCUMENT_CAPABILITY, SAVE_CAPABILITY, UI_CAPABILITY, UI_MENU_CAPABILITY, RIBBON_CAPABILITY, VISUAL_GROUPS_CAPABILITY, OBJECTS_CAPABILITY, INSPECTOR_CAPABILITY, DESIGN_INSERT_CAPABILITY, LINKED_CAPABILITY],
   });
   activeBridge = bridge;
   bridgeListeners.forEach((listener) => listener(bridge));
