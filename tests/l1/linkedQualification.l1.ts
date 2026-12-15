@@ -5,6 +5,7 @@
  */
 import { afterEach, describe, expect, it } from "vitest";
 import { App, box } from "./harness";
+import { readLinkedFile } from "@/lib/lylProject";
 
 let app: App;
 afterEach(() => app?.close());
@@ -113,5 +114,22 @@ describe("an update through the editor, followed over time", () => {
     const refused = await apply({ ...update(link, "x", 2), showing: [] }, { opened });
     expect(refused.outcome).toBe("refused");
     expect(await widths()).toEqual([20]);
+  });
+});
+
+describe("a document made independent", () => {
+  it("publishes under the identity it is saved with, also when nothing else changed since the last Save", async () => {
+    app = await App.open([box("Wall")]);
+    const first = await app.save("save", { documentId: SOURCE, revisionId: REVISION(1), ancestors: [] } as never);
+    // The next Save is the independent copy: a new identity, a remembered origin, the same design.
+    const second = await app.save("save", { documentId: OTHER, revisionId: REVISION(2), ancestors: [], identityOrigin: { documentId: SOURCE, name: "Wall" } } as never);
+    const [a, b] = [await readLinkedFile(first.bytes), await readLinkedFile(second.bytes)];
+    expect([a.status, b.status]).toEqual(["ok", "ok"]);
+    expect([(a as any).version.documentId, (b as any).version.documentId]).toEqual([SOURCE, OTHER]);
+    expect((b as any).version.revisionId).toBe(REVISION(2));
+    expect(((await app.save("save", { documentId: OTHER, revisionId: REVISION(3), ancestors: [REVISION(2)] } as never)).document as any).identityOrigin).toBeUndefined();
+    const document = second.document as any;
+    expect(document.identityOrigin).toEqual({ documentId: SOURCE, name: "Wall" });
+    expect(document.documentId).toBe(OTHER);
   });
 });
