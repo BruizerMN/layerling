@@ -118,7 +118,7 @@ export async function publishedContentHash(
     stepped(placed, 1e6),
     stepped(geometry.normals, 1e4),
     stepped(appearance, 4096),
-    encoder.encode(JSON.stringify(bodies.map((body) => [body.firstVertex, body.vertexCount, body.color, body.geometry, body.appearance]))),
+    encoder.encode(JSON.stringify(bodies.map((body) => [body.firstVertex, body.vertexCount, body.color, body.geometry, body.appearance, ...(body.transparent ? ["see-through"] : [])]))),
   ];
   const digests: string[] = [];
   for (const part of parts) digests.push(await sha256Hex(part));

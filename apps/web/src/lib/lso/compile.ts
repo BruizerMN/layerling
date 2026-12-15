@@ -47,7 +47,9 @@ export function publishedRoots(shapes: readonly WorkplaneShape[]): WorkplaneShap
 
 type Soup = { positions: number[]; normals: number[]; colors: number[] };
 
-function bake(object: THREE.Object3D, fallback: string, into: Soup) {
+/** Bakes the object's surfaces, and says whether any of them is drawn see-through. */
+function bake(object: THREE.Object3D, fallback: string, into: Soup): boolean {
+  let seeThrough = false;
   const corner = new THREE.Vector3();
   const normal = new THREE.Vector3();
   const tint = new THREE.Color();
@@ -68,6 +70,7 @@ function bake(object: THREE.Object3D, fallback: string, into: Soup) {
     for (const range of ranges) {
       const material = (materials[range.materialIndex ?? 0] ?? materials[0]) as THREE.MeshStandardMaterial;
       const perCorner = Boolean(vertexColor) && material?.vertexColors === true;
+      seeThrough ||= material?.transparent === true && material.opacity < 1;
       const end = Math.min(range.start + range.count, total);
       for (let first = range.start; first + 2 < end; first += 3) {
         for (const step of corners) {
@@ -85,6 +88,7 @@ function bake(object: THREE.Object3D, fallback: string, into: Soup) {
       }
     }
   });
+  return seeThrough;
 }
 
 /**
@@ -100,13 +104,14 @@ export function* compileSteps(input: CompileInput, builder: PublicationBuilder):
     const first = soup.positions.length / 3;
     let geometry: PublishedBody["geometry"] = "ok";
     let appearance: PublishedBody["appearance"] = "ok";
+    let transparent = false;
     try {
       // What the linked document could not publish, this one cannot either.
       if (builder.coloursUnavailable(shape) || inner?.appearance === "unavailable") appearance = "unavailable";
       if (inner?.geometry === "unavailable") geometry = "unavailable";
       const object = builder.create(shape);
       try {
-        bake(object, shape.color, soup);
+        transparent = bake(object, shape.color, soup);
       } finally {
         builder.dispose(object);
       }
@@ -116,7 +121,7 @@ export function* compileSteps(input: CompileInput, builder: PublicationBuilder):
     }
     const vertexCount = soup.positions.length / 3 - first;
     if (vertexCount === 0 && geometry === "ok") geometry = "unavailable";
-    bodies.push({ name: inner?.name ?? shape.name, firstVertex: first, vertexCount, color: shape.color, geometry, appearance });
+    bodies.push({ name: inner?.name ?? shape.name, firstVertex: first, vertexCount, color: shape.color, geometry, appearance, ...(transparent ? { transparent: true as const } : {}) });
     yield;
   }
   // Stored relative to the middle of the content: far from the document's origin, single precision would otherwise coarsen.

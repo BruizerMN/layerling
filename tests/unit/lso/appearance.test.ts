@@ -1,0 +1,57 @@
+/* How a linked copy looks: see-through bodies stay see-through, and one solid colour stays one colour when redrawn. */
+import { describe, expect, it } from "vitest";
+import * as THREE from "three";
+import { createShapeObject, publicationBuilder, syncShapeObjectAppearance } from "@/components/workplane/viewportShapeObjects";
+import { compilePublication } from "@/lib/lso/compile";
+import { readVersion, writeVersion } from "@/lib/lso/publication";
+import type { WorkplaneShape } from "@/types/layerling";
+import { DOC_B, instance, version } from "./fixtures";
+
+const box = (patch: Partial<WorkplaneShape> = {}): WorkplaneShape => ({ id: "box", name: "Box", kind: "box", color: "#d41721", x: 0, z: 0, elevation: 0, width: 10, depth: 8, height: 6, size: 10, rotation: 0, ...patch }) as WorkplaneShape;
+const compile = (shapes: WorkplaneShape[]) => compilePublication({ shapes, documentId: DOC_B, revisionId: "00000000-0000-4000-8000-000000000001", designContentHash: "a".repeat(64), algorithm: "test" }, publicationBuilder);
+
+/** For every drawn triangle: whether it is see-through, and whether it takes its colour from the source. */
+function drawn(object: THREE.Object3D) {
+  const found: { seeThrough: boolean; own: boolean }[] = [];
+  object.traverse((node) => {
+    if (!(node instanceof THREE.Mesh) || !node.userData.shapeSurface) return;
+    const materials = (Array.isArray(node.material) ? node.material : [node.material]) as THREE.MeshStandardMaterial[];
+    const total = node.geometry.getAttribute("position").count;
+    const groups = Array.isArray(node.material) ? node.geometry.groups : [{ start: 0, count: total, materialIndex: 0 }];
+    for (const group of groups) {
+      const material = materials[group.materialIndex ?? 0];
+      for (let at = group.start; at < group.start + group.count; at += 3) found.push({ seeThrough: material.transparent && material.opacity < 1, own: material.vertexColors });
+    }
+  });
+  return found;
+}
+const draw = (shape: WorkplaneShape) => createShapeObject(shape, false, undefined, false);
+
+describe("a linked copy's appearance", () => {
+  it("keeps a see-through body see-through and the others solid, also after writing, reading and linking again", async () => {
+    const published = await compile([box(), box({ id: "glass", x: 30, color: "#0098c7", transparent: true })]);
+    expect(published.bodies.map((body) => Boolean(body.transparent))).toEqual([false, true]);
+    const stored = await writeVersion(published);
+    const read = await readVersion(JSON.parse(JSON.stringify(stored.manifest)), stored.geometry, stored.appearance);
+    const looks = drawn(draw(instance(read)));
+    expect(looks.map((entry) => entry.seeThrough)).toEqual([...Array(12).fill(false), ...Array(12).fill(true)]);
+    // A link of this link says the same.
+    const again = await compile([instance(read)]);
+    expect(again.bodies.map((body) => Boolean(body.transparent))).toEqual([false, true]);
+  });
+
+  it("is different content when only the see-through-ness differs, and unchanged content for solid bodies", async () => {
+    const solid = await compile([box()]);
+    expect((await compile([box({ transparent: true })])).publishedContentHash).not.toBe(solid.publishedContentHash);
+    expect((await compile([box({ transparent: false })])).publishedContentHash).toBe(solid.publishedContentHash);
+  });
+
+  it.each([["the source's colours", true], ["one solid colour", false]])("keeps %s when the view redraws its material", async (_name, multicolor) => {
+    const accepted = await version([{ at: [0, 0, 0], size: [2, 2, 2] }, { at: [4, 0, 0], size: [2, 2, 2], color: "#0098c7" }]);
+    const shape = instance(accepted, { multicolor, color: "#123456" });
+    const object = draw(shape);
+    expect(drawn(object).every((entry) => entry.own === multicolor)).toBe(true);
+    syncShapeObjectAppearance(object, shape, true, true);
+    expect(drawn(object).every((entry) => entry.own === multicolor)).toBe(true);
+  });
+});

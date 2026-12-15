@@ -1353,7 +1353,8 @@ export function syncShapeObjectAppearance(
     // A group merged into one mesh shows its parts' colours through the colours of its vertices: the
     // material has to keep reading them, or the whole group turns into one colour on the next sync.
     const material = sharedShapeMaterial(shape, Boolean(surface.geometry.getAttribute("color")) && !shape.hole);
-    const nextMaterial = shape.kind === "box" && shape.imagePlate && !shape.hole
+    const nextMaterial = shape.linked && !isEmptyVersion(shape.linked.version) ? linkedMaterials(shape, material, surface.geometry)
+      : shape.kind === "box" && shape.imagePlate && !shape.hole
       ? createImagePlateMaterials(shape, material, onTextureReady)
       : surface.geometry.userData.paintColors ? paintMaterials(shape, material, surface.geometry)
         : shape.kind === "gridfinity" ? gridfinityMaterials(shape, material, surface.geometry) : material;
@@ -3209,9 +3210,21 @@ function addLinkedShape(group: THREE.Group, material: THREE.Material, shape: Wor
     built.setAttribute("position", new THREE.BufferAttribute(positions, 3));
     built.setAttribute("normal", new THREE.BufferAttribute(version.geometry.normals.slice(), 3));
     built.setAttribute("color", new THREE.BufferAttribute(version.appearance.slice(), 3));
+    // Bodies the source shows see-through take a second material; one group per run of alike bodies.
+    if (version.bodies.some((body) => body.transparent)) {
+      for (const body of version.bodies) built.addGroup(body.firstVertex, body.vertexCount, body.transparent ? 1 : 0);
+      built.userData.linkedSeeThrough = true;
+    }
     return built;
   });
-  addMesh(group, geometry, linkedShowsOwnColors(shape) ? sharedShapeMaterial(shape, true) : material, shape, undefined, undefined, linkedMeshScale(shape));
+  addMesh(group, geometry, linkedMaterials(shape, material as THREE.MeshStandardMaterial, geometry), shape, undefined, undefined, linkedMeshScale(shape));
+}
+
+/** A linked instance's materials: the source's own colours (see-through where it is), or the instance's one solid colour. */
+function linkedMaterials(shape: WorkplaneShape, solid: THREE.MeshStandardMaterial, geometry: THREE.BufferGeometry) {
+  if (!linkedShowsOwnColors(shape)) return shape.hole ? solid : sharedShapeMaterial(shape);
+  const own = sharedShapeMaterial(shape, true);
+  return geometry.userData.linkedSeeThrough ? [own, sharedShapeMaterial({ ...shape, transparent: true }, true)] : own;
 }
 
 export function addMesh(

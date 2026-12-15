@@ -24,6 +24,8 @@ export type PublishedBody = {
   /** False when this body's surfaces or colours could not be worked out when it was published. */
   readonly geometry: "ok" | "unavailable";
   readonly appearance: "ok" | "unavailable";
+  /** Present, and true, for a body its document shows see-through. */
+  readonly transparent?: true;
 };
 
 /** One linked document that a published version uses, at any depth. */

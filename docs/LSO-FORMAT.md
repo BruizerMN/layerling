@@ -21,6 +21,11 @@ does not know a listed name refuses the whole file. Nothing else below is presen
 `bodies: [{ name, firstVertex, vertexCount, color, geometry, appearance }]` (`geometry`, `appearance`: `"ok"` or
 `"unavailable"`; ranges are contiguous from 0 and cover every vertex), `geometryAssetId`, `appearanceAssetId`.
 
+A body may also carry `transparent: true` (present only when true): its document shows it see-through, and a reader
+draws it so when showing the document's colours. It is part of `publishedContentHash` (the body's list gains the string
+`"see-through"`), so bodies without it hash as before. A linked object inside a published document goes out as one body
+per body of the version it shows, not as one.
+
 **Object node:** `objectType: "linked-instance"`; `definition.kind: "linked"`, `linkKey` (a key of `links`, whose `documentId` equals the version's), `linkedVersion` (a key), `linkScale`
 (> 0), and the ordinary placement, size, colour, lock and visibility fields. No `importedMesh`, no grouped parts.
 
