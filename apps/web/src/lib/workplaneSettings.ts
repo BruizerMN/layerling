@@ -1046,7 +1046,7 @@ export const WORKSPACE_DEFAULT_SAVED_EVENT = "layerling:workspace-default-saved"
 
 function browserStorage(): Storage | null {
   try {
-    return typeof window === "undefined" ? null : window.localStorage;
+    return typeof globalThis.window === "undefined" ? null : window.localStorage;
   } catch {
     return null;
   }
@@ -1161,7 +1161,7 @@ export function saveWorkspaceDefault(
       snap: normalizeSnapGrid(snap, DEFAULT_SNAP_GRID),
     }));
     // The server store keeps a copy for every browser (serverWorkspaceDefault.ts).
-    if (typeof window !== "undefined" && storage === browserStorage()) window.dispatchEvent(new Event(WORKSPACE_DEFAULT_SAVED_EVENT));
+    if (typeof globalThis.window !== "undefined" && storage === browserStorage()) window.dispatchEvent(new Event(WORKSPACE_DEFAULT_SAVED_EVENT));
     return true;
   } catch {
     return false;

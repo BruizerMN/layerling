@@ -197,7 +197,7 @@ export function printerPlayShapeRows(kind: ShapeKind): ReadonlyArray<{ id: Print
 
 function browserStorage(): Storage | null {
   try {
-    return typeof window === "undefined" ? null : window.localStorage;
+    return typeof globalThis.window === "undefined" ? null : window.localStorage;
   } catch {
     return null;
   }
@@ -340,9 +340,9 @@ export function subscribeToPrinterPlay(listener: () => void) {
   const onStorage = (event: StorageEvent) => {
     if (event.key === PRINTER_PLAY_STORAGE_KEY || event.key === PRINTER_PLAYS_STORAGE_KEY || event.key === null) listener();
   };
-  if (typeof window !== "undefined") window.addEventListener("storage", onStorage);
+  if (typeof globalThis.window !== "undefined") window.addEventListener("storage", onStorage);
   return () => {
     listeners.delete(listener);
-    if (typeof window !== "undefined") window.removeEventListener("storage", onStorage);
+    if (typeof globalThis.window !== "undefined") window.removeEventListener("storage", onStorage);
   };
 }

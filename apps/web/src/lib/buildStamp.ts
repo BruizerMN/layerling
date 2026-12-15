@@ -33,6 +33,6 @@ export const BUILD_MISMATCH_EVENT = "layerling:build-mismatch";
 
 /** What the page does with the build a worker reported: nothing when it is its own. */
 export function reportWorkerBuild(message: BuildMessage) {
-  if (typeof window === "undefined" || !buildsDiffer(BUILD_ID, message.build)) return;
+  if (typeof globalThis.window === "undefined" || !buildsDiffer(BUILD_ID, message.build)) return;
   window.dispatchEvent(new CustomEvent(BUILD_MISMATCH_EVENT, { detail: { page: BUILD_ID, worker: message.build } }));
 }

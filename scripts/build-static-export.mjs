@@ -34,6 +34,7 @@ run(["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "scripts/build-guide.mjs"
 const nextMajor = Number(createRequire(import.meta.url)("next/package.json").version.split(".")[0]);
 run([nextBin, "build", "apps/web", ...(nextMajor >= 16 ? ["--webpack"] : [])], { STATIC_EXPORT: "true", LAYERLING_BUILD_ID: `${Date.now()}` });
 run(["scripts/verify-static-worker-assets.mjs"]);
+run(["scripts/verify-publication-worker.mjs"]);
 run(["scripts/generate-service-worker.mjs"]);
 
 console.log("Static export ready in apps/web/.next-export/");

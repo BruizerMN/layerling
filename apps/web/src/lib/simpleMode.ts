@@ -96,7 +96,7 @@ type ServerSetting = "on" | "always" | null;
 
 const listeners = new Set<() => void>();
 let serverSetting: ServerSetting = null;
-let simple = typeof window !== "undefined" ? resolveSimpleMode(readStoredChoice(), serverSetting) : false;
+let simple = typeof globalThis.window !== "undefined" ? resolveSimpleMode(readStoredChoice(), serverSetting) : false;
 
 export function applySimpleMode(on: boolean) {
   if (typeof document === "undefined") return;

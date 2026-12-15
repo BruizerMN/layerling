@@ -103,7 +103,7 @@ export function setManifoldAssetBase(base: string) {
 }
 
 export function getManifoldRuntime() {
-  const assetBase = manifoldAssetBaseOverride ?? (typeof window === "undefined" ? "/" : new URL(".", window.location.href).href);
+  const assetBase = manifoldAssetBaseOverride ?? (typeof globalThis.window === "undefined" ? "/" : new URL(".", window.location.href).href);
   const manifoldScriptUrl = new URL("manifold.js", assetBase).href;
   const runtimeModule = import(/* webpackIgnore: true */ manifoldScriptUrl).then((module) => (module as { default: typeof manifoldModule }).default);
   // Drop a rejected attempt so a transient failure (e.g. a network blip

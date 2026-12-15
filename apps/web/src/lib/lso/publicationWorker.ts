@@ -20,6 +20,9 @@ export type PublicationWorker = Pick<Worker, "postMessage" | "terminate"> & {
 export const spawnPublicationWorker = (): PublicationWorker =>
   new Worker(new URL("../../workers/publication.worker.ts", import.meta.url), { type: "module" }) as PublicationWorker;
 
+/** How long a new worker has to say it is there. One that cannot load says nothing at all, not even an error. */
+export const HELLO_BUDGET_MS = 6000;
+
 export class CompilationStopped extends Error {
   constructor(readonly reason: "timeout" | "failed" | "cancelled") {
     super(reason);
@@ -33,6 +36,7 @@ export function compileInWorker(input: CompileInput, options: { spawn: () => Pub
     const worker = spawn();
     const done = () => {
       clearTimeout(timer);
+      clearTimeout(hello);
       signal?.removeEventListener("abort", cancel);
       worker.onmessage = worker.onerror = worker.onmessageerror = null;
       worker.terminate();
@@ -43,6 +47,7 @@ export function compileInWorker(input: CompileInput, options: { spawn: () => Pub
     };
     const cancel = () => stop("cancelled");
     const timer = setTimeout(() => stop("timeout"), budgetMs);
+    const hello = setTimeout(() => stop("failed"), HELLO_BUDGET_MS);
     signal?.addEventListener("abort", cancel);
     worker.onerror = (event) => {
       event.preventDefault?.();
@@ -51,6 +56,7 @@ export function compileInWorker(input: CompileInput, options: { spawn: () => Pub
     worker.onmessageerror = () => stop("failed");
     worker.onmessage = (event: MessageEvent) => {
       if (isBuildMessage(event.data)) {
+        clearTimeout(hello);
         // A worker from another build may not build bodies as this page does.
         if (buildsDiffer(BUILD_ID, event.data.build)) return stop("failed");
         try {

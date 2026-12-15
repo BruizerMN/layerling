@@ -23,7 +23,7 @@ export type AppThemePreference = (typeof APP_THEME_OPTIONS)[number]["value"] | "
 
 /** True in the native app (the page is served from the host's own scheme); never in a browser. */
 export function isNativeAppearance(): boolean {
-  return typeof window !== "undefined" && window.location?.protocol === "layerling:";
+  return typeof globalThis.window !== "undefined" && window.location?.protocol === "layerling:";
 }
 
 /** The appearances offered in the Theme choice of this edition. */
@@ -129,7 +129,7 @@ export function storeAppTheme(
 export function applyAppTheme(preference: AppThemePreference, prefersDark?: boolean) {
   if (typeof document === "undefined") return;
   const systemPrefersDark = prefersDark ?? (
-    typeof window !== "undefined" && typeof window.matchMedia === "function"
+    typeof globalThis.window !== "undefined" && typeof globalThis.window.matchMedia === "function"
       ? window.matchMedia("(prefers-color-scheme: dark)").matches
       : false
   );
@@ -192,7 +192,7 @@ function ensureGraphiteStylesheet() {
 
 const themeListeners = new Set<() => void>();
 // The native app's one-time rename of the stored choice happens BEFORE the choice is read (migrateLegacyAppearance).
-if (typeof window !== "undefined") {
+if (typeof globalThis.window !== "undefined") {
   try {
     migrateLegacyAppearance(window.localStorage);
   } catch {
@@ -200,9 +200,9 @@ if (typeof window !== "undefined") {
   }
 }
 let currentThemePreference: AppThemePreference =
-  typeof window !== "undefined" ? readStoredAppTheme(window.localStorage) : "system";
+  typeof globalThis.window !== "undefined" ? readStoredAppTheme(window.localStorage) : "system";
 
-if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+if (typeof globalThis.window !== "undefined" && typeof globalThis.window.matchMedia === "function") {
   const media = window.matchMedia("(prefers-color-scheme: dark)");
   const handleMediaChange = () => {
     if (currentThemePreference === "system") {
@@ -230,7 +230,7 @@ export function getAppThemePreference(): AppThemePreference {
 
 export function setAppTheme(preference: AppThemePreference, persist = true) {
   currentThemePreference = preference;
-  if (persist && typeof window !== "undefined") {
+  if (persist && typeof globalThis.window !== "undefined") {
     storeAppTheme(window.localStorage, preference);
   }
   applyAppTheme(preference);

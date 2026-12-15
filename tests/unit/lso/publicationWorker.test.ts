@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { BUILD_ID } from "@/lib/buildStamp";
 import { compileOwnPublication } from "@/lib/lso/ownPublication";
 import { reviveVersions, shapeTexts, type PublicationResponse } from "@/lib/lso/publicationMessages";
-import type { PublicationWorker } from "@/lib/lso/publicationWorker";
+import { HELLO_BUDGET_MS, type PublicationWorker } from "@/lib/lso/publicationWorker";
 import { PublishedVersion } from "@/lib/lso/types";
 import type { WorkplaneShape } from "@/types/layerling";
 import { instance, version } from "./fixtures";
@@ -36,6 +36,19 @@ describe("compiling in a disposable worker", () => {
     expect(result.publication).toBeInstanceOf(PublishedVersion);
     expect(result.publication!.publishedContentHash).toBe(made.publishedContentHash);
     expect(worker.terminated).toBe(1);
+  });
+
+  it("does not wait out the whole budget for a worker that never says it is there", async () => {
+    vi.useFakeTimers();
+    try {
+      const silent = { onmessage: null, onerror: null, onmessageerror: null, postMessage: vi.fn(), terminate: vi.fn() } as unknown as PublicationWorker;
+      const result = run(() => silent, { budgetMs: 30_000 });
+      await vi.advanceTimersByTimeAsync(HELLO_BUDGET_MS + 1);
+      expect(await result).toEqual({ publication: null, omitted: "failed" });
+      expect(silent.terminate).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("kills a worker that stalls and saves without a publication", async () => {

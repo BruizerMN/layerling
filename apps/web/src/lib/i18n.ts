@@ -134,7 +134,7 @@ export function getLanguage(): Language {
 function applyLanguage(language: Language, persist: boolean) {
   if (language === current) return;
   current = language;
-  if (persist && typeof window !== "undefined") {
+  if (persist && typeof globalThis.window !== "undefined") {
     try {
       window.localStorage.setItem(LANGUAGE_STORAGE_KEY, language);
     } catch {
@@ -173,7 +173,7 @@ export function setLanguage(language: Language, persist = true): Promise<void> {
 
 /** Stored choice first, then what the browser asks for, then English. */
 export function detectLanguage(): Language {
-  if (typeof window === "undefined") return DEFAULT_LANGUAGE;
+  if (typeof globalThis.window === "undefined") return DEFAULT_LANGUAGE;
   try {
     const stored = window.localStorage.getItem(LANGUAGE_STORAGE_KEY);
     if (isLanguage(stored)) return stored;

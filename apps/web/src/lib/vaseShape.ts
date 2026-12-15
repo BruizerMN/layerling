@@ -97,7 +97,7 @@ export function vaseShapePatchOffThread(
   const requestId = ++requestCounter;
   const owner = shape.id ?? "";
   latestForShape.set(owner, requestId);
-  if (builtCache.has(key) || typeof Worker === "undefined" || typeof window === "undefined") {
+  if (builtCache.has(key) || typeof Worker === "undefined" || typeof globalThis.window === "undefined") {
     apply(vaseShapePatch(shape, vase));
     return null;
   }

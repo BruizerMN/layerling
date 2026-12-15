@@ -14,10 +14,10 @@ let lastPointerType: string | null = null;
 let listening = false;
 
 function listen() {
-  if (listening || typeof window === "undefined") return;
+  if (listening || typeof globalThis.window === "undefined") return;
   listening = true;
   // Until something has been touched or moved, a device whose main pointer is coarse counts as touch.
-  lastPointerType = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches ? "touch" : "mouse";
+  lastPointerType = typeof globalThis.window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches ? "touch" : "mouse";
   const remember = (event: PointerEvent) => {
     if (event.pointerType) lastPointerType = event.pointerType;
   };

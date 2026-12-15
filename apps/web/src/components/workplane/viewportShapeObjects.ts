@@ -2777,6 +2777,8 @@ export function setRulerInchScale(inches: boolean) {
  * Untergrund sorgen, sonst waere die Deckflaeche stellenweise durchsichtig.
  */
 export function createRulerTickTexture(length: number, crossWidth: number, baseColor: string, inches = false) {
+  // No canvas in the publication worker; a picture on a face is not part of what is published.
+  if (typeof document === "undefined") return null;
   const canvas = document.createElement("canvas");
   canvas.width = RULER_TICK_TEXTURE_WIDTH;
   canvas.height = Math.max(1, Math.round((RULER_TICK_TEXTURE_WIDTH * crossWidth) / Math.max(1, length)));
@@ -2858,7 +2860,7 @@ export function createImagePlateMaterials(shape: WorkplaneShape, sideMaterial: T
     side: THREE.FrontSide,
   });
 
-  if (shape.imagePlate?.dataUrl) {
+  if (shape.imagePlate?.dataUrl && typeof document !== "undefined") {
     const texture = imageTextureLoader.load(shape.imagePlate.dataUrl, () => {
       texture.needsUpdate = true;
       topMaterial.needsUpdate = true;
@@ -3522,7 +3524,7 @@ declare global {
     layerlingPartColorDiagnostics?: typeof partColorDiagnostics;
   }
 }
-if (typeof window !== "undefined") window.layerlingPartColorDiagnostics = partColorDiagnostics;
+if (typeof globalThis.window !== "undefined") window.layerlingPartColorDiagnostics = partColorDiagnostics;
 
 /** The input of one colouring as copies, made source by source. */
 export function* colourInputSteps(mesh: NonNullable<WorkplaneShape["importedMesh"]>, parts: WorkplaneShape[]): Generator<void, ColourInput | null> {
