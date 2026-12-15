@@ -31,6 +31,7 @@ self.onmessage = async (event: MessageEvent<PublicationRequest>) => {
     await getManifoldRuntime().catch(() => undefined);
     const shapes = reviveVersions(unpackValue(request.shapes, request.buffers) as WorkplaneShape[]);
     await loadGlyphsForText(shapeTexts(shapes));
+    if (request.seeds?.length) publicationBuilder.plant?.(shapes, request.seeds);
     const version = await compilePublication({ ...request.input, shapes }, publicationBuilder);
     const { positions, normals } = version.geometry;
     post(

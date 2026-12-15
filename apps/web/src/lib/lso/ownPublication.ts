@@ -39,7 +39,7 @@ export async function compileOwnPublication(
   const input = { shapes, documentId: "", revisionId: "", designContentHash: "", algorithm: "hundchen.display/1" };
   try {
     const publication = options.spawn
-      ? await compileInWorker(input, { spawn: options.spawn, budgetMs: options.budgetMs ?? PUBLICATION_BUDGET_MS, signal: options.signal, assetBase: options.assetBase })
+      ? await compileInWorker(input, { spawn: options.spawn, budgetMs: options.budgetMs ?? PUBLICATION_BUDGET_MS, signal: options.signal, assetBase: options.assetBase, seeds: builder.seeds?.(shapes) })
       : await compilePublication(input, builder, async () => {
         if (options.signal?.aborted) throw new Stopped("cancelled");
         if (now() > deadline) throw new Stopped("timeout");

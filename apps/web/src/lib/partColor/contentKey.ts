@@ -29,7 +29,17 @@ export type PartColorEnvironment = {
   rulerInch: unknown;
 };
 
-export type PartColorKey = { text: string; arrays: ArrayRecord[] };
+export type PartColorKey = { text: string; arrays: ArrayRecord[]; /** What the shapes alone say (no kernel, fonts or serials of this page): the same in another realm for the same content. */ content?: string };
+
+/**
+ * The shapes' part of a key with each array's serial (this page's own) replaced by the hash of its content, so that the
+ * same content gives the same text in a worker. A cross-check for colours handed over, not an identity: the hash only
+ * picks records to compare with.
+ */
+export function portableContent(key: PartColorKey): string {
+  let at = 0;
+  return (key.content ?? "").replace(/#\d+/g, () => `#${key.arrays[at++]?.hash ?? "?"}`);
+}
 
 type Mesh = NonNullable<WorkplaneShape["importedMesh"]>;
 
@@ -74,7 +84,7 @@ export function partColorKey(mesh: Mesh, parts: WorkplaneShape[], contents: Arra
     body.fonts.map((font) => [font, customFontRevision(font)]),
     environment.rulerInch,
   ];
-  return { text: `${JSON.stringify(outside)}|${body.text}`, arrays: body.arrays };
+  return { text: `${JSON.stringify(outside)}|${body.text}`, arrays: body.arrays, content: body.text };
 }
 
 function writeBody(mesh: Mesh, parts: WorkplaneShape[], contents: ArrayContents): Body {

@@ -7,7 +7,7 @@ import { buildsDiffer, BUILD_ID, isBuildMessage } from "@/lib/buildStamp";
 import { customFontEntry, customFontList } from "@/lib/textFonts";
 import { packValue, packedTransfer } from "@/lib/geometryTransfer";
 import { getLanguage } from "@/lib/i18n";
-import type { CompileInput } from "@/lib/lso/compile";
+import type { ColourSeed, CompileInput } from "@/lib/lso/compile";
 import type { PublicationRequest, PublicationResponse } from "@/lib/lso/publicationMessages";
 import { PublishedVersion } from "@/lib/lso/types";
 
@@ -29,7 +29,7 @@ export class CompilationStopped extends Error {
   }
 }
 
-export function compileInWorker(input: CompileInput, options: { spawn: () => PublicationWorker; budgetMs: number; signal?: AbortSignal; assetBase?: string }): Promise<PublishedVersion> {
+export function compileInWorker(input: CompileInput, options: { spawn: () => PublicationWorker; budgetMs: number; signal?: AbortSignal; assetBase?: string; seeds?: ColourSeed[] }): Promise<PublishedVersion> {
   const { spawn, budgetMs, signal } = options;
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new CompilationStopped("cancelled"));
@@ -69,8 +69,10 @@ export function compileInWorker(input: CompileInput, options: { spawn: () => Pub
             shapes: packed.value,
             buffers: packed.buffers,
             input: rest,
+            ...(options.seeds?.length ? { seeds: options.seeds } : {}),
           };
-          worker.postMessage(request, packedTransfer(packed));
+          const seedBuffers = (options.seeds ?? []).flatMap(({ output }) => [output.positions, output.normals, output.colors].flatMap((array) => (array ? [array.buffer as ArrayBuffer] : [])));
+          worker.postMessage(request, [...packedTransfer(packed), ...seedBuffers]);
         } catch {
           stop("failed");
         }

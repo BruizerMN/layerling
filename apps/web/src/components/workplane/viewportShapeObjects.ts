@@ -1,6 +1,6 @@
 "use client";
 
-import type { PublicationBuilder } from "@/lib/lso/compile";
+import type { ColourSeed, PublicationBuilder } from "@/lib/lso/compile";
 import { lacksGeometry } from "@/lib/lso/condition";
 import { linkWarningUniforms, linkWarns } from "@/lib/lso/warnings";
 import { EMPTY_LINKED_SIZE, isEmptyVersion, versionBox } from "@/lib/lso/placement";
@@ -9,7 +9,7 @@ import * as THREE from "three";
 import { acceleratedRaycast } from "three-mesh-bvh";
 import { groupDisplayMergeable, groupShowsPartColors } from "@/lib/groupColors";
 import { partColorCache } from "@/lib/partColor/contentCache";
-import { partColorKey, partFontStamp, type PartColorEnvironment } from "@/lib/partColor/contentKey";
+import { partColorKey, partFontStamp, portableContent, type PartColorEnvironment } from "@/lib/partColor/contentKey";
 import { colorByOwnership } from "@/lib/partColor/ownership";
 import { geometryFromOutput, copyOfAttribute, sourceData, type ColourInput, type SourceData } from "@/lib/partColor/job";
 import { pageColourWorker, slicedRunner, workerRunner, type RunnerFactory } from "@/lib/partColor/runners";
@@ -3731,8 +3731,55 @@ export function buildPartColoredMeshGeometry(
   return colorByOwnership(getImportedMeshGeometry(mesh), lowestY(mesh.positions), solids);
 }
 
+/**
+ * The part colours this page has already worked out for the objects of a document (for the view), as data a worker can take
+ * over. Only what is in the page's content cache now, for exactly these objects: nothing is worked out here, and an object
+ * whose colours are still on their way, or that needs the kernel before it has come, gets no seed and is worked out afresh.
+ */
+function colourSeeds(shapes: readonly WorkplaneShape[]): ColourSeed[] {
+  const seeds: ColourSeed[] = [];
+  const walk = (list: readonly WorkplaneShape[], path: number[]) => list.forEach((shape, index) => {
+    if (shape.hidden || shape.hole) return;
+    const at = [...path, index];
+    if (shape.importedMesh && shape.groupedShapes?.length) {
+      const geometry = readyPartColors(shape);
+      const colors = geometry?.getAttribute("color")?.array as Float32Array | undefined;
+      if (geometry && colors) {
+        const split = Number(geometry.userData.splitTriangleCount ?? 0);
+        const own = (name: string) => (split ? (geometry.getAttribute(name)?.array as Float32Array | undefined)?.slice() ?? null : null);
+        const check = portableContent(partColorKey(shape.importedMesh, shape.groupedShapes, partColorCache.contents, partColorEnvironment));
+        seeds.push({ path: at, check, output: { positions: own("position"), normals: own("normal"), colors: colors.slice(), splitTriangles: split } });
+      }
+    }
+    if (shape.groupedShapes?.length) walk(shape.groupedShapes, at);
+  });
+  walk(shapes, []);
+  return seeds;
+}
+
+/** In the worker: puts the seeds into its content cache, under the keys it works out for its own copies of the objects. */
+function plantColourSeeds(shapes: readonly WorkplaneShape[], seeds: readonly ColourSeed[]): void {
+  for (const { path, check, output } of seeds) {
+    let shape: WorkplaneShape | undefined;
+    let list: readonly WorkplaneShape[] | undefined = shapes;
+    for (const index of path) {
+      shape = list?.[index];
+      list = shape?.groupedShapes;
+    }
+    const mesh = shape?.importedMesh;
+    const parts = shape?.groupedShapes;
+    if (!shape || !mesh || !parts?.length) continue;
+    const key = partColorKey(mesh, parts, partColorCache.contents, partColorEnvironment);
+    // Colours worked out for other content are never taken over: what stands at this place must read the same here as it did there.
+    if (portableContent(key) !== check) continue;
+    partColorCache.put(key, geometryFromOutput(getImportedMeshGeometry(mesh), output));
+  }
+}
+
 /** The builder a document's publication is compiled with (lib/lso/compile.ts): exactly what the view draws, colours worked out now. */
 export const publicationBuilder: PublicationBuilder = {
+  seeds: colourSeeds,
+  plant: plantColourSeeds,
   create: (shape) => createShapeObject(shape, false, undefined, false),
   dispose: (object) => disposeObject(object),
   // Without the kernel a cut body's part colours cannot be told, and paint falls on whole faces instead of its outline.

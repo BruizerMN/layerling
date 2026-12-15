@@ -9,6 +9,7 @@
  */
 import * as THREE from "three";
 import { expandBundles } from "@/lib/editorBooleans";
+import type { ColourOutput } from "@/lib/partColor/job";
 import { linkedBodies } from "@/lib/lso/bodies";
 import { dependenciesOf } from "@/lib/lso/dependencies";
 import { boundsOf, publishedContentHash } from "@/lib/lso/publication";
@@ -21,7 +22,14 @@ export type PublicationBuilder = {
   dispose: (object: THREE.Object3D) => void;
   /** True when this body's own colours cannot be worked out here and now. */
   coloursUnavailable: (shape: WorkplaneShape) => boolean;
+  /** On the page: what it has already worked out for these objects, for the worker to start from (never worked out here). */
+  seeds?: (shapes: readonly WorkplaneShape[]) => ColourSeed[];
+  /** In the worker: takes those over before anything is built. */
+  plant?: (shapes: readonly WorkplaneShape[], seeds: readonly ColourSeed[]) => void;
 };
+
+/** A cut body's part colours, worked out already, for the object at this place in the document's tree. */
+export type ColourSeed = { path: number[]; check: string; output: ColourOutput };
 
 export type CompileInput = {
   shapes: readonly WorkplaneShape[];

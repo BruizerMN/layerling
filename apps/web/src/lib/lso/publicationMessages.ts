@@ -1,5 +1,5 @@
 /** What crosses between the page and workers/publication.worker.ts, and how linked versions survive the crossing. */
-import type { CompileInput } from "@/lib/lso/compile";
+import type { ColourSeed, CompileInput } from "@/lib/lso/compile";
 import { PublishedVersion, type VersionRecord } from "@/lib/lso/types";
 import type { CustomTypeface } from "@/lib/customFonts";
 import type { Language } from "@/lib/i18n";
@@ -12,6 +12,8 @@ export type PublicationRequest = {
   /** lib/geometryTransfer.ts `packValue` of the objects. */
   shapes: unknown;
   buffers: Float64Array[];
+  /** Part colours the page had already worked out, for the worker to start from (never required: without them it works them out). */
+  seeds?: ColourSeed[];
   input: Omit<CompileInput, "shapes">;
 };
 
