@@ -3,6 +3,7 @@ import { t } from "@/lib/i18n";
 import { shapeDepth, shapeSupportsTaper, shapeTaperDimensions, shapeWidth } from "@/lib/workplaneShapes";
 import { DEFAULT_TAPER_DIMENSION_MAX, shapeDimensionLimit } from "@/lib/workplaneSettings";
 import { maxSideDrop, narrowCrossWidth, narrowEndWidth, normalizeNarrowStart, normalizeSlopeCurve, normalizeSlopeFrom, normalizeSlopeSide, shapeSupportsNarrow, shapeSupportsSlope, SLOPE_MIN_END, slopeAlongWidth, slopeEndHeight, slopeSidesFor } from "@/lib/slopeAlong";
+import { holdsLink } from "@/lib/lso/types";
 import type { WorkplaneShape, WorkplaneWorkspaceSettings } from "@/types/layerling";
 
 /**
@@ -240,5 +241,7 @@ export function deformationRows(shape: WorkplaneShape, workspace: WorkplaneWorks
     },
   ];
   const narrowDefaults: PropertyDefaultValues = new Map<string, number | string | boolean>([["narrowEnd", narrowFull], ["narrowStart", 0], ["narrowCurve", 0]]);
+  // A linked object, alone or in a bundle, takes no deformation.
+  if (holdsLink(shape)) return { taper, taperProperties: [], twistProperties: [], slopeShown: false, slopeProperties: [], slopeDefaults, narrowShown: false, narrowProperties: [], narrowDefaults };
   return { taper, taperProperties, twistProperties, slopeShown, slopeProperties, slopeDefaults, narrowShown, narrowProperties, narrowDefaults };
 }

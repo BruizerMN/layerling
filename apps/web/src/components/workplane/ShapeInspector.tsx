@@ -341,6 +341,7 @@ import { useMovablePanel, type MovablePanelOptions } from "@/lib/useMovablePanel
 import { meshAabb } from "@/lib/editorMeshCore";
 import { undersideOffset } from "@/lib/positionUnderside";
 import { plateOffsetOfShape } from "@/lib/buildPlates";
+import { holdsLink } from "@/lib/lso/types";
 import { isNonSolidShape, normalizeGroupResize, resizedShapeSize, shapeDepth, shapeHasTaper, shapeLocalOffset, shapeOverallFootprintDimensions, shapeSupportsTaper, shapeTaperDimensions, shapeWidth } from "@/lib/workplaneShapes";
 import { shapeBeforeEdgeTreatments, tubeBeforeEdgeTreatments } from "@/lib/edgeTreatmentHistory";
 import { MAX_SKETCH_REVOLVE_TURNS, normalizeSketchRevolveSettings } from "@/lib/sketchRevolve";
@@ -4681,7 +4682,7 @@ export function ShapeInspector({
    */
   const shapeIgnoresTaper = !shapeSupportsTaper(shape.kind);
   // A name tag only gets distorted by taper, twist and lean: its cards stay away (#225). A plain text keeps them (#238).
-  const showTaperCards = !shapeIgnoresTaper && !shape.layeredText;
+  const showTaperCards = !shapeIgnoresTaper && !shape.layeredText && !holdsLink(shape);
   const threadRoleProperty = isThread ? findSelectProperty(properties, "threadRole") : null;
   const threadHeadProperty = isThread ? findSelectProperty(properties, "threadHead") : null;
   const threadNutShapeProperty = isThread ? findSelectProperty(properties, "threadNutShape") : null;
@@ -4702,7 +4703,7 @@ export function ShapeInspector({
   const textFillMore = shape.kind === "text" ? properties.filter((property) => TEXT_FILL_MORE_IDS.has(property.id)) : [];
   const textFillEnd = primaryProperties.reduce((end, property, index) => (TEXT_FILL_IN_VIEW_IDS.has(property.id) ? index + 1 : end), 0);
   // Keep proportions goes right under the last size slider it governs, not above the whole list.
-  const showKeepProportions = Boolean(onProportionLockChange) && primaryProperties.some((property) => property.id === "height") && primaryProperties.some((property) => ["width", "length", "diameter", "outerDiameter"].includes(property.id));
+  const showKeepProportions = Boolean(onProportionLockChange) && !holdsLink(shape) && primaryProperties.some((property) => property.id === "height") && primaryProperties.some((property) => ["width", "length", "diameter", "outerDiameter"].includes(property.id));
   // A counterbore's length below the head (#1670) is its height told another way, so it stays with Total length.
   const keepProportionsAfter = primaryProperties.reduce((last, property, index) => (["height", "width", "length", "diameter", "outerDiameter", "screwHoleLengthBelowHead"].includes(property.id) ? index : last), -1) + 1;
   const threadProperties = isThread
@@ -4900,7 +4901,7 @@ export function ShapeInspector({
       />
     </div>
   ) : solidTile;
-  const holeChoice = (
+  const holeChoice = holdsLink(shape) ? null : (
     <>
         <button
           className={shape.hole ? "active hole-choice" : "hole-choice"}
@@ -5621,7 +5622,7 @@ export function ShapeInspector({
         />
       ) : null}
 
-      {onSurfaceTexture ? (
+      {onSurfaceTexture && !holdsLink(shape) ? (
         <SurfaceTextureCard
           key={`surface-${shape.id}`}
           shape={shape}

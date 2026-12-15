@@ -6,6 +6,7 @@ import { canToggleGroupColors, groupShowsPartColors } from "@/lib/groupColors";
 import { groupCanKeepParts, offersGroupResize } from "@/lib/groupScale";
 import { cylinderToEllipsePatch } from "@/lib/cylinderToEllipse";
 import type { ShapeInspectorUpdate, ShapePropertyConfig } from "@/components/workplane/ShapeInspector";
+import { holdsLink } from "@/lib/lso/types";
 import type { WorkplaneShape } from "@/types/layerling";
 
 /**
@@ -76,7 +77,7 @@ export function generalRows(shape: WorkplaneShape, onUpdate: ShapeInspectorUpdat
   const general = (config: GeneralRowConfig) => rows.push({ section: "general", config });
   const group = (config: GeneralRowConfig) => rows.push({ section: "group", config });
   if (facts.showsState) {
-    general({ type: "select", id: "solidHole", label: t("inspector.shapeMode"), value: shape.hole ? "hole" : "solid", disabled: facts.frozen,
+    if (!holdsLink(shape)) general({ type: "select", id: "solidHole", label: t("inspector.shapeMode"), value: shape.hole ? "hole" : "solid", disabled: facts.frozen,
       options: [{ value: "solid", label: `${t("inspector.solid")} (S)` }, { value: "hole", label: `${t("inspector.hole")} (H)` }],
       onChange: (value: string) => onUpdate(value === "hole" ? generalPatch.hole() : generalPatch.solid(shape)) } as ShapePropertyConfig);
     general({ type: "color", id: "shapeColor", label: t("inspector.shapeColor"), value: facts.solidColor, disabled: facts.frozen, onChange: (color: string) => onUpdate(generalPatch.color(shape, color)) } as unknown as ShapePropertyConfig);

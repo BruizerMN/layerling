@@ -3,6 +3,7 @@
  * limits, same patches or the same editor command); the two with their own row logic (Compartments, Segments) call the very functions the cards call.
  * Unapplied settings (a wrap's diameter, which divider or segment the rows are about) are Inspector view state, kept per object and never in the document.
  */
+import { holdsLink } from "@/lib/lso/types";
 import { bentTubeSegmentRows, gridfinityCompartmentRows, propertyDefaultsForShape, textFontProperty, type IconTagControls, type ReferenceImageControls, type ShapeInspectorUpdate, type ShapePropertyConfig } from "@/components/workplane/ShapeInspector";
 import { bentTubeSelfIntersects } from "@/lib/bentTubeGeometry";
 import { canWrapAroundCylinder } from "@/lib/cylinderWrap";
@@ -415,7 +416,7 @@ export function cardRows(c: CardContext): CardRow[] {
   }
 
   // ---- Surface texture: a summary here, its settings in the palette ----
-  if (command && c.surface) {
+  if (command && c.surface && !holdsLink(shape)) {
     rows.push(...textureRows({ shape, frozen, tools: c.surface.tools, draft: c.surface.draft, keep: c.surface.keep, command, onMask: (mode) => c.onUpdate(mode === "none" ? { surfaceTextureMask: undefined } : { surfaceTextureMask: mode, transparent: true }) }));
   }
   return rows;

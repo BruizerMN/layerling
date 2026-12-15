@@ -118,3 +118,7 @@ export type LinkedReference = {
 
 export const sameVersion = (a: VersionRecord, b: VersionRecord) =>
   a.documentId === b.documentId && a.designContentHash === b.designContentHash && a.publishedContentHash === b.publishedContentHash;
+
+/** A linked object, or a group holding one: nothing that shapes, paints or cuts geometry of this document is offered for it (lso/rules.ts). */
+export const holdsLink = (shape: { linked?: unknown; groupedShapes?: readonly unknown[] }): boolean =>
+  Boolean(shape.linked) || Boolean(shape.groupedShapes?.some((part) => holdsLink(part as typeof shape)));

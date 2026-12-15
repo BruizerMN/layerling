@@ -8,6 +8,7 @@
  */
 import { clampLinkScale, linkedSize, versionBox } from "@/lib/lso/placement";
 import { linkedInstances } from "@/lib/lso/protection";
+import { holdsLink } from "@/lib/lso/types";
 import type { WorkplaneShape } from "@/types/layerling";
 
 const TOLERANCE = 1e-6;
@@ -36,8 +37,6 @@ const OWN_GEOMETRY = [
   "importedMesh", "groupedShapes", "paint", "edgeTreatments", "surfaceTexture", "cylinderWrap", "vase", "cadBrep", "imagePlate", "sketchProfile",
   "taper", "taperWidth", "taperDepth", "extrudeTwist", "extrudeOffsetX", "extrudeOffsetZ", "slopeAlong",
 ] as const;
-
-const holdsLink = (shape: WorkplaneShape): boolean => Boolean(shape.linked) || Boolean(shape.groupedShapes?.some(holdsLink));
 
 function faulty(shape: WorkplaneShape): WorkplaneShape | null {
   if (shape.linked) {
