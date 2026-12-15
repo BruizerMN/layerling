@@ -53,6 +53,8 @@ export function TopActionPanel({
   onExportDrawing,
   drawingExporting,
   onExportImage,
+  pictureWait,
+  onCancelPicture,
   sharedProjectsEnabled,
   lylExporting,
   stepExporting,
@@ -96,6 +98,9 @@ export function TopActionPanel({
   onExportDrawing: (exportName: string, format: "svg" | "pdf", toServer?: boolean) => void;
   drawingExporting: boolean;
   onExportImage: (exportName: string, options: ViewImageOptions, toServer?: boolean) => void;
+  /** A picture that waits for Multicolour colours: how far they are (0.4.2). */
+  pictureWait: { done: number; total: number } | null;
+  onCancelPicture: () => void;
   sharedProjectsEnabled: boolean;
   lylExporting: boolean;
   stepExporting: boolean;
@@ -299,7 +304,7 @@ export function TopActionPanel({
   };
   const selectedExport = exportDetails[exportFormat];
   const runSelectedExport = (toServer = false) => {
-    if (drawingExporting || stepExporting || lylExporting) return;
+    if (drawingExporting || stepExporting || lylExporting || pictureWait) return;
     if (exportFormat === "drawing") onExportDrawing(exportName, drawingFormat, toServer);
     else if (exportFormat === "step") onExportStep(exportName, toServer);
     else if (exportFormat === "png") onExportImage(exportName, imageOptions, toServer);
@@ -688,6 +693,13 @@ export function TopActionPanel({
           </div>
 
           <footer className="export-dialog-footer">
+            {pictureWait ? (
+              <span className="export-linked-file export-picture-wait" role="status">
+                <span>{t("export.png.waiting", { done: pictureWait.done, total: pictureWait.total })}</span>
+                <progress value={pictureWait.done} max={pictureWait.total} />
+                <button className="export-shared-button" type="button" onClick={onCancelPicture}><span>{t("common.cancel")}</span></button>
+              </span>
+            ) : null}
             {exportFormat === "stl" && stlFileName ? (
               stlNameAsksForNewFile(exportName, projectName, stlFileName)
                 ? <span className="export-linked-file" title={exportName}>{t("export.stlNewFile", { name: projectExportFileName(exportName.trim().replace(/\.stl$/i, ""), "stl") })}</span>
@@ -728,7 +740,7 @@ export function TopActionPanel({
                   <span>{t("export.saveToShared")}</span>
                 </button>
               ) : null}
-              <button className="export-primary-button" onClick={() => runSelectedExport()} disabled={(shapeCount === 0 && exportsBodies) || stepExporting || lylExporting || drawingExporting}>
+              <button className="export-primary-button" onClick={() => runSelectedExport()} disabled={(shapeCount === 0 && exportsBodies) || stepExporting || lylExporting || drawingExporting || Boolean(pictureWait)}>
                 <Download />
                 {exportFormat === "lyl" ? (lylExporting ? t("export.savingProject") : t("export.saveProject")) : null}
                 <span hidden={exportFormat === "lyl"}>

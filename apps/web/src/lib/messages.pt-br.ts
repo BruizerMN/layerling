@@ -3100,6 +3100,9 @@ export const MESSAGES_PT_BR: Partial<Record<MessageKey, string>> = {
   "export.png.transparent": "Fundo transparente",
   "status.imageSaved": "Vista salva como imagem",
   "status.imageFailed": "Não foi possível gerar a imagem da vista",
+  "status.imageColoursFailed": "Não foi possível calcular as cores de {count} objeto(s); nenhuma imagem foi exportada.",
+  "status.imageDesignChanged": "O projeto mudou enquanto as cores eram finalizadas; nenhuma imagem foi exportada. Exporte novamente.",
+  "export.png.waiting": "Finalizando as cores: {done} de {total}",
 
   "guide.title": "Guia rápido",
   "guide.close": "Fechar o guia rápido",
