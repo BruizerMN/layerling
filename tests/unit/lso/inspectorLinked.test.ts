@@ -10,9 +10,14 @@ import { instance, version } from "./fixtures";
 beforeAll(async () => { await loadTextFonts(); });
 
 describe("the Inspector on a linked object", () => {
+  it("control: an ordinary box does offer Keep proportions, so its absence on a link means something", async () => {
+    const editor = Object.assign(new FakeEditor([{ id: "B", name: "B", kind: "box", color: "#cc4433", x: 0, z: 0, size: 20, width: 20, depth: 20, height: 20, rotation: 0 } as never], ["B"]), { card: () => ({ status: "applied" as const }), surfaceTools: () => null, setProportionLock: () => undefined });
+    expect(new InspectorEngine(editor).describe("B")!.some((row) => row.id === "keepProportions")).toBe(true);
+  });
+
   it("has no rows that would make geometry of this document", async () => {
     const shape = instance(await version([{ at: [0, 0, 0], size: [20, 10, 6] }]), { id: "L" });
-    const editor = Object.assign(new FakeEditor([shape], ["L"]), { card: () => ({ status: "applied" as const }), surfaceTools: () => null });
+    const editor = Object.assign(new FakeEditor([shape], ["L"]), { card: () => ({ status: "applied" as const }), surfaceTools: () => null, setProportionLock: () => undefined });
     const rows = new InspectorEngine(editor).describe("L")!;
     const sections = new Set(rows.map((row) => row.section));
     for (const section of ["taper", "twist", "slope", "narrow", "wrap", "texture"]) expect(sections.has(section as never), section).toBe(false);
