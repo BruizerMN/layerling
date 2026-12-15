@@ -8,8 +8,9 @@
  */
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { importLylProject } from "@/lib/lylProject";
+import { lacksGeometry } from "@/lib/lso/condition";
 import { PUBLICATION_PATHS } from "@/lib/lso/stored";
-import type { Dependency } from "@/lib/lso/types";
+import type { Dependency, VersionRecord } from "@/lib/lso/types";
 
 export type PackageReference = {
   /** The version's key in this document's own table: what `packagedCopy` is told about it by. */
@@ -90,6 +91,8 @@ const dependencyKey = (entry: { documentId: string; designContentHash: string; p
 export async function packagedCopy(bytes: Uint8Array, plan: PackagePlan): Promise<Uint8Array> {
   const { files, document } = await open(bytes);
   const versions = (document.linkedVersions ?? {}) as Record<string, Json>;
+  // A package is meant to be whole (brief §17): a linked shape that was never published is not packaged.
+  if (Object.values(versions).some((version) => lacksGeometry(version as Pick<VersionRecord, "bodies">))) throw new PackageRefused("Part of a linked object's shape was never published; save its source and update the link first");
   const becomes = new Map<string, string>();
   for (const entry of plan.dependencies ?? []) becomes.set(dependencyKey(entry), entry.becomes);
   for (const [key, version] of Object.entries(versions)) {

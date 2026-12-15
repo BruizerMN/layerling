@@ -8,6 +8,7 @@ import { meshForShape } from "@/lib/editorMeshCore";
 import { forgetLinkStatuses, linkWarningUniforms, setLinkStatus, withoutLinkWarnings } from "@/lib/lso/warnings";
 import { readVersion, writeVersion } from "@/lib/lso/publication";
 import type { WorkplaneShape } from "@/types/layerling";
+import { linkedMissingGeometry, linkedUnchecked } from "@/lib/lso/exportGate";
 import { DOC_B, instance, linkOf, version } from "./fixtures";
 
 const box = (patch: Partial<WorkplaneShape> = {}): WorkplaneShape => ({ id: "box", name: "Box", kind: "box", color: "#d41721", x: 0, z: 0, elevation: 0, width: 10, depth: 8, height: 6, size: 10, rotation: 0, ...patch }) as WorkplaneShape;
@@ -104,5 +105,59 @@ describe("the warning look", () => {
     }
     expect(withoutLinkWarnings(() => linkWarningUniforms.uLinkWarning.value)).toBe(0);
     expect(linkWarningUniforms.uLinkWarning.value).toBe(1);
+  });
+});
+
+describe("a linked object whose shape was never all published", () => {
+  const meshes = (object: THREE.Object3D) => {
+    const found: THREE.Mesh[] = [];
+    object.traverse((node) => { if (node instanceof THREE.Mesh && node.userData.shapeSurface) found.push(node); });
+    return found;
+  };
+  const hatched = (mesh: THREE.Mesh) => {
+    const materials = (Array.isArray(mesh.material) ? mesh.material : [mesh.material]) as THREE.Material[];
+    const groups = Array.isArray(mesh.material) ? mesh.geometry.groups : [{ materialIndex: 0, count: 1 }];
+    return groups.filter((group) => group.count > 0).map((group) => Boolean(materials[group.materialIndex ?? 0].userData.linkWarning));
+  };
+
+  it.each([["the source's colours", true], ["one solid colour", false]])("is hatched as a whole, in %s, when one body's shape is missing", async (_name, multicolor) => {
+    const accepted = await version([{ at: [0, 0, 0], size: [2, 2, 2] }, { at: [4, 0, 0], size: [2, 2, 2], geometry: "unavailable" }]);
+    const [mesh] = meshes(draw(instance(accepted, { multicolor })));
+    expect(hatched(mesh).every(Boolean)).toBe(true);
+  });
+
+  it("shows a marker on its origin when none of its shape is there, which no publication takes", async () => {
+    const accepted = await version([{ at: [0, 0, 0], size: [2, 2, 2], geometry: "unavailable" }]);
+    const nothing = new (accepted.constructor as typeof import("@/lib/lso/types").PublishedVersion)(
+      { ...accepted.record(), bodies: [{ ...accepted.bodies[0], vertexCount: 0 }] }, { positions: new Float32Array(), normals: new Float32Array() }, new Float32Array(),
+    );
+    const shape = instance(nothing, { origin: [7, 0, 3] });
+    const object = draw(shape);
+    const [marker] = meshes(object);
+    expect([marker.geometry.type, marker.userData.notContent, (marker.material as THREE.Material).userData.linkWarning]).toEqual(["OctahedronGeometry", true, true]);
+    // Still a marker after the view redraws its material.
+    syncShapeObjectAppearance(object, shape, true, true);
+    expect((meshes(object)[0].material as THREE.Material).userData.linkWarning).toBe(true);
+    const published = await compile([shape, box({ x: 40 })]);
+    expect(published.bodies.map((body) => [body.vertexCount, body.geometry])).toEqual([[0, "unavailable"], [36, "ok"]]);
+    expect(linkedMissingGeometry([shape])).toEqual([shape.name]);
+  });
+
+  it("an empty document's placeholder is no body of the document that links it", async () => {
+    const empty = await version([]);
+    const published = await compile([instance(empty), box({ x: 40 })]);
+    expect(published.vertexCount).toBe(36);
+  });
+
+  it("is named to an export by its source's file name", async () => {
+    const accepted = await version([{ at: [0, 0, 0], size: [2, 2, 2] }]);
+    const shape = instance(accepted, { name: "Instance 3" });
+    setLinkStatus(linkOf(accepted), "missing");
+    try {
+      expect(linkedUnchecked([shape], { [linkOf(accepted)]: { relativePath: "Links/Window.hly" } })).toEqual(["Window"]);
+      expect(linkedUnchecked([shape])).toEqual(["Instance 3"]);
+    } finally {
+      forgetLinkStatuses();
+    }
   });
 });

@@ -1,4 +1,6 @@
 import { GEAR_TYPE_OPTIONS, gearTypePatch, getShapeProperties, propertyDefaultsForShape, type RangePropertyConfig, type SelectPropertyConfig, type ShapeInspectorUpdate, type ShapePropertyConfig, type TextPropertyConfig, type TogglePropertyConfig } from "@/components/workplane/ShapeInspector";
+import { lacksColours, lacksGeometry } from "@/lib/lso/condition";
+import { linkWarns } from "@/lib/lso/warnings";
 import { withFieldFormula } from "@/lib/fieldFormulas";
 import { t } from "@/lib/i18n";
 import { interpretNumericEntry, numericRow, scrubNumericEntry, stepNumericEntry, type NumericRow, type StepModifiers } from "@/lib/inspector/numeric";
@@ -670,6 +672,14 @@ export class InspectorEngine {
       const name = renamedShapeName(shape, text);
       if (name !== undefined) onUpdate({ name });
     } } as TextPropertyConfig, "general", frozen);
+    // A linked object says what is wrong with it, if anything (lso/condition.ts), before anything can be done with it.
+    if (shape.linked) {
+      const { link, version } = shape.linked;
+      const note = (id: string, label: string) => push({ type: "note", id, label, tone: "warning" } as CardRowConfig, "general", false);
+      if (lacksGeometry(version)) note("linked.geometry", t(version.geometry.positions.length ? "inspector.linkedPartGeometry" : "inspector.linkedNoGeometry"));
+      if (lacksColours(version) && !lacksGeometry(version)) note("linked.colours", t("inspector.linkedNoColours"));
+      if (linkWarns(link)) note("linked.source", t("inspector.linkedUnverified"));
+    }
     // General (Solid/Hole, color, switches) and Group (Edit Group, resize, Separate Parts): lib/inspector/generalRows.ts, the same patches the React Inspector makes.
     const id = shape.id;
     for (const { section, config } of generalRows(shape, onUpdate, {

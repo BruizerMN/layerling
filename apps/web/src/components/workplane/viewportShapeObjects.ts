@@ -1,6 +1,7 @@
 "use client";
 
 import type { PublicationBuilder } from "@/lib/lso/compile";
+import { lacksGeometry } from "@/lib/lso/condition";
 import { linkWarningUniforms, linkWarns } from "@/lib/lso/warnings";
 import { EMPTY_LINKED_SIZE, isEmptyVersion, versionBox } from "@/lib/lso/placement";
 import { DimmingRegistry } from "@/components/workplane/viewportDimming";
@@ -1351,7 +1352,7 @@ export function syncShapeObjectAppearance(
 
   const surface = object.children.find((child): child is THREE.Mesh => child instanceof THREE.Mesh && Boolean(child.userData.shapeSurface));
   if (!surface) return;
-  if (updateSurfaceMaterial) {
+  if (updateSurfaceMaterial && !(shape.linked && surface.userData.notContent)) {
     // A group merged into one mesh shows its parts' colours through the colours of its vertices: the
     // material has to keep reading them, or the whole group turns into one colour on the next sync.
     const material = sharedShapeMaterial(shape, Boolean(surface.geometry.getAttribute("color")) && !shape.hole);
@@ -3219,9 +3220,15 @@ function linkedMeshScale(shape: WorkplaneShape): THREE.Vector3 {
  */
 function addLinkedShape(group: THREE.Group, material: THREE.Material, shape: WorkplaneShape, key: string) {
   const version = shape.linked!.version;
+  if (isEmptyVersion(version) && lacksGeometry(version)) {
+    addDiagnosticMarker(group, shape);
+    return;
+  }
   if (isEmptyVersion(version)) {
     const placeholder = sharedShapeGeometry("linked:empty", () => new THREE.BoxGeometry(EMPTY_LINKED_SIZE, EMPTY_LINKED_SIZE, EMPTY_LINKED_SIZE));
     addMesh(group, placeholder, sharedShapeMaterial({ ...shape, transparent: true }), shape, undefined, undefined, linkedMeshScale(shape));
+    // Stands for an empty document on the screen; it is no body of this one.
+    group.children.at(-1)!.userData.notContent = true;
     return;
   }
   const geometry = sharedShapeGeometry(key, () => {
@@ -3243,10 +3250,37 @@ function addLinkedShape(group: THREE.Group, material: THREE.Material, shape: Wor
   addMesh(group, geometry, linkedMaterials(shape, material as THREE.MeshStandardMaterial, geometry), shape, undefined, undefined, linkedMeshScale(shape));
 }
 
+/**
+ * Nothing of the source's shape was published: a hatched diamond stands on the instance's origin, so that the object can be
+ * seen and picked. It is a note on the screen, not geometry: left out of pictures (with the hatch) and of publications.
+ */
+function addDiagnosticMarker(group: THREE.Group, shape: WorkplaneShape) {
+  const geometry = sharedShapeGeometry("linked:marker", () => new THREE.OctahedronGeometry(EMPTY_LINKED_SIZE / 2));
+  addMesh(group, geometry, diagnosticMarkerMaterial(), shape);
+  group.children.at(-1)!.userData.notContent = true;
+}
+
+let markerMaterial: THREE.MeshStandardMaterial | null = null;
+function diagnosticMarkerMaterial() {
+  if (markerMaterial) return markerMaterial;
+  const material = new THREE.MeshStandardMaterial({ color: "#9aa0a6", roughness: 0.6, side: THREE.DoubleSide });
+  material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, linkWarningUniforms);
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nuniform float uLinkWarning;")
+      .replace("#include <color_fragment>", "#include <color_fragment>\nif ( uLinkWarning < 0.5 ) discard;\nif ( mod( gl_FragCoord.x - gl_FragCoord.y, 14.0 ) < 6.0 ) diffuseColor.rgb = vec3( 0.25 );");
+  };
+  material.customProgramCacheKey = () => "link-marker";
+  material.userData.cached = true;
+  material.userData.linkWarning = true;
+  return (markerMaterial = material);
+}
+
 /** A linked instance's materials: the source's own colours (see-through where it is), or the instance's one solid colour; hatched where warned. */
 function linkedMaterials(shape: WorkplaneShape, solid: THREE.MeshStandardMaterial, geometry: THREE.BufferGeometry) {
   if (shape.hole) return solid;
-  const warned = linkWarns(shape.linked!.link);
+  // The whole instance, when any of its shape is missing: what is drawn is not all of the source.
+  const warned = linkWarns(shape.linked!.link) || lacksGeometry(shape.linked!.version);
   if (!linkedShowsOwnColors(shape)) return sharedShapeMaterial(shape, false, warned);
   const own = sharedShapeMaterial(shape, true, warned);
   if (!geometry.userData.linkedBodyMaterials) return own;

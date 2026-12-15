@@ -11,7 +11,7 @@ import { compileOwnPublication } from "@/lib/lso/ownPublication";
 import { spawnPublicationWorker } from "@/lib/lso/publicationWorker";
 import type { LinkHint, LinkHints, LinkState } from "@/lib/lso/stored";
 import { linkSummary, OpenedLinks, openedSource, planLinked, type LinkedPlan, type LinkedReason } from "@/lib/lso/hostSession";
-import { forgetLinkStatuses, setLinkStatus } from "@/lib/lso/warnings";
+import { forgetLinkStatuses, onLinkWarningsChanged, setLinkStatus } from "@/lib/lso/warnings";
 import { handlePackageEvent } from "@/lib/lso/packageHost";
 import { UpdateMemory } from "@/lib/lso/updates";
 import type { UpdateMode } from "@/lib/lso/updates";
@@ -15962,6 +15962,9 @@ export function LayerlingEditor({
   // is replaced. A link's status decides its warning look (lso/warnings.ts).
   const linkedSessionRef = useRef({ opened: new OpenedLinks(), memory: new UpdateMemory(), sent: "" });
   useEffect(() => forgetLinkStatuses, []);
+  // What is said about a link (the Inspector's note) is not in the document, so a change of its status draws again by itself.
+  const [, setLinkWarningRound] = useState(0);
+  useEffect(() => onLinkWarningsChanged(() => setLinkWarningRound((round) => round + 1)), []);
   const publishLinked = useCallback(() => {
     const bridge = getHostBridge();
     const documentId = nativeDocument?.documentId;
@@ -19732,7 +19735,7 @@ export function LayerlingEditor({
         if (!visible.some((shape) => !shape.hole && !isNonSolidShape(shape))) throw new Error(t(hiddenNote ? "status.exportOnlyHidden" : "status.addSolidBeforeExport"));
         const linkedIncomplete = linkedMissingGeometry(visible);
         if (linkedIncomplete.length) throw new Error(t("status.linkedExportIncomplete", { names: linkedIncomplete.join(", ") }));
-        const unchecked = linkedUnchecked(visible);
+        const unchecked = linkedUnchecked(visible, linkStateRef.current.hints);
         const invalidSvg = visible.map(invalidSvgMeshReason).find((reason): reason is string => Boolean(reason));
         if (invalidSvg) throw new Error(t("status.svgInvalid", { reason: invalidSvg }));
         if (format === "dxf") {
@@ -20302,6 +20305,12 @@ export function LayerlingEditor({
    * `chooseFile` asks for a new STL even when the design already has one (Save as); "download" skips the save dialog
    * for this one export (the Download instead button, Discussion #1449). `svgView` picks what an SVG shows (#692).
    */
+  /** What an export says when a linked source could not be checked and the accepted version went out instead. */
+  const linkedDisclosure = (shapes: readonly WorkplaneShape[]) => {
+    const names = linkedUnchecked(shapes, linkStateRef.current.hints);
+    if (!names.length) return "";
+    return names.length === 1 ? t("status.linkedExportUncheckedOne", { name: names[0] }) : t("status.linkedExportUncheckedMany", { names: names.join(", ") });
+  };
   const exportDesign = useCallback(async (
     format: DirectExportFormat,
     exportName: string,
@@ -20351,8 +20360,8 @@ export function LayerlingEditor({
     // Ausgeblendetes bleibt draussen, wie bei vergleichbaren Programmen: ein beiseitegelegtes
     // Teil soll nicht unbemerkt mitgedruckt werden (Discussion #80).
     const { visible: sourceShapes, hiddenNote: leftOutNote } = visibleExportShapes(source.shapes);
-    const unchecked = linkedUnchecked(sourceShapes);
-    const hiddenNote = leftOutNote + (unchecked.length ? ` ${t("status.linkedExportUnchecked", { names: unchecked.join(", ") })}` : "");
+    const disclosure = linkedDisclosure(sourceShapes);
+    const hiddenNote = leftOutNote;
     const exportable = sourceShapes.filter((shape) => !shape.hole && !isNonSolidShape(shape));
     if (exportable.length === 0) {
       setNotice(hiddenNote ? t("status.exportOnlyHidden") : selectionScoped ? t("status.selectSolidBeforeExport") : t("status.addSolidBeforeExport"));
@@ -20371,9 +20380,11 @@ export function LayerlingEditor({
     let savedOn: string | null = null;
     const finishNotice = (label: string, note = "") => {
       setTopPanel(null);
-      setNotice((savedOn ?? (selectionScoped
+      // With a source that could not be checked, the disclosure is the message.
+      const done = savedOn ?? (disclosure ? "" : selectionScoped
         ? t("status.exportedSelectedAs", { selected: selectedNotice, label })
-        : t("status.exportedAs", { label }))) + hiddenNote + note, note !== "");
+        : t("status.exportedAs", { label }));
+      setNotice([done, disclosure].filter(Boolean).join(" ") + hiddenNote + note, note !== "" || disclosure !== "");
     };
     const deliver = async (fileName: string, content: Blob | string, type: string) => {
       if (plateRun) {
@@ -20528,11 +20539,13 @@ export function LayerlingEditor({
         const exportOverhangs = bedPrinter ? plateOverhangs(exportable, workspaceSettingsRef.current, bedPrinter) : [];
         // Tiny loose pieces a cut left behind are not written (#352); the notice says how many.
         const splinterNote = splinters > 0 ? ` ${t("status.exportSplinters", { count: splinters })}` : "";
-        if (gescheitert > 0) setNotice(t("status.exportUnionFailed"), true);
-        else if (bedPrinter && exportOverhangs.length > 0) setNotice(bedOverhangMessage(exportOverhangs, `${bedPrinter.vendor} ${bedPrinter.model}`), true);
-        else if (verschmolzen > 0) setNotice(t("status.exportUnioned", { count: verschmolzen, label }) + (savedOn ? ` ${savedOn}` : "") + hiddenNote + splinterNote);
-        else if (savedFile) setNotice(t("status.stlSavedToFile", { name: savedFile.name }) + hiddenNote + splinterNote);
-        else if (splinters > 0) setNotice((savedOn ? `${savedOn} ` : "") + t("status.exportSplinters", { count: splinters }) + hiddenNote);
+        // Whatever else is said, that a source could not be checked is said with it.
+        const also = disclosure ? ` ${disclosure}` : "";
+        if (gescheitert > 0) setNotice(t("status.exportUnionFailed") + also, true);
+        else if (bedPrinter && exportOverhangs.length > 0) setNotice(bedOverhangMessage(exportOverhangs, `${bedPrinter.vendor} ${bedPrinter.model}`) + also, true);
+        else if (verschmolzen > 0) setNotice(t("status.exportUnioned", { count: verschmolzen, label }) + (savedOn ? ` ${savedOn}` : "") + hiddenNote + splinterNote + also, also !== "");
+        else if (savedFile) setNotice(t("status.stlSavedToFile", { name: savedFile.name }) + hiddenNote + splinterNote + also, also !== "");
+        else if (splinters > 0) setNotice((savedOn ? `${savedOn} ` : "") + t("status.exportSplinters", { count: splinters }) + hiddenNote + also, also !== "");
         else finishNotice(label);
       })
       .catch((error: unknown) => failNotice(label, error));
@@ -20578,7 +20591,8 @@ export function LayerlingEditor({
         ? await deliverExportFile(filename, drawingToSvg(drawing), "image/svg+xml;charset=utf-8", toServer)
         : await deliverExportFile(filename, new Blob([drawingToPdf(drawing) as BlobPart], { type: "application/pdf" }), "application/pdf", toServer);
       setTopPanel(null);
-      setNotice((savedOn ?? t("status.exportedDrawing", { format: format.toUpperCase() })) + hiddenNote);
+      const disclosure = linkedDisclosure(visibleExportShapes(source.shapes).visible);
+      setNotice([savedOn ?? (disclosure ? "" : t("status.exportedDrawing", { format: format.toUpperCase() })), disclosure].filter(Boolean).join(" ") + hiddenNote, disclosure !== "");
     } catch (error) {
       setNotice(error instanceof Error ? localizedError(error.message) : t("status.drawingFailed"), true);
     } finally {
@@ -20620,7 +20634,7 @@ export function LayerlingEditor({
       const skipNote = skipped.length === 0 ? "" : t("status.exportStepSkippedList", { list: named.join(", ") + more });
       setNotice((savedOn ? `${savedOn} ` : "") + (exportedCount === 1
         ? t("status.exportedStepOne", { skipNote })
-        : t("status.exportedStepMany", { count: exportedCount, skipNote })) + hiddenNote);
+        : t("status.exportedStepMany", { count: exportedCount, skipNote })) + hiddenNote + (linkedDisclosure(sourceShapes) ? ` ${linkedDisclosure(sourceShapes)}` : ""), linkedDisclosure(sourceShapes) !== "");
     } catch (error: unknown) {
       // Dass nichts dabei ist, was STEP tragen kann, ist keine Stoerung -
       // dafuer gibt es einen Satz, der sagt, woran es liegt.

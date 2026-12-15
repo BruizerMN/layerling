@@ -55,7 +55,7 @@ function bake(object: THREE.Object3D, fallback: string, into: Soup): boolean {
   const tint = new THREE.Color();
   object.updateMatrixWorld(true);
   object.traverse((node) => {
-    if (!(node instanceof THREE.Mesh) || !node.visible || !node.userData.shapeSurface) return;
+    if (!(node instanceof THREE.Mesh) || !node.visible || !node.userData.shapeSurface || node.userData.notContent) return;
     const source = node.geometry as THREE.BufferGeometry;
     const position = source.getAttribute("position") as THREE.BufferAttribute | undefined;
     if (!position) return;

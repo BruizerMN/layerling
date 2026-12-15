@@ -234,6 +234,11 @@ describe("a linked copy exports what its source exports", () => {
     await app.settle(300);
     const answer = await app.mcp("export_mesh", { format: "3mf" });
     expect([answer.ok, answer.data.linkedSourcesUnchecked]).toEqual([true, ["Window"]]);
+    // The Inspector says what is wrong, and the file export says it in the person's words.
+    app.select("Window");
+    app.inspectorShown();
+    await app.settle(600);
+    expect(JSON.stringify(app.posts.filter((post) => post.type === "inspector.context").at(-1)?.payload)).toContain("linked source file could not be verified");
     // The hatch is for the screen: the file is the same as ever.
     expectSame(triangles(Uint8Array.from(Buffer.from(answer.data.base64, "base64"))), whole.looks);
   }, 180_000);
