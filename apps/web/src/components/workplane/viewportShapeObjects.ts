@@ -3239,6 +3239,8 @@ function addLinkedShape(group: THREE.Group, material: THREE.Material, shape: Wor
     const positions = new Float32Array(source.length);
     for (let index = 0; index < source.length; index += 1) positions[index] = source[index] + (version.origin[index % 3] - foot[index % 3]);
     const built = new THREE.BufferGeometry();
+    // Already standing where the source has it (on its foot, y = 0): a body of several, taken on its own, must not be lowered to its own lowest point.
+    built.userData.keepsItsHeight = true;
     built.setAttribute("position", new THREE.BufferAttribute(positions, 3));
     built.setAttribute("normal", new THREE.BufferAttribute(version.geometry.normals.slice(), 3));
     built.setAttribute("color", new THREE.BufferAttribute(version.appearance.slice(), 3));

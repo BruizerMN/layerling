@@ -7,6 +7,7 @@
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { WorkplaneShape } from "@/types/layerling";
 import { App, box } from "./harness";
+import { readLinkedFile } from "@/lib/lylProject";
 
 let app: App | null = null;
 // The export is the editor's own, asked for over the development bridge the harness answers.
@@ -167,6 +168,16 @@ describe("a linked copy writes the outputs its source writes", () => {
     );
     expectSame(copy, source.looks);
     expect(source.looks.drawing.views.length).toBeGreaterThan(0);
+  }, 180_000);
+
+  it("a body that floats above the others stays where it is, also in the publication of a document that links it (it used to be lowered to the base)", async () => {
+    const { source, copy } = await roundTrip([cube("A", { width: 30, depth: 30, size: 30, height: 10 }), cube("B", { width: 8, depth: 8, size: 8, height: 8, elevation: 40, color: "#0098c7" })]);
+    expectSame(copy, source.looks);
+    // What a third document that links this one would show: the publication of the linking document.
+    const saved = await app!.save("save", { documentId: SOURCE.replace(/3/g, "4"), revisionId: REVISION(9), ancestors: [] } as never);
+    const published = await readLinkedFile(saved.bytes);
+    expect(published.status).toBe("ok");
+    expect((published as { version: { bounds: { max: number[] } } }).version.bounds.max[1]).toBeCloseTo(48, 2);
   }, 180_000);
 
   it("a link of a link, held in a bundle", async () => {
