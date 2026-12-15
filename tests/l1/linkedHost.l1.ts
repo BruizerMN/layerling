@@ -221,6 +221,15 @@ describe("linked files handed over by the host", () => {
     expect(await widths()).toEqual([30, 30]);
   });
 
+  it("writes the link hints the save request carries, and reports them for resolution", async () => {
+    const { link } = await inserted(await sourceFile(SOURCE, 1, 20));
+    const hint = { relativePath: "Links/Window.hly", bookmark: "Ym9va21hcms=" };
+    const written = await app.save("save", undefined, { linkHints: { [link]: hint } });
+    expect(written.document.links[link]).toEqual({ ...hint, documentId: SOURCE });
+    // The host's word holds for the saves after it, too.
+    expect((await saved()).links[link]).toEqual({ ...hint, documentId: SOURCE });
+  });
+
   it("refuses a released or unreadable file, and changes nothing", async () => {
     const first = await sourceFile(SOURCE, 1, 20);
     app = await App.open([box("Wall", { x: -200 })]);
