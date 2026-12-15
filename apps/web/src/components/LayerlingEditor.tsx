@@ -10,7 +10,7 @@ import { linkedInstances } from "@/lib/lso/protection";
 import { compileOwnPublication } from "@/lib/lso/ownPublication";
 import { spawnPublicationWorker } from "@/lib/lso/publicationWorker";
 import type { LinkHint, LinkHints, LinkState } from "@/lib/lso/stored";
-import { linkSummary, OpenedLinks, openedSource, planLinked, type LinkedPlan, type LinkedReason } from "@/lib/lso/hostSession";
+import { linkSummary, mayRecordHint, OpenedLinks, openedSource, planLinked, type LinkedPlan, type LinkedReason } from "@/lib/lso/hostSession";
 import { forgetLinkStatuses, onLinkWarningsChanged, setLinkStatus } from "@/lib/lso/warnings";
 import { handlePackageEvent } from "@/lib/lso/packageHost";
 import { UpdateMemory } from "@/lib/lso/updates";
@@ -16060,12 +16060,15 @@ export function LayerlingEditor({
         const { outcome, ...rest } = result;
         return send("linked.result", { outcome, ...rest });
       }
+      const record = () => {
+        if (operation.hint && mayRecordHint(operation, linkStateRef.current.hints[result.link])) setHint(result.link, operation.hint, false);
+      };
       if (result.outcome === "unchanged") {
-        if (operation.hint) setHint(result.link, operation.hint, false);
+        record();
         return send("linked.result", { outcome: "unchanged", link: result.link });
       }
       if (written !== "applied") return refuse("refused");
-      if (operation.hint) setHint(result.link, operation.hint, false);
+      record();
       if (operation.kind === "update" && !operation.byPerson) session.memory.noteAutomatic(result.link, version);
       publishLinked();
       send("linked.result", { outcome: "applied", link: result.link, ids: result.ids });

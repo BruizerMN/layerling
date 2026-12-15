@@ -230,6 +230,24 @@ describe("linked files handed over by the host", () => {
     expect((await saved()).links[link]).toEqual({ ...hint, documentId: SOURCE });
   });
 
+  it("never lets another physical file take over a link, even one with identical content", async () => {
+    const [first, second] = [await sourceFile(SOURCE, 1, 20), await sourceFile(SOURCE, 2, 30)];
+    const { link, showing } = await inserted(first);
+    const source = async () => (await saved()).links[link].absolutePath;
+    const elsewhere = { absolutePath: "/copies/Window.hly" };
+    // The same content from somewhere else: inserted onto the link, then offered as an update.
+    await apply({ kind: "insert", name: "Window 2", existingLink: link, hint: elsewhere }, { opened: (await hand(first)).requestId });
+    expect(await apply(update(link, showing, 1, { establishedSource: false, hint: elsewhere }), { opened: (await hand(first)).requestId })).toMatchObject({ outcome: "unchanged" });
+    expect(await source()).toBe("/designs/Window.hly");
+    // Newer content the person takes from another file changes what is shown, not what the link follows.
+    expect((await apply(update(link, showing, 2, { establishedSource: false, hint: elsewhere }), { opened: (await hand(second)).requestId })).outcome).toBe("applied");
+    expect([await widths(), await source()]).toEqual([[30, 30], "/designs/Window.hly"]);
+    // The established file may say that it has moved.
+    const now = (await hand(second)).requestId;
+    await apply(update(link, posted("linked.needed").at(-1).links[0].publishedContentHash, 2, { hint: { absolutePath: "/moved/Window.hly" } }), { opened: now });
+    expect(await source()).toBe("/moved/Window.hly");
+  });
+
   it("refuses a released or unreadable file, and changes nothing", async () => {
     const first = await sourceFile(SOURCE, 1, 20);
     app = await App.open([box("Wall", { x: -200 })]);

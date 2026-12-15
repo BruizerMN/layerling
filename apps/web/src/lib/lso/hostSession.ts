@@ -44,6 +44,14 @@ export type LinkedPlan =
 
 export type LinkStatus = "available" | "missing" | "ambiguous" | "divergent" | "unreadable" | "unavailable";
 
+/**
+ * Whether the location an operation came with may be recorded for its link. A link that already has a source keeps it:
+ * another physical file never takes its place, not even one with identical content, or it would receive the link's
+ * automatic updates from then on. Only the established file may refresh where it is; changing the source is Relink or
+ * Locate, which the person does.
+ */
+export const mayRecordHint = (operation: LinkedOperation, held: LinkHint | undefined) => !held || (operation.kind === "update" && operation.establishedSource);
+
 /** At most this many opened files are held; the oldest is let go and its operation then answers "stale". */
 export const MAX_OPENED_LINKS = 16;
 

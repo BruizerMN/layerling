@@ -120,7 +120,10 @@ versions and 10,000 dependencies a document). Every refusal carries a `reason` f
 
 Operations: `insert {name, existingLink?, hint?}`; `relink {link, ids?, existingLink?, hint?}` (`ids`: only those instances); `update {link, showing,
 sourceRevisionId, byPerson, establishedSource, descends, incomplete?, hint?}`; `locate {link, hint}` (modifies, no Undo); `repairHint {link, hint}`
-(neither). Insert, relink and update are one Undo step each. The host re-reads the file's revision just before sending `update`.
+(neither).
+A `hint` on insert, relink or update is recorded only for a link that has none, or on an update from the established source: a different physical file
+(identical content or not) never takes over a link. The host sends `repairHint` only for the established file, and save-time `linkHints` only for it.
+Insert, relink and update are one Undo step each. The host re-reads the file's revision just before sending `update`.
 
 Reasons: `confirm` (show ONE confirmation, resend with `confirmed` = `protected`; asked again if the set has grown), `version-conflict` (resend with
 `onConflict`), `ask` (an unattended update the page will not make: not the established file, not a descendant, manual mode, declined by Undo, or
