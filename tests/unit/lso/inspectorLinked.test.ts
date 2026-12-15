@@ -2,6 +2,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { InspectorEngine } from "@/lib/inspector/engine";
 import { loadTextFonts } from "@/lib/textFonts";
+import { forgetLinkStatuses, setLinkStatus } from "@/lib/lso/warnings";
 import { shapeSupportsTaper } from "@/lib/workplaneShapes";
 import { FakeEditor } from "../helpers/inspectorFakeEditor";
 import { instance, version } from "./fixtures";
@@ -18,5 +19,28 @@ describe("the Inspector on a linked object", () => {
     for (const id of ["solidHole", "saveDefaults", "resetDefaults", "keepProportions"]) expect(rows.find((row) => row.id === id), id).toBeUndefined();
     for (const id of ["name", "shapeColor", "positionX"]) expect(rows.find((row) => row.id === id), id).toBeDefined();
     expect(shapeSupportsTaper("linked")).toBe(false);
+  });
+
+  it("says what it is linked to, whether the source is there, how it updates and how it scales (read only)", async () => {
+    const shape = instance(await version([{ at: [0, 0, 0], size: [20, 10, 6] }]), { id: "L", scale: 1.5 });
+    const link = shape.linked!.link;
+    const editor = Object.assign(new FakeEditor([shape], ["L"]), { linkInfo: () => ({ sourceName: "Station", updateMode: "manual" as const }) });
+    const engine = new InspectorEngine(editor);
+    const text = () => Object.fromEntries(engine.describe("L")!.filter((row) => row.id.startsWith("linked.")).map((row) => [row.id, [String(row.value), row.tone]]));
+    try {
+      expect(text()["linked.sourceName"][0]).toBe("Linked from Station.");
+      expect(text()["linked.updateMode"][0]).toBe("Updates: only when you choose to.");
+      expect(text()["linked.scale"][0]).toContain("150%");
+      expect(text()["linked.state"]).toBeUndefined();        // the host has not said anything yet
+      setLinkStatus(link, "available");
+      expect(text()["linked.state"]).toEqual(["The source file is available.", undefined]);
+      setLinkStatus(link, "missing");
+      expect(text()["linked.state"][1]).toBe("warning");
+      expect(text()["linked.state"][0]).toContain("last accepted version");
+    } finally {
+      forgetLinkStatuses();
+    }
+    // Nothing of these rows can be edited: they are notes.
+    expect(engine.describe("L")!.filter((row) => row.id.startsWith("linked.")).every((row) => row.type === "note")).toBe(true);
   });
 });

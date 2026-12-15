@@ -21599,6 +21599,12 @@ export function LayerlingEditor({
       getShapes: () => shapesRef.current,
       getWorkspace: () => workspaceSettingsRef.current,
       getPositionAtEdge: () => readInspectorCards(typeof window === "undefined" ? null : window.localStorage)["positionAtEdge"] ?? false,
+      linkInfo: (link) => {
+        const { hints, updateMode } = linkStateRef.current;
+        const place = hints[link]?.relativePath ?? hints[link]?.absolutePath;
+        const name = place ? place.split(/[\\/]/).filter(Boolean).pop()?.replace(/\.hly$/i, "") ?? null : null;
+        return { sourceName: name, updateMode };
+      },
       getUpdateContext: readInspectorUpdateContext,
       getPrinterPlay,
       updateShape: (id, patch) => applyShapeUpdateRef.current(id, patch),

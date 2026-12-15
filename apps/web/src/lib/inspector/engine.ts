@@ -1,6 +1,7 @@
 import { GEAR_TYPE_OPTIONS, gearTypePatch, getShapeProperties, propertyDefaultsForShape, type RangePropertyConfig, type SelectPropertyConfig, type ShapeInspectorUpdate, type ShapePropertyConfig, type TextPropertyConfig, type TogglePropertyConfig } from "@/components/workplane/ShapeInspector";
 import { lacksColours, lacksGeometry } from "@/lib/lso/condition";
-import { linkWarns } from "@/lib/lso/warnings";
+import { linkStatusOf, linkWarns } from "@/lib/lso/warnings";
+import type { MessageKey } from "@/lib/i18n";
 import { withFieldFormula } from "@/lib/fieldFormulas";
 import { t } from "@/lib/i18n";
 import { interpretNumericEntry, numericRow, scrubNumericEntry, stepNumericEntry, type NumericRow, type StepModifiers } from "@/lib/inspector/numeric";
@@ -57,6 +58,8 @@ export interface InspectorEnv {
   getWorkspace(): WorkplaneWorkspaceSettings;
   /** The Inspector's preference "measure X and Y from the edges". */
   getPositionAtEdge(): boolean;
+  /** What the document knows of a link that the Inspector says in words: the source file's name, if it has a location, and the update mode. */
+  linkInfo?(link: string): { sourceName: string | null; updateMode: "automatic" | "manual" };
   getUpdateContext(): InspectorUpdateContext;
   getPrinterPlay?(): number | null;
   /** Apply `patch` to the object `id`, as `updateShape` does (lock refusals, canonicalization, one history step), against the current state. */
@@ -679,6 +682,14 @@ export class InspectorEngine {
       if (lacksGeometry(version)) note("linked.geometry", t(version.geometry.positions.length ? "inspector.linkedPartGeometry" : "inspector.linkedNoGeometry"));
       if (lacksColours(version) && !lacksGeometry(version)) note("linked.colours", t("inspector.linkedNoColours"));
       if (linkWarns(link)) note("linked.source", t("inspector.linkedUnverified"));
+      // What it is linked to and how it follows it (read only; the size rows scale the whole object evenly).
+      const info = this.env.linkInfo?.(link);
+      const fact = (id: string, label: string, tone?: "warning") => push({ type: "note", id, label, ...(tone ? { tone } : {}) } as CardRowConfig, "general", false);
+      fact("linked.sourceName", info?.sourceName ? t("inspector.linkedSource", { name: info.sourceName }) : t("inspector.linkedSourceUnknown"));
+      const status = linkStatusOf(link);
+      if (status) fact("linked.state", t(`inspector.linkedState.${status}` as MessageKey), linkWarns(link) ? "warning" : undefined);
+      if (info) fact("linked.updateMode", t(info.updateMode === "manual" ? "inspector.linkedUpdateManual" : "inspector.linkedUpdateAutomatic"));
+      fact("linked.scale", t("inspector.linkedScale", { percent: Number((shape.linked.scale * 100).toFixed(2)) }));
     }
     // General (Solid/Hole, color, switches) and Group (Edit Group, resize, Separate Parts): lib/inspector/generalRows.ts, the same patches the React Inspector makes.
     const id = shape.id;

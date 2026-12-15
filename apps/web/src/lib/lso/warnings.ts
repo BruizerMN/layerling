@@ -11,18 +11,27 @@ import type { LinkStatus } from "@/lib/lso/hostSession";
 const WARNED: ReadonlySet<LinkStatus> = new Set(["missing", "ambiguous", "unreadable"]);
 
 const warned = new Set<string>();
+/** What the host last said about each link: for the Inspector to say in words. Session knowledge, never saved. */
+const statuses = new Map<string, LinkStatus>();
+export const linkStatusOf = (link: string): LinkStatus | undefined => statuses.get(link);
 const listeners = new Set<() => void>();
 
 export const linkWarns = (link: string) => warned.has(link);
 
 export function setLinkStatus(link: string, status: LinkStatus) {
-  if (WARNED.has(status) === warned.has(link)) return;
+  const changed = statuses.get(link) !== status;
+  statuses.set(link, status);
+  if (WARNED.has(status) === warned.has(link)) {
+    if (changed) listeners.forEach((listener) => listener());
+    return;
+  }
   if (WARNED.has(status)) warned.add(link);
   else warned.delete(link);
   listeners.forEach((listener) => listener());
 }
 
 export function forgetLinkStatuses() {
+  statuses.clear();
   if (!warned.size) return;
   warned.clear();
   listeners.forEach((listener) => listener());

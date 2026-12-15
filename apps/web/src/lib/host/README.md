@@ -106,6 +106,20 @@ document's link key. Fixtures: `fixtures/linked/`.
 | editor -> host | `linked.needed` | `updateMode`, `links`: `link`, `sourceDocumentId`, `revisionId`, `ancestors`, `publishedContentHash`, `designContentHash`, `instances`, `protected` (count), `hint`. Sent whenever it changes |
 | host -> editor | `linked.state` | `link`, `status`: `available`, `missing`, `ambiguous`, `divergent`, `unreadable`, `unavailable` |
 
+### Inspector rows of a linked object
+
+A linked object's Inspector (the object's rows, as for any object) is all of these and nothing that shapes it: no taper, twist, slope, narrow, wrap,
+texture or Solid/Hole rows (the size rows stay: a typed measure scales the whole object evenly). Read-only `note` rows, in the General section:
+
+| Row id | Says | Tone |
+|---|---|---|
+| `linked.geometry`, `linked.colours` | the source published without (part of) its geometry or colours | `warning` |
+| `linked.source` | the source file could not be verified | `warning` |
+| `linked.sourceName` | the source file's name (from its location hint), or that its place is not known | |
+| `linked.state` | what `linked.state` last said about the link; absent until the host has said something | `warning` for `missing`, `ambiguous`, `unreadable` |
+| `linked.updateMode` | Automatic or Manual | |
+| `linked.scale` | the scale, and that a size change here scales the whole object evenly | |
+
 ### Package Project
 
 One saved document at a time, handed over as a file; the open document is not read or touched. Sizes are bounded (512 MB a file; 1,000 linked
