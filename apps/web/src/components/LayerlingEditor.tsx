@@ -9,9 +9,8 @@ import { linkedInstances } from "@/lib/lso/protection";
 import { compileOwnPublication } from "@/lib/lso/ownPublication";
 import { spawnPublicationWorker } from "@/lib/lso/publicationWorker";
 import type { LinkHint, LinkHints, LinkState } from "@/lib/lso/stored";
-import { linkSummary, MAX_OPENED_LINKS, openedSource, planLinked, type LinkedPlan, type LinkedReason, type LinkStatus } from "@/lib/lso/hostSession";
+import { linkSummary, OpenedLinks, openedSource, planLinked, type LinkedPlan, type LinkedReason, type LinkStatus } from "@/lib/lso/hostSession";
 import { UpdateMemory } from "@/lib/lso/updates";
-import type { PublishedVersion } from "@/lib/lso/types";
 import type { UpdateMode } from "@/lib/lso/updates";
 import { type GroupHoleChange, withHoleDiameters } from "@/lib/groupHoles";
 import { watchAutoTitles } from "@/lib/autoButtonTitles";
@@ -15956,7 +15955,7 @@ export function LayerlingEditor({
   // Linked objects (`linkedObjects.v1`, lib/lso/hostSession.ts). The host reads and finds files and owns the dialogs; the page validates what it is sent,
   // judges locks and circles at the moment of the write, and reports the document's links. Opened versions are held until released, or until the document
   // is replaced. Link statuses are kept for the looks of missing and unavailable links, which are not drawn yet.
-  const linkedSessionRef = useRef({ opened: new Map<string, { version: PublishedVersion; replacements: number }>(), memory: new UpdateMemory(), statuses: new Map<string, LinkStatus>(), sent: "" });
+  const linkedSessionRef = useRef({ opened: new OpenedLinks(), memory: new UpdateMemory(), statuses: new Map<string, LinkStatus>(), sent: "" });
   const publishLinked = useCallback(() => {
     const bridge = getHostBridge();
     const documentId = nativeDocument?.documentId;
@@ -15991,19 +15990,17 @@ export function LayerlingEditor({
       const { requestId } = event.payload;
       const send = (type: "linked.opened" | "linked.result", payload: Record<string, unknown>) => void getHostBridge()?.sendUi(type, { documentId, requestId, ...payload });
       if (event.type === "linked.release") {
-        session.opened.delete(requestId);
+        session.opened.release(requestId);
         return;
       }
       if (event.type === "linked.open") {
-        const replacements = documentStore.replacements;
+        const askedFor = { store: documentStore, replacements: documentStore.replacements };
         const { file } = event.payload;
         void (async () => {
           try {
             const content = await readLinkedFile(await fetchDocumentBytes(file));
             if (content.status !== "ok") return send("linked.opened", { status: "unavailable", source: { sourceDocumentId: content.documentId, revisionId: content.revisionId } });
-            for (const [key, entry] of session.opened) if (entry.replacements !== documentStore.replacements) session.opened.delete(key);
-            session.opened.set(requestId, { version: content.version, replacements });
-            while (session.opened.size > MAX_OPENED_LINKS) session.opened.delete(session.opened.keys().next().value!);
+            session.opened.put(requestId, content.version, askedFor, { store: documentStore, replacements: documentStore.replacements });
             send("linked.opened", { status: "ok", source: openedSource(content.version) });
           } catch {
             send("linked.opened", { status: "unreadable" });
@@ -16012,6 +16009,7 @@ export function LayerlingEditor({
         return;
       }
       if (event.type === "linked.setUpdateMode") {
+        if (designInsertRef.current.presentation) return send("linked.result", { outcome: "refused", reason: "presentation" });
         linkStateRef.current = { ...linkStateRef.current, updateMode: event.payload.mode };
         changed();
         send("linked.result", { outcome: "applied" });
@@ -16030,11 +16028,11 @@ export function LayerlingEditor({
         return;
       }
       if (designInsertBusyRef.current) return refuse("busy");
-      const entry = session.opened.get(opened!);
-      if (!entry || entry.replacements !== documentStore.replacements) return refuse("stale");
+      const version = session.opened.get(opened!, { store: documentStore, replacements: documentStore.replacements });
+      if (!version) return refuse("stale");
       let plan: LinkedPlan | null = null;
       const written = editShapes("Linked object", (shapesNow) => {
-        plan = planLinked(shapesNow, operation, entry.version, {
+        plan = planLinked(shapesNow, operation, version, {
           masterId: linkStateRef.current.masterId ?? "", mode: linkStateRef.current.updateMode, memory: session.memory, confirmed, onConflict,
         });
         if (plan.outcome === "refused") return { refused: "" };
@@ -16054,7 +16052,7 @@ export function LayerlingEditor({
       }
       if (written !== "applied") return refuse("refused");
       if (operation.hint) setHint(result.link, operation.hint, false);
-      if (operation.kind === "update" && !operation.byPerson) session.memory.noteAutomatic(result.link, entry.version);
+      if (operation.kind === "update" && !operation.byPerson) session.memory.noteAutomatic(result.link, version);
       publishLinked();
       send("linked.result", { outcome: "applied", link: result.link, ids: result.ids });
     });

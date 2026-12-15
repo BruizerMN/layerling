@@ -112,6 +112,34 @@ export function planLinked(
   }
 }
 
+/** The document as it was when a file was opened for it: replaced since (open, revert, recovery, load), nothing held for it is good. */
+export type DocumentAt = { readonly store: object; readonly replacements: number };
+
+export class OpenedLinks {
+  private readonly held = new Map<string, { version: PublishedVersion; at: DocumentAt }>();
+
+  private drop(now: DocumentAt) {
+    for (const [key, { at }] of this.held) if (at.store !== now.store || at.replacements !== now.replacements) this.held.delete(key);
+  }
+
+  /** `at` is the document the file was asked for; `now` the one there is when its reading has finished. */
+  put(requestId: string, version: PublishedVersion, at: DocumentAt, now: DocumentAt = at) {
+    this.held.set(requestId, { version, at });
+    this.drop(now);
+    while (this.held.size > MAX_OPENED_LINKS) this.held.delete(this.held.keys().next().value!);
+  }
+
+  /** Null: released, let go, or the document it was opened for is gone ("stale"). */
+  get(requestId: string, now: DocumentAt): PublishedVersion | null {
+    this.drop(now);
+    return this.held.get(requestId)?.version ?? null;
+  }
+
+  release(requestId: string) {
+    this.held.delete(requestId);
+  }
+}
+
 /** What an opened file is, for the host to compare and decide by. */
 export const openedSource = (version: VersionRecord) => ({
   sourceDocumentId: version.documentId,

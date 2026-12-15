@@ -1,4 +1,5 @@
 /** When a newer version of a linked document may come in: locks (approved Option A), automatic mode, and results that arrive late. */
+import { MAX_OPENED_LINKS, OpenedLinks } from "@/lib/lso/hostSession";
 import { describe, expect, it } from "vitest";
 import { circleRefusal, dependenciesOf } from "@/lib/lso/dependencies";
 import { protectedInstances } from "@/lib/lso/protection";
@@ -150,5 +151,33 @@ describe("circles", () => {
     expect(circleRefusal(MASTER, middle)).toBe("circle");
     const outer = dependenciesOf([instance(middle)]);
     expect(outer.map((entry) => entry.documentId).sort()).toEqual([DOC_B, MASTER].sort());
+  });
+});
+
+describe("opened linked files", () => {
+  const store = {};
+  const at = { store, replacements: 1 };
+
+  it("are stale once the document has been replaced, all of them, also one still being read", async () => {
+    const opened = new OpenedLinks();
+    const accepted = await version([{ at: [0, 0, 0], size: [1, 1, 1] }]);
+    opened.put("a", accepted, at);
+    expect(opened.get("a", at)).toBe(accepted);
+    expect(opened.get("a", { store, replacements: 2 })).toBeNull();
+    // Not revived by looking again from the old document's point of view.
+    expect(opened.get("a", at)).toBeNull();
+    opened.put("b", accepted, at, { store, replacements: 2 });
+    expect(opened.get("b", { store, replacements: 2 })).toBeNull();
+    opened.put("c", accepted, at);
+    expect(opened.get("c", { store: {}, replacements: 1 })).toBeNull();
+  });
+
+  it("are limited in number and let go when released", async () => {
+    const opened = new OpenedLinks();
+    const accepted = await version([{ at: [0, 0, 0], size: [1, 1, 1] }]);
+    for (let index = 0; index <= MAX_OPENED_LINKS; index += 1) opened.put(`r${index}`, accepted, at);
+    expect([opened.get("r0", at), opened.get("r1", at)]).toEqual([null, accepted]);
+    opened.release("r1");
+    expect(opened.get("r1", at)).toBeNull();
   });
 });

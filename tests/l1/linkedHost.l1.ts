@@ -141,6 +141,86 @@ describe("linked files handed over by the host", () => {
     expect((await linked()).map((definition) => [definition.width, definition.linkKey])).toEqual([[20, link], [20, link]]);
   });
 
+  it.each([
+    ["Sketch mode", "sketch", "mode.sketch", "mode.geometry"],
+    ["Presentation Mode", "presentation", "presentation.enter", "presentation.exit"],
+  ])("refuses every change in %s, and changes nothing", async (_name, reason, enter, leave) => {
+    const [first, second] = [await sourceFile(SOURCE, 1, 20), await sourceFile(SOURCE, 2, 30)];
+    const { link, showing, result } = await inserted(first);
+    const opened = (await hand(second)).requestId;
+    const before = await saved();
+    app.command(enter);
+    await app.settle(900);
+    const operations: Array<[Record<string, unknown>, Record<string, unknown>]> = [
+      [{ kind: "insert", name: "Another" }, { opened }],
+      [{ kind: "relink", link, ids: result.ids }, { opened }],
+      [update(link, showing, 2), { opened }],
+      [{ kind: "locate", link, hint: { absolutePath: "/elsewhere/Window.hly" } }, {}],
+    ];
+    for (const [operation, extra] of operations) expect(await apply(operation, extra), String(operation.kind)).toMatchObject({ outcome: "refused", reason });
+    if (reason === "presentation") {
+      app.send("linked.setUpdateMode", { requestId: "mode", mode: "manual" });
+      expect(await answer("linked.result", "mode")).toMatchObject({ outcome: "refused", reason });
+    }
+    app.command(leave);
+    await app.settle(900);
+    const after = await saved();
+    expect([after.states, after.links, after.linkUpdateMode, after.linkedVersions]).toEqual([before.states, before.links, before.linkUpdateMode, before.linkedVersions]);
+    // And the same operation goes through once the mode is left.
+    expect((await apply(update(link, showing, 2), { opened })).outcome).toBe("applied");
+  });
+
+  it("relinks a whole relationship, and Undo, Redo, Save and reopening keep each side's source", async () => {
+    const [first, other] = [await sourceFile(SOURCE, 1, 20), await sourceFile(OTHER, 1, 40)];
+    const { link } = await inserted(first);
+    await apply({ kind: "insert", name: "Window 2", existingLink: link }, { opened: (await hand(first)).requestId });
+    const result = await apply({ kind: "relink", link, hint: { absolutePath: "/designs/Other.hly" } }, { opened: (await hand(other)).requestId });
+    const now = async () => (await linked()).map((definition) => [definition.width, definition.linkKey]);
+    expect(await now()).toEqual([[40, result.link], [40, result.link]]);
+    expect(Object.keys((await saved()).links)).toEqual([result.link]);
+    await app.undo();
+    expect(await now()).toEqual([[20, link], [20, link]]);
+    // The old relationship comes back with where it was, not only with what it showed.
+    expect((await saved()).links).toMatchObject({ [link]: { absolutePath: "/designs/Window.hly", documentId: SOURCE } });
+    await app.redo();
+    const { bytes } = await app.save("save");
+    app.close();
+    app = await App.openBytes(bytes);
+    expect(await now()).toEqual([[40, result.link], [40, result.link]]);
+    expect((await saved()).links).toMatchObject({ [result.link]: { absolutePath: "/designs/Other.hly", documentId: OTHER } });
+  });
+
+  it("keeps the instances left behind on their source after an instance Relink to a copy of the same identity, saved and reopened", async () => {
+    const [first, copy, later] = [await sourceFile(SOURCE, 1, 20), await sourceFile(SOURCE, 1, 40), await sourceFile(SOURCE, 2, 30)];
+    const { link, showing } = await inserted(first);
+    const second = await apply({ kind: "insert", name: "Window 2", existingLink: link }, { opened: (await hand(first)).requestId });
+    const moved = await apply({ kind: "relink", link, ids: second.ids }, { opened: (await hand(copy)).requestId });
+    await app.undo();
+    await app.redo();
+    const { bytes } = await app.save("save");
+    app.close();
+    app = await App.openBytes(bytes);
+    expect((await linked()).map((definition) => [definition.width, definition.linkKey])).toEqual([[20, link], [40, moved.link]]);
+    expect((await apply(update(link, showing, 2), { opened: (await hand(later)).requestId })).outcome).toBe("applied");
+    expect((await linked()).map((definition) => definition.width)).toEqual([30, 40]);
+  });
+
+  it("asks which version the others take when a link's file shows another, and refuses a circle", async () => {
+    // Every file is made before the editor under test is opened: one editor at a time.
+    const [first, second, own] = [await sourceFile(SOURCE, 1, 20), await sourceFile(SOURCE, 2, 30), await sourceFile(OTHER, 1, 50)];
+    const { link } = await inserted(first);
+    const opened = (await hand(second)).requestId;
+    const insert = { kind: "insert", name: "Window 2", existingLink: link };
+    expect(await apply(insert, { opened })).toMatchObject({ outcome: "refused", reason: "version-conflict" });
+    expect(await widths()).toEqual([20]);
+    expect((await apply(insert, { opened, onConflict: "use-new-for-all" })).outcome).toBe("applied");
+    expect(await widths()).toEqual([30, 30]);
+    // This document's own identity, as the host names it at a save, linked into itself.
+    await app.save("save", { documentId: OTHER, revisionId: REVISION(9) } as never);
+    expect(await apply({ kind: "insert", name: "Self" }, { opened: (await hand(own)).requestId })).toMatchObject({ reason: "self" });
+    expect(await widths()).toEqual([30, 30]);
+  });
+
   it("refuses a released or unreadable file, and changes nothing", async () => {
     const first = await sourceFile(SOURCE, 1, 20);
     app = await App.open([box("Wall", { x: -200 })]);
