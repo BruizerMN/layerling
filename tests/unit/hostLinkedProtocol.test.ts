@@ -26,7 +26,7 @@ describe("linkedObjects.v1 messages", () => {
   it("orders the changes behind pending edits and leaves the rest alone", () => {
     const changes = (name: string) => commandChanges(parsed(fx(name)) as HostEvent);
     expect(["apply.insert", "apply.update", "setUpdateMode"].map((name) => changes(`${name}.event.json`))).toEqual([true, true, true]);
-    expect(["open", "release", "state", "packageRead", "packageCopy"].map((name) => changes(`${name}.event.json`))).toEqual([null, null, null, null, null]);
+    expect(["open", "release", "state", "packageRead", "packageCopy", "packageCancel"].map((name) => changes(`${name}.event.json`))).toEqual([null, null, null, null, null, null]);
   });
 
   it.each([

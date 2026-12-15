@@ -15964,6 +15964,8 @@ export function LayerlingEditor({
   const linkedSessionRef = useRef({ opened: new OpenedLinks(), memory: new UpdateMemory(), sent: "" });
   /** Background compiles of older source files that are still going, by the host's request. */
   const compilingOlder = useRef(new Map<string, AbortController>()).current;
+  /** Package Project reads and copies that are still going, by the host's request. */
+  const packaging = useRef(new Map<string, AbortController>()).current;
   useEffect(() => forgetLinkStatuses, []);
   // What is said about a link (the Inspector's note) is not in the document, so a change of its status draws again by itself.
   const [, setLinkWarningRound] = useState(0);
@@ -15993,9 +15995,18 @@ export function LayerlingEditor({
       linkStateRef.current = { ...state, hints: { ...state.hints, [link]: hint }, chosen: byPerson ? { ...state.chosen, [link]: hint } : state.chosen };
     };
     return subscribeNativeUiEvents((event) => {
+      if (event.type === "linked.packageCancel") {
+        // Calls off the read, the packing or the upload of that request: nothing more is done for it and it gets no answer.
+        packaging.get(event.payload.requestId)?.abort();
+        return;
+      }
       if (event.type === "linked.packageRead" || event.type === "linked.packageCopy") {
-        const { documentId: windowId } = event.payload;
-        void handlePackageEvent(event, (type, payload) => void getHostBridge()?.sendUi(type, { documentId: windowId, ...payload }));
+        const { documentId: windowId, requestId: packageRequest } = event.payload;
+        const stop = new AbortController();
+        packaging.get(packageRequest)?.abort();
+        packaging.set(packageRequest, stop);
+        void handlePackageEvent(event, (type, payload) => void getHostBridge()?.sendUi(type, { documentId: windowId, ...payload }), { signal: stop.signal })
+          .finally(() => { if (packaging.get(packageRequest) === stop) packaging.delete(packageRequest); });
         return;
       }
       if (event.type !== "linked.open" && event.type !== "linked.release" && event.type !== "linked.apply" && event.type !== "linked.setUpdateMode" && event.type !== "linked.state") return;

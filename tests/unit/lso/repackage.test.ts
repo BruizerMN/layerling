@@ -131,4 +131,24 @@ describe("the host's package messages", () => {
     expect([answers[0][1].reason, answers[1][1].reason]).toEqual([expect.stringContaining("No packaged document"), expect.stringContaining("too large")]);
     expect(uploaded().byteLength).toBe(0);
   });
+
+  it("does nothing more once called off, and says nothing", async () => {
+    const { top } = await chain();
+    const { file, answers, uploaded } = host(top.bytes);
+    const plan = { newDocumentId: NEW_TOP, newRevisionId: REVISION, references: {} };
+    // Called off before it starts.
+    const early = new AbortController();
+    early.abort();
+    await handlePackageEvent({ type: "linked.packageRead", payload: { documentId: "window", requestId: "c1", file } }, (type, payload) => answers.push([type, payload]), { signal: early.signal, fetchImpl: (async () => new Response(top.bytes.slice(), { status: 200, headers: { "content-length": String(top.bytes.byteLength) } })) as typeof fetch });
+    // Called off while the read is under way: no packing, no upload.
+    const during = new AbortController();
+    let uploads = 0;
+    const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (String(url).includes("/__host__/save/")) { uploads += 1; return new Response("{}", { status: 200 }); }
+      during.abort();
+      return new Response(top.bytes.slice(), { status: 200, headers: { "content-length": String(top.bytes.byteLength) } });
+    }) as typeof fetch;
+    await handlePackageEvent({ type: "linked.packageCopy", payload: { documentId: "window", requestId: "c2", file, plan, saveId: "s", uploadToken: "t" } }, (type, payload) => answers.push([type, payload]), { signal: during.signal, fetchImpl });
+    expect([answers, uploads, uploaded().byteLength]).toEqual([[], 0, 0]);
+  });
 });

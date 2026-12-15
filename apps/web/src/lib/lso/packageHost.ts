@@ -31,20 +31,29 @@ const planOf = (plan: PackageCopyPlan): PackagePlan => ({
   dependencies: plan.dependencies?.map((entry) => ({ documentId: entry.sourceDocumentId, designContentHash: entry.designContentHash, publishedContentHash: entry.publishedContentHash, becomes: entry.newDocumentId })),
 });
 
-async function read(file: FileDocumentDescriptor, fetchImpl?: typeof fetch) {
+async function read(file: FileDocumentDescriptor, fetchImpl?: typeof fetch, signal?: AbortSignal) {
   if (file.byteLength > PACKAGE_MAX_BYTES) throw new PackageRefused("The file is too large to package");
-  return fetchDocumentBytes(file, { fetchImpl });
+  return fetchDocumentBytes(file, { fetchImpl, signal });
 }
 
 /** Why a file was refused, for the host's report: this module's own words, or that it could not be read. */
 const reasonFor = (error: unknown) => (error instanceof PackageRefused ? error.message : `The file could not be read: ${error instanceof Error ? error.message : String(error)}`).slice(0, 500);
 
-export async function handlePackageEvent(event: PackageEvent, send: Send, options: { fetchImpl?: typeof fetch } = {}): Promise<void> {
+/** Called off by the host (`linked.packageCancel`): nothing more is read, packed or uploaded, and no answer is sent. */
+class PackageCancelled extends Error {}
+
+export async function handlePackageEvent(event: PackageEvent, send: Send, options: { fetchImpl?: typeof fetch; signal?: AbortSignal } = {}): Promise<void> {
   const { requestId, file } = event.payload;
+  const { signal } = options;
+  const check = () => { if (signal?.aborted) throw new PackageCancelled(); };
+  const answer: Send = (type, payload) => { if (!signal?.aborted) send(type, payload); };
   if (event.type === "linked.packageRead") {
     try {
-      const found = await packageReferences(await read(file, options.fetchImpl));
-      send("linked.packageReferences", {
+      const bytes = await read(file, options.fetchImpl, signal);
+      check();
+      const found = await packageReferences(bytes);
+      check();
+      answer("linked.packageReferences", {
         requestId,
         status: "ok",
         sourceDocumentId: found.documentId,
@@ -56,18 +65,23 @@ export async function handlePackageEvent(event: PackageEvent, send: Send, option
         })),
       });
     } catch (error) {
-      send("linked.packageReferences", { requestId, status: "refused", reason: reasonFor(error) });
+      answer("linked.packageReferences", { requestId, status: "refused", reason: reasonFor(error) });
     }
     return;
   }
   const { saveId, uploadToken, plan } = event.payload;
   try {
-    const copy = await packagedCopy(await read(file, options.fetchImpl), planOf(plan));
+    const bytes = await read(file, options.fetchImpl, signal);
+    check();
+    const copy = await packagedCopy(bytes, planOf(plan));
+    check();
     if (copy.byteLength > PACKAGE_MAX_BYTES) throw new PackageRefused("The packaged copy is too large");
     const sha256 = await sha256Hex(copy);
-    await uploadPackage(copy, { token: uploadToken, fetchImpl: options.fetchImpl });
-    send("linked.packageCopied", { requestId, saveId, status: "ok", byteLength: copy.byteLength, sha256 });
+    check();
+    await uploadPackage(copy, { token: uploadToken, fetchImpl: options.fetchImpl, signal });
+    check();
+    answer("linked.packageCopied", { requestId, saveId, status: "ok", byteLength: copy.byteLength, sha256 });
   } catch (error) {
-    send("linked.packageCopied", { requestId, saveId, status: "refused", reason: reasonFor(error) });
+    answer("linked.packageCopied", { requestId, saveId, status: "refused", reason: reasonFor(error) });
   }
 }

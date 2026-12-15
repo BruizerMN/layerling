@@ -558,6 +558,7 @@ export type HostEvent =
   | { session: string; protocol: number; id: string; type: "linked.apply"; payload: { documentId: string; requestId: string; operation: LinkedOperation; opened?: string; confirmed?: ProtectedInstance[]; onConflict?: ConflictChoice } }
   | { session: string; protocol: number; id: string; type: "linked.setUpdateMode"; payload: { documentId: string; requestId: string; mode: "automatic" | "manual" } }
   /** Package Project: one saved document at a time; the open document is not involved (lso/packageHost.ts). */
+  | { session: string; protocol: number; id: string; type: "linked.packageCancel"; payload: { documentId: string; requestId: string } }
   | { session: string; protocol: number; id: string; type: "linked.packageRead"; payload: { documentId: string; requestId: string; file: FileDocumentDescriptor } }
   | { session: string; protocol: number; id: string; type: "linked.packageCopy"; payload: { documentId: string; requestId: string; file: FileDocumentDescriptor; plan: PackageCopyPlan; saveId: string; uploadToken: string } }
   | { session: string; protocol: number; id: string; type: "linked.state"; payload: { documentId: string; link: string; status: LinkStatus } }
@@ -629,7 +630,7 @@ function parseLinkedOperation(value: unknown): LinkedOperation | null {
   return { kind, link, showing: [...showing].sort(), sourceRevisionId, byPerson, establishedSource, descends, ...(incomplete === true ? { incomplete } : {}), ...(hint ? { hint } : {}) };
 }
 
-type LinkedEventType = "linked.open" | "linked.release" | "linked.apply" | "linked.setUpdateMode" | "linked.state" | "linked.packageRead" | "linked.packageCopy";
+type LinkedEventType = "linked.open" | "linked.release" | "linked.apply" | "linked.setUpdateMode" | "linked.state" | "linked.packageRead" | "linked.packageCopy" | "linked.packageCancel";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const HASH = /^[0-9a-f]{64}$/;
@@ -665,7 +666,7 @@ function parseLinkedEvent(type: string, payload: Record<string, unknown>): { typ
     const { saveId, uploadToken } = payload;
     return plan && isText(saveId) && isText(uploadToken) ? { type, payload: { documentId, requestId, file, plan, saveId, uploadToken } } : bad;
   }
-  if (type === "linked.release") return { type, payload: { documentId, requestId } };
+  if (type === "linked.release" || type === "linked.packageCancel") return { type, payload: { documentId, requestId } };
   if (type === "linked.setUpdateMode") {
     const { mode } = payload;
     return mode === "automatic" || mode === "manual" ? { type, payload: { documentId, requestId, mode } } : bad;
