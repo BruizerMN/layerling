@@ -139,6 +139,7 @@ sourceRevisionId, byPerson, establishedSource, descends, incomplete?, hint?}`; `
 A `hint` on insert, relink or update is recorded only for a link that has none, or on an update from the established source: a different physical file
 (identical content or not) never takes over a link. The host sends `repairHint` only for the established file, and save-time `linkHints` only for it.
 Insert, relink and update are one Undo step each. The host re-reads the file's revision just before sending `update`.
+`update.showing` is the host's compare-and-swap guard, not a list of versions to use: it is the `publishedContentHash` of every `linked.needed` entry for that `link` (one entry per version the link shows) as of when the host decided. At the write the page refuses `already-changed` if any accepted version of the link has another hash or documentId. `incomplete` is omitted unless the person accepted a candidate that lacks geometry (`linked.opened` `incompleteBodies`); never set it on an unattended update.
 
 Reasons: `confirm` (show ONE confirmation, resend with `confirmed` = `protected`; asked again if the set has grown), `version-conflict` (resend with
 `onConflict`), `ask` (an unattended update the page will not make: not the established file, not a descendant, manual mode, declined by Undo, or
