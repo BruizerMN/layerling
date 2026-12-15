@@ -3741,7 +3741,8 @@ function colourSeeds(shapes: readonly WorkplaneShape[]): ColourSeed[] {
   const walk = (list: readonly WorkplaneShape[], path: number[]) => list.forEach((shape, index) => {
     if (shape.hidden || shape.hole) return;
     const at = [...path, index];
-    if (shape.importedMesh && shape.groupedShapes?.length) {
+    // Only a body the view colours by its parts (see the "mesh" case of createShapeObject): asking for any other would cost a key for nothing.
+    if (shape.kind === "mesh" && shape.importedMesh && shape.groupedShapes?.length && !preservesEdgeTreatmentSize(shape) && groupShowsPartColors(shape)) {
       const geometry = readyPartColors(shape);
       const colors = geometry?.getAttribute("color")?.array as Float32Array | undefined;
       if (geometry && colors) {

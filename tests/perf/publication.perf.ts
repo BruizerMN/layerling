@@ -7,6 +7,7 @@ import { editorHistoryEntry } from "@/lib/editorHistory";
 import { packValue } from "@/lib/geometryTransfer";
 import { exportLylProject, importLylProject } from "@/lib/lylProject";
 import { compilePublication, publishedRoots } from "@/lib/lso/compile";
+import { linkedInstanceShape } from "@/lib/lso/commands";
 import { encodeAppearance, encodeGeometry, publishedContentHash } from "@/lib/lso/publication";
 import { rememberManifoldRuntime } from "@/lib/manifoldHandle";
 import { loadTextFonts } from "@/lib/textFonts";
@@ -83,25 +84,74 @@ describe.skipIf(!file)("publication compilation cost", () => {
       runs.push(ms(t));
     }
     const warmCreate = Math.round(createMs);
-    // A fresh worker given what the page already had: new module state (no caches), the shapes and seeds as a clone.
+    // What a fresh worker does: new module state (nothing remembered), its own copy of the shapes, and the seeds if there are any.
+    if (process.env.PUB_SEED_PROFILE) {
+      const { Session } = await import("node:inspector/promises");
+      const session = new Session();
+      session.connect();
+      await session.post("Profiler.enable");
+      await session.post("Profiler.setSamplingInterval", { interval: 100 });
+      await session.post("Profiler.start");
+      publicationBuilder.seeds!(shapes);
+      const { profile: result } = await session.post("Profiler.stop");
+      const self = new Map<number, number>();
+      result.samples!.forEach((id, i) => self.set(id, (self.get(id) ?? 0) + (result.timeDeltas![i] ?? 0)));
+      const byName = new Map<string, number>();
+      let total = 0;
+      for (const node of result.nodes) {
+        const us = self.get(node.id) ?? 0;
+        const { functionName, url, lineNumber } = node.callFrame;
+        if (functionName === "(idle)" || functionName === "(program)") continue;
+        total += us;
+        byName.set(`${functionName || "(anonymous)"} ${url.replace(/^.*\/(apps\/web\/src|node_modules)\//, "$1/")}:${lineNumber + 1}`, (byName.get(`${functionName || "(anonymous)"} ${url.replace(/^.*\/(apps\/web\/src|node_modules)\//, "$1/")}:${lineNumber + 1}`) ?? 0) + us);
+      }
+      process.stdout.write(`[profile of making the seeds, ${Math.round(total / 1000)} ms]\n${[...byName].sort((x, y) => y[1] - x[1]).slice(0, 8).map(([key, us]) => `    ${(100 * us / total).toFixed(1)}% ${key}`).join("\n")}\n`);
+    }
+    t = performance.now();
     const seeds = publicationBuilder.seeds!(shapes);
+    const seedMakeMs = ms(t);
     const seedMb = seeds.reduce((sum, { output }) => sum + [output.positions, output.normals, output.colors].reduce((n, array) => n + (array?.byteLength ?? 0), 0), 0) / 1048576;
-    const seededShapes = structuredClone(shapes) as WorkplaneShape[];
-    const seededCopies = structuredClone(seeds);
-    vi.resetModules();
-    const fresh = await import("@/components/workplane/viewportShapeObjects");
-    const freshCompile = await import("@/lib/lso/compile");
-    const freshManifold = await import("@/lib/manifoldHandle");
-    freshManifold.rememberManifoldRuntime(runtime);
-    const freshFonts = await import("@/lib/textFonts");
-    await freshFonts.loadTextFonts();
-    t = performance.now();
-    fresh.publicationBuilder.plant!(seededShapes, seededCopies);
-    const plantMs = ms(t);
-    t = performance.now();
-    const seededPublication = await freshCompile.compilePublication({ shapes: seededShapes, documentId: "d", revisionId: "r", designContentHash: "0".repeat(64), algorithm: "perf" }, fresh.publicationBuilder);
-    const seededMs = ms(t);
-    const sameContent = seededPublication.publishedContentHash === published.publishedContentHash;
+    const inFreshWorker = async (list: WorkplaneShape[], withSeeds: boolean) => {
+      const carried = structuredClone(withSeeds ? seeds : []);
+      const cloned = structuredClone(list) as WorkplaneShape[];
+      vi.resetModules();
+      const fresh = await import("@/components/workplane/viewportShapeObjects");
+      const freshCompile = await import("@/lib/lso/compile");
+      (await import("@/lib/manifoldHandle")).rememberManifoldRuntime(runtime);
+      await (await import("@/lib/textFonts")).loadTextFonts();
+      const copy = (await import("@/lib/lso/publicationMessages")).reviveVersions(cloned);
+      const planted = performance.now();
+      fresh.publicationBuilder.plant!(copy, carried);
+      const plantMs = ms(planted);
+      const start = performance.now();
+      const made = await freshCompile.compilePublication({ shapes: copy, documentId: "d", revisionId: "r", designContentHash: "0".repeat(64), algorithm: "perf" }, fresh.publicationBuilder);
+      return { ms: ms(start), plantMs, hash: made.publishedContentHash };
+    };
+    const seeded = await inFreshWorker(shapes, true);
+    const seededMs = seeded.ms;
+    const plantMs = seeded.plantMs;
+    const sameContent = seeded.hash === published.publishedContentHash;
+    // Changes, each compiled as the fresh worker of a Save would: seeds from before the change, and none.
+    // The cut body that is costliest to colour (the most triangles).
+    const meshRoot = seeds.length ? seeds.map((seed) => seed.path[0]).sort((a, b) => (shapes[b].importedMesh?.triangleCount ?? 0) - (shapes[a].importedMesh?.triangleCount ?? 0))[0] : -1;
+    const scenarios: string[] = [];
+    const scenario = async (name: string, changed: WorkplaneShape[]) => {
+      const withSeeds = await inFreshWorker(changed, true);
+      const without = await inFreshWorker(changed, false);
+      scenarios.push(`  scenario "${name}": cold ${without.ms} ms, with the page's seeds ${withSeeds.ms} ms, same content ${withSeeds.hash === without.hash}, differs from before ${withSeeds.hash !== published.publishedContentHash}`);
+    };
+    const first = shapes.findIndex((shape) => !shape.hidden && !shape.hole);
+    await scenario("move one body", shapes.map((shape, index) => (index === first ? { ...shape, x: shape.x + 1 } : shape)));
+    await scenario("recolour one body (appearance only)", shapes.map((shape, index) => (index === first ? { ...shape, color: "#336699" } : shape)));
+    if (meshRoot >= 0) {
+      const edit = (patch: (part: WorkplaneShape) => WorkplaneShape) => shapes.map((shape, index) => (index === meshRoot ? { ...shape, groupedShapes: shape.groupedShapes!.map((part, at) => (at === 0 ? patch(part) : part)) } : shape));
+      await scenario("recolour a part of a cut body (its colours have to be worked out; the page not done yet)", edit((part) => ({ ...part, color: "#00aa66" })));
+      await scenario("move a part of a cut body (as above)", edit((part) => ({ ...part, x: part.x + 1 })));
+    }
+    // A document that links the whole design: the nested bodies come from the accepted version and need no colour work.
+    const linkedHost = [{ id: "own", name: "Own", kind: "box", color: "#d41721", x: 900, z: 0, elevation: 0, width: 10, depth: 10, height: 10, size: 10, rotation: 0 } as unknown as WorkplaneShape, linkedInstanceShape("l", published, "Linked design", { x: 0, y: 0, z: 0 })];
+    const nested = await inFreshWorker(linkedHost, false);
+    scenarios.push(`  scenario "document that links this design (nested bodies)": ${nested.ms} ms`);
     t = performance.now();
     await publishedContentHash(published.geometry, published.appearance, published.bodies, published.origin);
     const hashMs = ms(t);
@@ -132,11 +182,12 @@ describe.skipIf(!file)("publication compilation cost", () => {
       `  objects ${shapes.length}, published roots ${roots.length}, bodies ${published.bodies.length}, vertices ${published.geometry.positions.length / 3}`,
       `  import (not part of Save) ${importMs} ms`,
       `  compile COLD (first in process, as a fresh worker) ${coldMs} ms (builder.create ${coldCreate} ms)`,
-      `  SEEDED compile in a fresh module state: ${seededMs} ms after planting ${seeds.length} seeds (${seedMb.toFixed(1)} MB, ${plantMs} ms); same published content as the cold compile: ${sameContent}`,
+      `  SEEDED compile in a fresh worker state: ${seededMs} ms after planting ${seeds.length} seeds (${seedMb.toFixed(1)} MB; made on the page in ${seedMakeMs} ms, planted in ${plantMs} ms); same published content as the cold compile: ${sameContent}`,
       `  compile warm runs ${runs.join(", ")} ms (of which builder.create ${warmCreate} ms, bake+collect ${Math.round(Math.min(...runs) - warmCreate)} ms)`,
       `  content hash ${hashMs} ms; encode ${encodeMs} ms (${((geometry.length + appearance.length) / 1048576).toFixed(1)} MB raw)`,
       `  worker input: pack ${packMs} ms, structured clone ${cloneMs} ms (${(cloned / 1048576).toFixed(1)} MB)`,
       `  write without publication ${writeWithoutMs} ms (${(without.length / 1048576).toFixed(1)} MB); with ${writeWithMs} ms (${(withIt.length / 1048576).toFixed(1)} MB)`,
+      ...scenarios,
       ...rows.map((row) => `  ${row}`),
     ].join("\n"));
     process.stdout.write(`${report}\n`);
