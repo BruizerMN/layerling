@@ -32,6 +32,8 @@ export interface ObjectProps {
   editing?: true;
   /** Build 0130: a live object that is OUTSIDE the editing context while a group is being edited (a surrounding): the engine refuses to select or change it; the host shows its eye, lock and name as unavailable. */
   outside?: true;
+  /** Present only on a Linked Smart Object instance: the key of its link (the same `link` as in `linked.needed`), so the host can mark it and find it in its Links list. Nothing else of the link is carried. */
+  linked?: { link: string };
 }
 export interface ObjectRow extends ObjectProps {
   items?: ObjectRow[];
@@ -76,6 +78,7 @@ export function buildObjectRows(shapes: readonly WorkplaneShape[], nameOf: (shap
     if (shape.shapeLocked) row.shapeLocked = true;
     if (typeof shape.color === "string" && shape.color) row.color = shape.color;
     if (hasOwnName?.(shape)) row.ownName = true;
+    if (shape.linked) row.linked = { link: shape.linked.link };
   };
   const build = (list: readonly WorkplaneShape[], depth: number, parentId: string): ObjectRow[] | null => {
     if (depth > OBJECTS_MAX_DEPTH) return null;

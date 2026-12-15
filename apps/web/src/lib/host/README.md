@@ -133,6 +133,8 @@ versions and 10,000 dependencies a document). Every refusal carries a `reason` f
 | host -> editor | `linked.packageCopy` | `requestId`, `file`, `plan`, `saveId`, `uploadToken`. `plan`: `newDocumentId`, `newRevisionId`, `references` (by `key`: `newDocumentId`, `newRevisionId`, `relativePath` inside the package), `dependencies?` (`sourceDocumentId`, both hashes, `newDocumentId`) |
 | editor -> host | `linked.packageCopied` | the copy is first uploaded to `/__host__/save/<uploadToken>` as a save's package is; then `requestId`, `saveId`, `status`, `byteLength`, `sha256`, or `refused` and `reason` |
 
+Objects Sidebar rows (`objects.tree`, `objects.patch`): a row for a linked instance has `kind: "linked"` and `linked: {link}`, the key used in `linked.needed`; nothing else of the link is carried. It is optional, so older hosts ignore it. A change of the link on an existing row arrives as a patch. Example: `fixtures/linked/objects.tree.linked.request.json`.
+
 Operations: `insert {name, existingLink?, hint?}`; `relink {link, ids?, existingLink?, hint?}` (`ids`: only those instances); `update {link, showing,
 sourceRevisionId, byPerson, establishedSource, descends, incomplete?, hint?}`; `locate {link, hint}` (modifies, no Undo); `repairHint {link, hint}`
 (neither).

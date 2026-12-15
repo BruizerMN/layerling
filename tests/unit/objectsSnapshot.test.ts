@@ -3,6 +3,8 @@ import { buildObjectRows, diffObjects, flattenObjectRows, objectRowName, OBJECTS
 import { parseObjectsInvoke } from "@/lib/host/nativeObjects";
 import { parseHostEvent } from "@/lib/host/hostProtocol";
 import type { WorkplaneShape } from "@/types/layerling";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 
 const shape = (id: string, extra: Record<string, unknown> = {}): WorkplaneShape => ({ id, kind: "box", color: "#ff0000", ...extra }) as unknown as WorkplaneShape;
 const nameOf = (s: WorkplaneShape) => s.name ?? `Box ${s.id}`;
@@ -140,5 +142,20 @@ describe("objects.v1 protocol", () => {
     expect(parseHostEvent({ ...base, type: "objects.watch", payload: { documentId: "d" } })).toHaveProperty("invalid");
     expect(parseHostEvent({ ...base, type: "objects.invoke", payload: { documentId: "d", op: "select", args: { ids: [], mode: "replace" } } })).toMatchObject({ type: "objects.invoke" });
     expect(parseHostEvent({ ...base, type: "objects.invoke", payload: { documentId: "d", op: "delete", args: {} } })).toHaveProperty("invalid");
+  });
+  it("marks a linked instance with its link key and nothing else, and sends a change of it as a patch", () => {
+    const linked = (id: string, link: string, extra: Record<string, unknown> = {}) => shape(id, { kind: "linked", color: undefined, linked: { link, version: { big: "not carried" } }, ...extra });
+    const list = [shape("s1", { name: "Wall", color: "#cccccc" }), linked("s2", "link-1", { name: "Window" }), shape("s3", { name: "Bundle", kind: "group", color: undefined, groupOperation: "bundle", groupedShapes: [linked("s4", "link-1", { name: "Window 2", locked: true })] })];
+    const rows = buildObjectRows(list, nameOf)!;
+    expect(rows[1].linked).toEqual({ link: "link-1" });
+    expect(rows[0]).not.toHaveProperty("linked");
+    expect(JSON.stringify(rows)).not.toContain("not carried");
+    // The documented message is this one.
+    const fixture = JSON.parse(readFileSync(path.resolve(__dirname, "../../apps/web/src/lib/host/fixtures/linked/objects.tree.linked.request.json"), "utf8"));
+    expect(fixture.payload.rows).toEqual(JSON.parse(JSON.stringify(rows)));
+    // Another link on the same row is a change of its properties, not of its structure.
+    const next = buildObjectRows([list[0], linked("s2", "link-2", { name: "Window" }), list[2]], nameOf)!;
+    const diff = diffObjects(flattenObjectRows(rows), flattenObjectRows(next));
+    expect(diff.kind).toBe("patch");
   });
 });
