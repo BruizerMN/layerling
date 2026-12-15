@@ -97,7 +97,7 @@ document's link key. Fixtures: `fixtures/linked/`.
 
 | Direction | Message | Payload (besides `documentId`) |
 |---|---|---|
-| host -> editor | `linked.open` | `requestId`, `file` (descriptor as in `designInsert.insert`); `compile?`: `budgetMs?` (1,000 to 600,000; default 30,000). Asks that a file with no publication of its current design be compiled, read only and never written (brief 5.5), instead of answering `unavailable` |
+| host -> editor | `linked.open` | `requestId`, `file` (descriptor as in `designInsert.insert`); `compile?`: `budgetMs?` (1,000 to 600,000; default 180,000, a ceiling; Save keeps 30,000). Asks that a file with no publication of its current design be compiled, read only and never written (brief 5.5), instead of answering `unavailable` |
 | editor -> host | `linked.progress` | `requestId`, `done`, `total` (bodies), now and then while a `compile` is under way. It is called off by `linked.release` for that `requestId`, which then gets no `linked.opened` |
 | editor -> host | `linked.opened` | `requestId`, `status`: `ok`, `unavailable` (no usable publication) or `unreadable`; `compiled?` (true when it was worked out for this request); `reason?` (`timeout`, `too-large`, `failed`, `unreadable`) with `unavailable` after a `compile`; `source`: `sourceDocumentId`, `revisionId`, and when ok `ancestors`, `publishedContentHash`, `designContentHash`, `incompleteBodies` |
 | host -> editor | `linked.release` | `requestId` of the open. The page holds at most 16 opened files and drops them all when the document is replaced |
