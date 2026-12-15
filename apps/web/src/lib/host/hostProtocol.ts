@@ -4,6 +4,7 @@ import { readHints, type LinkHints } from "@/lib/lso/stored";
 import type { ConflictChoice } from "@/lib/lso/commands";
 import type { LinkStatus, LinkedOperation } from "@/lib/lso/hostSession";
 import type { ProtectedInstance } from "@/lib/lso/protection";
+import type { PackageCopyPlan } from "@/lib/lso/packageHost";
 
 /**
  * The host protocol: the narrow, versioned contract between the Layerling editor and a native host (the macOS app).
@@ -335,7 +336,7 @@ export interface DesignInsertResultRequest {
 export interface LinkedRequest {
   id: string;
   session: string;
-  type: "linked.opened" | "linked.result" | "linked.needed";
+  type: "linked.opened" | "linked.result" | "linked.needed" | "linked.packageReferences" | "linked.packageCopied";
   protocol: number;
   payload: { documentId: string } & Record<string, unknown>;
 }
@@ -556,6 +557,9 @@ export type HostEvent =
   | { session: string; protocol: number; id: string; type: "linked.release"; payload: { documentId: string; requestId: string } }
   | { session: string; protocol: number; id: string; type: "linked.apply"; payload: { documentId: string; requestId: string; operation: LinkedOperation; opened?: string; confirmed?: ProtectedInstance[]; onConflict?: ConflictChoice } }
   | { session: string; protocol: number; id: string; type: "linked.setUpdateMode"; payload: { documentId: string; requestId: string; mode: "automatic" | "manual" } }
+  /** Package Project: one saved document at a time; the open document is not involved (lso/packageHost.ts). */
+  | { session: string; protocol: number; id: string; type: "linked.packageRead"; payload: { documentId: string; requestId: string; file: FileDocumentDescriptor } }
+  | { session: string; protocol: number; id: string; type: "linked.packageCopy"; payload: { documentId: string; requestId: string; file: FileDocumentDescriptor; plan: PackageCopyPlan; saveId: string; uploadToken: string } }
   | { session: string; protocol: number; id: string; type: "linked.state"; payload: { documentId: string; link: string; status: LinkStatus } }
   /** Protocol 3: package the document now. `fileName` (no extension) is the native name the design takes. `uploadToken` names this save's upload endpoint.
    *  `fileIdentity` is written into the package as it is; required unless `reason` is "export-layerling" (a Layerling file has none). */
@@ -625,7 +629,22 @@ function parseLinkedOperation(value: unknown): LinkedOperation | null {
   return { kind, link, showing: [...showing].sort(), sourceRevisionId, byPerson, establishedSource, descends, ...(incomplete === true ? { incomplete } : {}), ...(hint ? { hint } : {}) };
 }
 
-type LinkedEventType = "linked.open" | "linked.release" | "linked.apply" | "linked.setUpdateMode" | "linked.state";
+type LinkedEventType = "linked.open" | "linked.release" | "linked.apply" | "linked.setUpdateMode" | "linked.state" | "linked.packageRead" | "linked.packageCopy";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const HASH = /^[0-9a-f]{64}$/;
+const isUuid = (value: unknown): value is string => typeof value === "string" && UUID.test(value);
+
+/** Bounded: at most 1,000 linked versions and 10,000 dependencies in one document. */
+function parsePackagePlan(value: unknown): PackageCopyPlan | null {
+  if (!isRecord(value) || !isUuid(value.newDocumentId) || !isUuid(value.newRevisionId) || !isRecord(value.references)) return null;
+  const references = Object.entries(value.references);
+  if (references.length > 1000 || !references.every(([key, to]) => key.length <= 64 && isRecord(to) && isUuid(to.newDocumentId) && isUuid(to.newRevisionId) && isText(to.relativePath) && to.relativePath.length <= 1024)) return null;
+  const { dependencies } = value;
+  if (dependencies !== undefined && !(Array.isArray(dependencies) && dependencies.length <= 10_000 && dependencies.every((entry) => isRecord(entry) && isUuid(entry.sourceDocumentId) && isUuid(entry.newDocumentId)
+    && typeof entry.designContentHash === "string" && HASH.test(entry.designContentHash) && typeof entry.publishedContentHash === "string" && HASH.test(entry.publishedContentHash)))) return null;
+  return value as unknown as PackageCopyPlan;
+}
 
 /** The `linkedObjects.v1` events. */
 function parseLinkedEvent(type: string, payload: Record<string, unknown>): { type: LinkedEventType; payload: Record<string, unknown> } | { invalid: string } {
@@ -638,6 +657,14 @@ function parseLinkedEvent(type: string, payload: Record<string, unknown>): { typ
     return isLinkKey(link) && isText(status) && statuses.includes(status) ? { type, payload: { documentId, link, status } } : bad;
   }
   if (!isText(requestId)) return bad;
+  if (type === "linked.packageRead" || type === "linked.packageCopy") {
+    const file = parseDocumentDescriptor(payload.file);
+    if ("invalid" in file || file.kind !== "file") return bad;
+    if (type === "linked.packageRead") return { type, payload: { documentId, requestId, file } };
+    const plan = parsePackagePlan(payload.plan);
+    const { saveId, uploadToken } = payload;
+    return plan && isText(saveId) && isText(uploadToken) ? { type, payload: { documentId, requestId, file, plan, saveId, uploadToken } } : bad;
+  }
   if (type === "linked.release") return { type, payload: { documentId, requestId } };
   if (type === "linked.setUpdateMode") {
     const { mode } = payload;

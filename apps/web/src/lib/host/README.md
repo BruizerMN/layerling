@@ -106,6 +106,18 @@ document's link key. Fixtures: `fixtures/linked/`.
 | editor -> host | `linked.needed` | `updateMode`, `links`: `link`, `sourceDocumentId`, `revisionId`, `ancestors`, `publishedContentHash`, `designContentHash`, `instances`, `protected` (count), `hint`. Sent whenever it changes |
 | host -> editor | `linked.state` | `link`, `status`: `available`, `missing`, `ambiguous`, `divergent`, `unreadable`, `unavailable` |
 
+### Package Project
+
+One saved document at a time, handed over as a file; the open document is not read or touched. Sizes are bounded (512 MB a file; 1,000 linked
+versions and 10,000 dependencies a document). Every refusal carries a `reason` for that file.
+
+| Direction | Message | Payload (besides `documentId`) |
+|---|---|---|
+| host -> editor | `linked.packageRead` | `requestId`, `file` |
+| editor -> host | `linked.packageReferences` | `requestId`, `status`: `ok` or `refused`; `reason?`; `sourceDocumentId`, `revisionId`, `references`: `key`, `sourceDocumentId`, `revisionId`, `designContentHash`, `publishedContentHash`, `algorithm`, `completeness`, `dependencies`, `links` |
+| host -> editor | `linked.packageCopy` | `requestId`, `file`, `plan`, `saveId`, `uploadToken`. `plan`: `newDocumentId`, `newRevisionId`, `references` (by `key`: `newDocumentId`, `newRevisionId`, `relativePath` inside the package), `dependencies?` (`sourceDocumentId`, both hashes, `newDocumentId`) |
+| editor -> host | `linked.packageCopied` | the copy is first uploaded to `/__host__/save/<uploadToken>` as a save's package is; then `requestId`, `saveId`, `status`, `byteLength`, `sha256`, or `refused` and `reason` |
+
 Operations: `insert {name, existingLink?, hint?}`; `relink {link, ids?, existingLink?, hint?}` (`ids`: only those instances); `update {link, showing,
 sourceRevisionId, byPerson, establishedSource, descends, incomplete?, hint?}`; `locate {link, hint}` (modifies, no Undo); `repairHint {link, hint}`
 (neither). Insert, relink and update are one Undo step each. The host re-reads the file's revision just before sending `update`.

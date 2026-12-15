@@ -12,6 +12,7 @@ import { spawnPublicationWorker } from "@/lib/lso/publicationWorker";
 import type { LinkHint, LinkHints, LinkState } from "@/lib/lso/stored";
 import { linkSummary, OpenedLinks, openedSource, planLinked, type LinkedPlan, type LinkedReason } from "@/lib/lso/hostSession";
 import { forgetLinkStatuses, setLinkStatus } from "@/lib/lso/warnings";
+import { handlePackageEvent } from "@/lib/lso/packageHost";
 import { UpdateMemory } from "@/lib/lso/updates";
 import type { UpdateMode } from "@/lib/lso/updates";
 import { type GroupHoleChange, withHoleDiameters } from "@/lib/groupHoles";
@@ -15986,6 +15987,11 @@ export function LayerlingEditor({
       linkStateRef.current = { ...state, hints: { ...state.hints, [link]: hint }, chosen: byPerson ? { ...state.chosen, [link]: hint } : state.chosen };
     };
     return subscribeNativeUiEvents((event) => {
+      if (event.type === "linked.packageRead" || event.type === "linked.packageCopy") {
+        const { documentId: windowId } = event.payload;
+        void handlePackageEvent(event, (type, payload) => void getHostBridge()?.sendUi(type, { documentId: windowId, ...payload }));
+        return;
+      }
       if (event.type !== "linked.open" && event.type !== "linked.release" && event.type !== "linked.apply" && event.type !== "linked.setUpdateMode" && event.type !== "linked.state") return;
       const { documentId } = event.payload;
       if (event.type === "linked.state") {

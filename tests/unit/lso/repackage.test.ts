@@ -5,6 +5,7 @@ import { publicationBuilder } from "@/components/workplane/viewportShapeObjects"
 import { editorHistoryEntry } from "@/lib/editorHistory";
 import { exportLylProject, importLylProject, readLinkedFile } from "@/lib/lylProject";
 import { compilePublication } from "@/lib/lso/compile";
+import { handlePackageEvent, PACKAGE_MAX_BYTES, type PackageEvent } from "@/lib/lso/packageHost";
 import { packageReferences, packagedCopy, type PackagePlan } from "@/lib/lso/repackage";
 import type { PublishedVersion } from "@/lib/lso/types";
 import { DEFAULT_SNAP_GRID, DEFAULT_WORKPLANE_WORKSPACE } from "@/lib/workplaneSettings";
@@ -86,5 +87,48 @@ describe("a packaged copy", () => {
       await expect(packagedCopy(top.bytes, plan({ references: { [reference.key]: { ...target, relativePath } } }))).rejects.toThrow("not a path inside");
     }
     await expect(packagedCopy(mid.bytes.slice(0, 100), plan({}))).rejects.toThrow();
+  });
+});
+
+describe("the host's package messages", () => {
+  function host(bytes: Uint8Array) {
+    const uploaded: Uint8Array[] = [];
+    const answers: [string, any][] = [];
+    const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      const upload = String(url).match(/\/__host__\/save\/([^?]+)\?offset=(\d+)/);
+      if (!upload) return new Response(bytes.slice(), { status: 200, headers: { "content-length": String(bytes.byteLength) } });
+      const chunk = new Uint8Array(init!.body as Uint8Array).slice();
+      uploaded.push(chunk);
+      return new Response(JSON.stringify({ next: Number(upload[2]) + chunk.byteLength }), { status: 200 });
+    }) as typeof fetch;
+    const file = { kind: "file", documentId: TOP, fileName: "Top.hly", byteLength: bytes.byteLength, modifiedAt: 1, url: "layerling://app/__host__/doc/x" } as const;
+    const send = async (event: PackageEvent) => handlePackageEvent(event, (type, payload) => answers.push([type, payload]), { fetchImpl });
+    return { file, send, answers, uploaded: () => Uint8Array.from(uploaded.flatMap((chunk) => [...chunk])) };
+  }
+
+  it("answers what a file refers to, then uploads its packaged copy and says what it sent", async () => {
+    const { leaf, top } = await chain();
+    const { file, send, answers, uploaded } = host(top.bytes);
+    await send({ type: "linked.packageRead", payload: { documentId: "window", requestId: "p1", file } });
+    const [, found] = answers[0];
+    expect([found.status, found.sourceDocumentId, found.references[0].sourceDocumentId, found.references[0].dependencies[0].sourceDocumentId]).toEqual(["ok", TOP, MID, LEAF]);
+    expect(JSON.stringify(found)).not.toContain('"documentId"');
+    const plan = { newDocumentId: NEW_TOP, newRevisionId: REVISION, references: { [found.references[0].key]: { newDocumentId: NEW_MID, newRevisionId: REVISION, relativePath: "Links/mid.hly" } }, dependencies: [{ sourceDocumentId: LEAF, designContentHash: leaf.version.designContentHash, publishedContentHash: leaf.version.publishedContentHash, newDocumentId: NEW_LEAF }] };
+    await send({ type: "linked.packageCopy", payload: { documentId: "window", requestId: "p2", file, plan, saveId: "s", uploadToken: "t" } });
+    const [type, copied] = answers[1];
+    expect([type, copied.status, copied.saveId, copied.byteLength]).toEqual(["linked.packageCopied", "ok", "s", uploaded().byteLength]);
+    expect((await importLylProject(uploaded(), { accept: "native" })).fileIdentity!.documentId).toBe(NEW_TOP);
+  });
+
+  it("says why a file was refused and uploads nothing", async () => {
+    const { top } = await chain();
+    const { file, send, answers, uploaded } = host(top.bytes);
+    const plan = { newDocumentId: NEW_TOP, newRevisionId: REVISION, references: {} };
+    await send({ type: "linked.packageCopy", payload: { documentId: "window", requestId: "p2", file, plan, saveId: "s", uploadToken: "t" } });
+    await send({ type: "linked.packageRead", payload: { documentId: "window", requestId: "p3", file: { ...file, byteLength: PACKAGE_MAX_BYTES + 1 } } });
+    await send({ type: "linked.packageRead", payload: { documentId: "window", requestId: "p4", file: { ...file, byteLength: 3 } } });
+    expect(answers.map(([, payload]) => payload.status)).toEqual(["refused", "refused", "refused"]);
+    expect([answers[0][1].reason, answers[1][1].reason]).toEqual([expect.stringContaining("No packaged document"), expect.stringContaining("too large")]);
+    expect(uploaded().byteLength).toBe(0);
   });
 });

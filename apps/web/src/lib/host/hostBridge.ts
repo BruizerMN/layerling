@@ -172,7 +172,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 export type DocumentMessageType = "document.request" | "document.progress" | "document.opened" | "document.failed";
-export type UiMessageType = "ui.state" | "ui.action" | "settings.state" | "menu.show" | "ribbon.state" | "visualGroups.state" | "visualGroups.choose" | "visualGroups.pick" | "objects.tree" | "objects.patch" | "objects.selection" | "objects.focus" | "objects.isolation" | "inspector.context" | "inspector.values" | "inspector.ack" | "inspector.flushed" | "inspector.surface" | "inspector.actAck" | "designInsert.result" | "linked.opened" | "linked.result" | "linked.needed";
+export type UiMessageType = "ui.state" | "ui.action" | "settings.state" | "menu.show" | "ribbon.state" | "visualGroups.state" | "visualGroups.choose" | "visualGroups.pick" | "objects.tree" | "objects.patch" | "objects.selection" | "objects.focus" | "objects.isolation" | "inspector.context" | "inspector.values" | "inspector.ack" | "inspector.flushed" | "inspector.surface" | "inspector.actAck" | "designInsert.result" | "linked.opened" | "linked.result" | "linked.needed" | "linked.packageReferences" | "linked.packageCopied";
 export type SaveMessageType = "document.changed" | "document.save.progress" | "document.save.commit" | "document.save.failed";
 
 export function createHostBridge(env: HostEnvironment | null, options: HostBridgeOptions): HostBridge {
