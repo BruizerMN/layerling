@@ -133,3 +133,17 @@ describe("a document made independent", () => {
     expect(document.documentId).toBe(OTHER);
   });
 });
+
+describe("the Inspector's facts about a link", () => {
+  it("follow a change of the update mode at once, without another operation", async () => {
+    const { result } = await inserted(await sourceFile(SOURCE, 1, 20));
+    const id = result.ids[0] as string;
+    app.inspectorShown();
+    app.select(id);
+    await app.settle(800);
+    expect(String(app.row(id, "linked.updateMode").value)).toBe("Updates: automatic.");
+    app.send("linked.setUpdateMode", { requestId: "mode", mode: "manual" });
+    await app.settle(800);
+    expect(String(app.row(id, "linked.updateMode").value)).toBe("Updates: only when you choose to.");
+  });
+});

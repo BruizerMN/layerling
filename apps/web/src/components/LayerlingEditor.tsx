@@ -15969,7 +15969,7 @@ export function LayerlingEditor({
   useEffect(() => forgetLinkStatuses, []);
   // What is said about a link (the Inspector's note) is not in the document, so a change of its status draws again by itself.
   const [, setLinkWarningRound] = useState(0);
-  useEffect(() => onLinkWarningsChanged(() => setLinkWarningRound((round) => round + 1)), []);
+  useEffect(() => onLinkWarningsChanged(() => { setLinkWarningRound((round) => round + 1); nativeInspectorRef.current?.notify(); }), []);
   const publishLinked = useCallback(() => {
     const bridge = getHostBridge();
     const documentId = nativeDocument?.documentId;
@@ -15989,6 +15989,8 @@ export function LayerlingEditor({
     const changed = () => {
       nativeTrackerRef.current?.update(nativeSignature());
       publishLinked();
+      // The Inspector's facts about a link (its file, how it updates) are not in the document: say they may have changed.
+      nativeInspectorRef.current?.notify();
     };
     const setHint = (link: string, hint: LinkHint, byPerson: boolean) => {
       const state = linkStateRef.current;
