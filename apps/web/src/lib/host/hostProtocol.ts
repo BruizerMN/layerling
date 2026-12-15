@@ -336,7 +336,7 @@ export interface DesignInsertResultRequest {
 export interface LinkedRequest {
   id: string;
   session: string;
-  type: "linked.opened" | "linked.result" | "linked.needed" | "linked.packageReferences" | "linked.packageCopied";
+  type: "linked.opened" | "linked.progress" | "linked.result" | "linked.needed" | "linked.packageReferences" | "linked.packageCopied";
   protocol: number;
   payload: { documentId: string } & Record<string, unknown>;
 }
@@ -553,7 +553,7 @@ export type HostEvent =
   /** Protocol 2: the host is closing or reloading the document; the editor abandons an open in progress. */
   | { session: string; protocol: number; id: string; type: "document.cancel"; payload: { documentId: string } }
   /** `linkedObjects.v1`. `documentId` is this window's; a linked file's identity is `sourceDocumentId`; `link` is the document's link key. */
-  | { session: string; protocol: number; id: string; type: "linked.open"; payload: { documentId: string; requestId: string; file: FileDocumentDescriptor } }
+  | { session: string; protocol: number; id: string; type: "linked.open"; payload: { documentId: string; requestId: string; file: FileDocumentDescriptor; compile?: { budgetMs?: number } } }
   | { session: string; protocol: number; id: string; type: "linked.release"; payload: { documentId: string; requestId: string } }
   | { session: string; protocol: number; id: string; type: "linked.apply"; payload: { documentId: string; requestId: string; operation: LinkedOperation; opened?: string; confirmed?: ProtectedInstance[]; onConflict?: ConflictChoice } }
   | { session: string; protocol: number; id: string; type: "linked.setUpdateMode"; payload: { documentId: string; requestId: string; mode: "automatic" | "manual" } }
@@ -672,7 +672,11 @@ function parseLinkedEvent(type: string, payload: Record<string, unknown>): { typ
   }
   if (type === "linked.open") {
     const file = parseDocumentDescriptor(payload.file);
-    return "invalid" in file || file.kind !== "file" ? bad : { type, payload: { documentId, requestId, file } };
+    if ("invalid" in file || file.kind !== "file") return bad;
+    // `compile`: when the file has no publication of its current design, work one out (read only), within this many milliseconds.
+    const compile = payload.compile;
+    if (compile !== undefined && !(isRecord(compile) && (compile.budgetMs === undefined || (typeof compile.budgetMs === "number" && compile.budgetMs >= 1000 && compile.budgetMs <= 600_000)))) return bad;
+    return { type, payload: { documentId, requestId, file, ...(compile ? { compile: { ...(typeof (compile as Record<string, unknown>).budgetMs === "number" ? { budgetMs: (compile as { budgetMs: number }).budgetMs } : {}) } } : {}) } };
   }
   if (type !== "linked.apply") return { invalid: `unknown event ${type}` };
   const operation = parseLinkedOperation(payload.operation);

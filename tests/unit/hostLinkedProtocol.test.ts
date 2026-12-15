@@ -42,6 +42,8 @@ describe("linkedObjects.v1 messages", () => {
     ["a plan naming no path", "packageCopy.event.json", (p: any) => delete p.plan.references[Object.keys(p.plan.references)[0]].relativePath],
     ["a copy without an upload token", "packageCopy.event.json", (p: any) => delete p.uploadToken],
     ["a resource that is no file", "open.event.json", (p: any) => (p.file = { kind: "untitled" })],
+    ["a compile bound of a few milliseconds", "open.compile.event.json", (p: any) => (p.compile.budgetMs = 5)],
+    ["a compile that is no object", "open.compile.event.json", (p: any) => (p.compile = true)],
   ])("refuses %s", (_label, name, patch) => {
     expect(changed(name, patch)).toHaveProperty("invalid");
   });

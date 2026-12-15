@@ -2481,6 +2481,21 @@ export type LinkedFileContent =
   /** The file has no publication of its current design: what was accepted before stays. */
   | { status: "unavailable"; documentId?: string; revisionId?: string };
 
+/** A saved document whose publication is missing or stale, read so that one can be worked out (never written back). */
+export type FileToCompile = { documentId: string; revisionId: string; ancestors: string[]; designContentHash: string; shapes: WorkplaneShape[] };
+
+export async function readFileToCompile(input: ArrayBuffer | Uint8Array): Promise<FileToCompile | null> {
+  const bytes = projectInputBytes(input);
+  const { validated } = await readPackagedLyl(bytes, false, "native");
+  const { document } = validated;
+  if (!document.documentId || !document.revisionId) return null;
+  const state = document.states.find((candidate) => candidate.id === document.sceneStateId)!;
+  const designContent = await designContentHash({ state, linkedVersions: document.linkedVersions, visualGroups: document.visualGroups, workspace: designWorkspace(document.editor.workspace) });
+  // Only the design as it stands: no undo history is rebuilt for this.
+  const project = await importLylProject(bytes, { currentStateOnly: true });
+  return { documentId: document.documentId, revisionId: document.revisionId, ancestors: project.fileIdentity?.ancestors ?? [], designContentHash: designContent, shapes: project.shapes };
+}
+
 /**
  * What a linked document publishes, read from its file. The file is checked as a whole first; a publication that does not
  * belong to the identity, revision and design saved beside it counts as none.

@@ -32,7 +32,13 @@ self.onmessage = async (event: MessageEvent<PublicationRequest>) => {
     const shapes = reviveVersions(unpackValue(request.shapes, request.buffers) as WorkplaneShape[]);
     await loadGlyphsForText(shapeTexts(shapes));
     if (request.seeds?.length) publicationBuilder.plant?.(shapes, request.seeds);
-    const version = await compilePublication({ ...request.input, shapes }, publicationBuilder);
+    let lastReport = 0;
+    const version = await compilePublication({ ...request.input, shapes }, publicationBuilder, request.wantsProgress ? (done, total) => {
+      const now = Date.now();
+      if (now - lastReport < 250) return;
+      lastReport = now;
+      post({ type: "progress", done, total });
+    } : undefined);
     const { positions, normals } = version.geometry;
     post(
       { type: "done", record: version.record(), positions, normals, appearance: version.appearance },

@@ -29,24 +29,26 @@ class Stopped extends Error {
 export async function compileOwnPublication(
   shapes: readonly WorkplaneShape[],
   builder: PublicationBuilder,
-  options: { signal?: AbortSignal; budgetMs?: number; maxBytes?: number; now?: () => number; spawn?: () => PublicationWorker; assetBase?: string } = {},
+  options: { signal?: AbortSignal; budgetMs?: number; maxBytes?: number; now?: () => number; spawn?: () => PublicationWorker; assetBase?: string; onProgress?: (done: number, total: number) => void; identity?: { documentId: string; revisionId: string; designContentHash: string; ancestors: string[] } } = {},
 ): Promise<OwnPublication> {
-  const known = compiled.get(shapes);
+  // A file read to be compiled carries its own identity, and is worked out each time it is asked for.
+  const known = options.identity ? undefined : compiled.get(shapes);
   if (known) return { publication: known };
   const now = options.now ?? (() => Date.now());
   const deadline = now() + (options.budgetMs ?? PUBLICATION_BUDGET_MS);
   // Identity and design hash are those of the file being written; the writer puts them in.
-  const input = { shapes, documentId: "", revisionId: "", designContentHash: "", algorithm: "hundchen.display/1" };
+  const input = { shapes, documentId: options.identity?.documentId ?? "", revisionId: options.identity?.revisionId ?? "", designContentHash: options.identity?.designContentHash ?? "", algorithm: "hundchen.display/1", ...(options.identity ? { ancestors: options.identity.ancestors } : {}) };
   try {
     const publication = options.spawn
-      ? await compileInWorker(input, { spawn: options.spawn, budgetMs: options.budgetMs ?? PUBLICATION_BUDGET_MS, signal: options.signal, assetBase: options.assetBase, seeds: builder.seeds?.(shapes) })
-      : await compilePublication(input, builder, async () => {
+      ? await compileInWorker(input, { spawn: options.spawn, budgetMs: options.budgetMs ?? PUBLICATION_BUDGET_MS, signal: options.signal, assetBase: options.assetBase, seeds: options.identity ? undefined : builder.seeds?.(shapes), onProgress: options.onProgress })
+      : await compilePublication(input, builder, async (done, total) => {
         if (options.signal?.aborted) throw new Stopped("cancelled");
         if (now() > deadline) throw new Stopped("timeout");
+        options.onProgress?.(done, total);
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
     if (publication.geometry.positions.length * 8 > (options.maxBytes ?? PUBLICATION_MAX_BYTES)) return { publication: null, omitted: "too-large" };
-    compiled.set(shapes, publication);
+    if (!options.identity) compiled.set(shapes, publication);
     return { publication };
   } catch (error) {
     const reason = error instanceof Stopped || error instanceof CompilationStopped ? error.reason : "failed";

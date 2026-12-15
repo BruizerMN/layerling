@@ -140,11 +140,13 @@ export function* compileSteps(input: CompileInput, builder: PublicationBuilder):
   return { geometry: { positions, normals: Float32Array.from(soup.normals) }, origin, appearance: Float32Array.from(soup.colors), bodies };
 }
 
-export async function compilePublication(input: CompileInput, builder: PublicationBuilder, between: () => Promise<void> | void = () => undefined): Promise<PublishedVersion> {
+/** `between` is given how many bodies are done and how many there will be. */
+export async function compilePublication(input: CompileInput, builder: PublicationBuilder, between: (done: number, total: number) => Promise<void> | void = () => undefined): Promise<PublishedVersion> {
+  const total = publishedRoots(input.shapes).flatMap(linkedBodies).length;
   const steps = compileSteps(input, builder);
   let step = steps.next();
-  while (!step.done) {
-    await between();
+  for (let done = 0; !step.done; done += 1) {
+    await between(done, total);
     step = steps.next();
   }
   const { geometry, origin, appearance, bodies } = step.value;

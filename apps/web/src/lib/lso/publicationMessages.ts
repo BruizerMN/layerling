@@ -15,11 +15,15 @@ export type PublicationRequest = {
   /** Part colours the page had already worked out, for the worker to start from (never required: without them it works them out). */
   seeds?: ColourSeed[];
   input: Omit<CompileInput, "shapes">;
+  /** Say how far it is (the host shows progress for a background compile). */
+  wantsProgress?: boolean;
 };
 
 export type PublicationResponse =
   | { type: "done"; record: VersionRecord; positions: Float32Array; normals: Float32Array; appearance: Float32Array }
-  | { type: "failed"; message: string };
+  | { type: "failed"; message: string }
+  /** Bodies done of those to do, now and then, while the worker is at it. */
+  | { type: "progress"; done: number; total: number };
 
 /** A structured clone gives a linked version's data without its class; each distinct one is made whole again, once. */
 export function reviveVersions(shapes: WorkplaneShape[]): WorkplaneShape[] {

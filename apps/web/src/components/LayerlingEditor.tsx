@@ -272,6 +272,7 @@ import { NATIVE_SAVE_UNAVAILABLE } from "@/lib/host/nativeStrings";
 import { exportForLayerling } from "@/lib/layerlingExport";
 import { waitForPictureColours } from "@/lib/pictureColours";
 import { exportLylProject, LYL_CREATED_WITH_VERSION, LYL_MEDIA_TYPE, lylThumbnailFiles, readLinkedFile } from "@/lib/lylProject";
+import { compileOlderFile } from "@/lib/lso/olderFile";
 import { saveWithLessHistoryIfNeeded } from "@/lib/historyTrim";
 import { projectThumbnailPngBytes } from "@/lib/backupDownload";
 import { isBuildMessage, reportWorkerBuild } from "@/lib/buildStamp";
@@ -15961,6 +15962,8 @@ export function LayerlingEditor({
   // judges locks and circles at the moment of the write, and reports the document's links. Opened versions are held until released, or until the document
   // is replaced. A link's status decides its warning look (lso/warnings.ts).
   const linkedSessionRef = useRef({ opened: new OpenedLinks(), memory: new UpdateMemory(), sent: "" });
+  /** Background compiles of older source files that are still going, by the host's request. */
+  const compilingOlder = useRef(new Map<string, AbortController>()).current;
   useEffect(() => forgetLinkStatuses, []);
   // What is said about a link (the Inspector's note) is not in the document, so a change of its status draws again by itself.
   const [, setLinkWarningRound] = useState(0);
@@ -16002,22 +16005,45 @@ export function LayerlingEditor({
         return;
       }
       const { requestId } = event.payload;
-      const send = (type: "linked.opened" | "linked.result", payload: Record<string, unknown>) => void getHostBridge()?.sendUi(type, { documentId, requestId, ...payload });
+      const send = (type: "linked.opened" | "linked.progress" | "linked.result", payload: Record<string, unknown>) => void getHostBridge()?.sendUi(type, { documentId, requestId, ...payload });
       if (event.type === "linked.release") {
+        // Also calls off a background compile that is still going for this request.
+        compilingOlder.get(requestId)?.abort();
         session.opened.release(requestId);
         return;
       }
       if (event.type === "linked.open") {
         const askedFor = { store: documentStore, replacements: documentStore.replacements };
-        const { file } = event.payload;
+        const { file, compile } = event.payload;
+        // Called off by `linked.release` at any point after this, reading the file included.
+        const stop = compile ? new AbortController() : null;
+        if (stop) compilingOlder.set(requestId, stop);
         void (async () => {
           try {
-            const content = await readLinkedFile(await fetchDocumentBytes(file));
+            const bytes = await fetchDocumentBytes(file);
+            const content = await readLinkedFile(bytes);
+            if (stop?.signal.aborted) return;
+            if (content.status !== "ok" && compile && stop) {
+              // No publication of its current design: one is worked out from the saved design, read only, never written (brief 5.5).
+              try {
+                const made = await compileOlderFile(bytes, { builder: publicationBuilder, spawn: typeof Worker === "undefined" ? undefined : spawnPublicationWorker, budgetMs: compile.budgetMs, signal: stop.signal, onProgress: (done, total) => send("linked.progress", { done, total }) });
+                if (stop.signal.aborted) return;
+                if (made.status === "ok") {
+                  session.opened.put(requestId, made.version, askedFor, { store: documentStore, replacements: documentStore.replacements });
+                  return send("linked.opened", { status: "ok", compiled: true, source: openedSource(made.version) });
+                }
+                return send("linked.opened", { status: "unavailable", reason: made.reason, source: { sourceDocumentId: made.documentId ?? content.documentId, revisionId: made.revisionId ?? content.revisionId } });
+              } catch {
+                return; // called off: the host released the request and wants no answer
+              }
+            }
             if (content.status !== "ok") return send("linked.opened", { status: "unavailable", source: { sourceDocumentId: content.documentId, revisionId: content.revisionId } });
             session.opened.put(requestId, content.version, askedFor, { store: documentStore, replacements: documentStore.replacements });
             send("linked.opened", { status: "ok", source: openedSource(content.version) });
           } catch {
-            send("linked.opened", { status: "unreadable" });
+            if (!stop?.signal.aborted) send("linked.opened", { status: "unreadable" });
+          } finally {
+            compilingOlder.delete(requestId);
           }
         })();
         return;

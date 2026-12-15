@@ -29,7 +29,7 @@ export class CompilationStopped extends Error {
   }
 }
 
-export function compileInWorker(input: CompileInput, options: { spawn: () => PublicationWorker; budgetMs: number; signal?: AbortSignal; assetBase?: string; seeds?: ColourSeed[] }): Promise<PublishedVersion> {
+export function compileInWorker(input: CompileInput, options: { spawn: () => PublicationWorker; budgetMs: number; signal?: AbortSignal; assetBase?: string; seeds?: ColourSeed[]; onProgress?: (done: number, total: number) => void }): Promise<PublishedVersion> {
   const { spawn, budgetMs, signal } = options;
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new CompilationStopped("cancelled"));
@@ -70,6 +70,7 @@ export function compileInWorker(input: CompileInput, options: { spawn: () => Pub
             buffers: packed.buffers,
             input: rest,
             ...(options.seeds?.length ? { seeds: options.seeds } : {}),
+            ...(options.onProgress ? { wantsProgress: true } : {}),
           };
           const seedBuffers = (options.seeds ?? []).flatMap(({ output }) => [output.positions, output.normals, output.colors].flatMap((array) => (array ? [array.buffer as ArrayBuffer] : [])));
           worker.postMessage(request, [...packedTransfer(packed), ...seedBuffers]);
@@ -79,6 +80,10 @@ export function compileInWorker(input: CompileInput, options: { spawn: () => Pub
         return;
       }
       const response = event.data as PublicationResponse;
+      if (response.type === "progress") {
+        options.onProgress?.(response.done, response.total);
+        return;
+      }
       if (response.type !== "done") return stop("failed");
       done();
       const { record, positions, normals, appearance } = response;
