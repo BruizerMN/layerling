@@ -136,7 +136,8 @@ describe("a linked object in the editor", () => {
     const content = await readLinkedFile(saved.bytes);
     if (content.status !== "ok") throw new Error("unavailable");
     expect([content.version.documentId, content.version.revisionId]).toEqual([identity.documentId, identity.revisionId]);
-    expect(content.version.bodies.map((body) => body.geometry)).toEqual(["ok", "ok"]);
+    // The linked object's two bodies, each on its own, and the box.
+    expect(content.version.bodies.map((body) => body.geometry)).toEqual(["ok", "ok", "ok"]);
     expect(content.version.dependencies.map((entry) => entry.documentId)).toEqual([DOC_A]);
     expect(JSON.parse(strFromU8(unzipSync(saved.bytes)["published/manifest.json"])).schema).toBe("hundchen.published/1");
   });
