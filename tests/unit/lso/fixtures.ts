@@ -5,7 +5,7 @@ import { linkedSize, placedAtOrigin } from "@/lib/lso/placement";
 import { PublishedVersion, type Dependency, type PublishedBody } from "@/lib/lso/types";
 import type { WorkplaneShape } from "@/types/layerling";
 
-export type Box = { at: [number, number, number]; size: [number, number, number]; color?: string; appearance?: "ok" | "unavailable"; geometry?: "ok" | "unavailable" };
+export type Box = { at: [number, number, number]; size: [number, number, number]; color?: string; appearance?: "ok" | "unavailable"; geometry?: "ok" | "unavailable"; transparent?: boolean };
 
 export const DOC_A = "11111111-1111-4111-8111-111111111111";
 export const DOC_B = "22222222-2222-4222-8222-222222222222";
@@ -24,7 +24,7 @@ export async function version(boxes: Box[], options: { documentId?: string; revi
     positions.push(...geometry.getAttribute("position").array);
     normals.push(...geometry.getAttribute("normal").array);
     for (let corner = 0; corner < geometry.getAttribute("position").count; corner += 1) colors.push(color.r, color.g, color.b);
-    bodies.push({ name: `Body ${index + 1}`, firstVertex: first, vertexCount: positions.length / 3 - first, color: box.color ?? "#d41721", geometry: box.geometry ?? "ok", appearance: box.appearance ?? "ok" });
+    bodies.push({ name: `Body ${index + 1}`, firstVertex: first, vertexCount: positions.length / 3 - first, color: box.color ?? "#d41721", geometry: box.geometry ?? "ok", appearance: box.appearance ?? "ok", ...(box.transparent ? { transparent: true as const } : {}) });
   });
   const revisionId = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
   const extent = boundsOf(positions);

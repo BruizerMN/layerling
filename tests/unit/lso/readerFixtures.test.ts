@@ -43,6 +43,11 @@ const cases: Record<string, () => Promise<Uint8Array>> = {
     const shapes = [box, instance(await windowVersion(), { id: "inner", origin: [10, 0, 0] })];
     return file(shapes, { publication: await compile(shapes) });
   },
+  "see-through-and-uncoloured.hly": async () => {
+    const accepted = await version([{ at: [0, 0, 0], size: [8, 8, 8] }, { at: [10, 0, 0], size: [8, 8, 8], color: "#0098c7", transparent: true }, { at: [20, 0, 0], size: [8, 8, 8], appearance: "unavailable" }]);
+    const shapes = [instance(accepted, { id: "a" })];
+    return file(shapes, { publication: await compile(shapes) });
+  },
   "no-publication.hly": async () => file([box]),
   "unknown-feature.hly": async () => {
     const files = unzipSync(await file([instance(await windowVersion(), { id: "a" })]));
@@ -77,7 +82,9 @@ async function description(bytes: Uint8Array) {
           ...(shape.linked ? { linkScale: shape.linked.scale, multicolor: shape.multicolor !== false, color: shape.color, vertexCount: shape.linked.version.vertexCount, documentId: shape.linked.version.documentId } : {}),
         };
       }),
-      publication: linked.status === "ok" ? { status: "ok", vertexCount: linked.version.vertexCount, bodies: linked.version.bodies.length, dependencies: linked.version.dependencies.length } : { status: "unavailable" },
+      publication: linked.status === "ok" ? { status: "ok", vertexCount: linked.version.vertexCount, bodies: linked.version.bodies.length, dependencies: linked.version.dependencies.length,
+        ...(linked.version.bodies.some((body) => body.transparent) ? { seeThroughBodies: linked.version.bodies.flatMap((body, index) => (body.transparent ? [index] : [])) } : {}),
+        ...(linked.version.bodies.some((body) => body.appearance !== "ok") ? { uncolouredBodies: linked.version.bodies.flatMap((body, index) => (body.appearance !== "ok" ? [index] : [])) } : {}) } : { status: "unavailable" },
     };
   } catch {
     return { ...base, opens: false };
