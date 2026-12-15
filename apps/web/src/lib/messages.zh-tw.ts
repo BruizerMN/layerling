@@ -1999,6 +1999,7 @@ export const MESSAGES_ZH_TW: Partial<Record<MessageKey, string>> = {
   "inspector.linkedUpdateAutomatic": "Updates: automatic.",
   "inspector.linkedUpdateManual": "Updates: only when you choose to.",
   "inspector.linkedScale": "Scale: {percent}% of the source. A size change here scales the whole object evenly.",
+  "inspector.linkedKeepProportions": "Smart Objects must retain their proportions.",
   "status.linkedObjectRefused": "{name} is a linked object: it can be moved, turned, mirrored, scaled evenly, recoloured and bundled. To change its shape, edit the linked document.",
   "status.shapeLockRefused": "形狀已鎖定：可以移動和旋轉，但不能變更（Ctrl+Shift+L 解鎖）",
   "status.shapeLockHeld": "「{name}」的形狀已鎖定：尺寸、設定和名稱保持不變",

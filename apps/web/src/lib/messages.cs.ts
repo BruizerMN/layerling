@@ -2190,6 +2190,7 @@ export const MESSAGES_CS: Record<MessageKey, string> = {
   "inspector.linkedUpdateAutomatic": "Updates: automatic.",
   "inspector.linkedUpdateManual": "Updates: only when you choose to.",
   "inspector.linkedScale": "Scale: {percent}% of the source. A size change here scales the whole object evenly.",
+  "inspector.linkedKeepProportions": "Smart Objects must retain their proportions.",
   "status.linkedObjectRefused": "{name} is a linked object: it can be moved, turned, mirrored, scaled evenly, recoloured and bundled. To change its shape, edit the linked document.",
   "status.shapeLockRefused": "Tvar je zamčený: lze ho posouvat a otáčet, ale ne měnit (Ctrl+Shift+L ho odemkne)",
   "status.shapeLockHeld": "„{name}“ má zamčený tvar: velikost, nastavení a název zůstávají beze změny",

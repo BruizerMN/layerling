@@ -2033,6 +2033,7 @@ export const MESSAGES_FR: Partial<Record<MessageKey, string>> = {
   "inspector.linkedUpdateAutomatic": "Updates: automatic.",
   "inspector.linkedUpdateManual": "Updates: only when you choose to.",
   "inspector.linkedScale": "Scale: {percent}% of the source. A size change here scales the whole object evenly.",
+  "inspector.linkedKeepProportions": "Smart Objects must retain their proportions.",
   "status.linkedObjectRefused": "{name} is a linked object: it can be moved, turned, mirrored, scaled evenly, recoloured and bundled. To change its shape, edit the linked document.",
   "status.shapeLockRefused": "La forme est verrouillée : elle peut être déplacée et tournée, mais pas modifiée (Ctrl+Shift+L la déverrouille)",
   "status.shapeLockHeld": "La forme de « {name} » est verrouillée : sa taille, ses réglages et son nom restent tels quels",

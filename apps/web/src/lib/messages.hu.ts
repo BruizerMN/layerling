@@ -5577,6 +5577,7 @@ export const MESSAGES_HU: Partial<Record<MessageKey, string>> = {
   "inspector.linkedUpdateAutomatic": "Updates: automatic.",
   "inspector.linkedUpdateManual": "Updates: only when you choose to.",
   "inspector.linkedScale": "Scale: {percent}% of the source. A size change here scales the whole object evenly.",
+  "inspector.linkedKeepProportions": "Smart Objects must retain their proportions.",
   "status.linkedObjectRefused": "{name} is a linked object: it can be moved, turned, mirrored, scaled evenly, recoloured and bundled. To change its shape, edit the linked document.",
   "status.shapeLockRefused": "Az alak zárolva van: mozgatható és forgatható, de nem módosítható (a Ctrl+Shift+L feloldja)",
   "status.shapeLockHeld": "„{name}”: az alakja zárolva van; a mérete, a beállításai és a neve változatlan marad",

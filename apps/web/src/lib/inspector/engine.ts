@@ -744,9 +744,9 @@ export class InspectorEngine {
       Object.assign(out[out.length - 1], { card: true, title: card.title, onRelease: card.onRelease, noSlider: card.noSlider, noFormula: true });
     }
     // Keep Proportions (the viewport's proportion lock) goes with the size rows it governs, as in the React Inspector.
-    // A linked object always scales evenly (its note says so), so the switch would only contradict it.
-    if (!shape.linked && this.env.setProportionLock && kindRows.some((r) => r.id === "height") && kindRows.some((r) => ["width", "length", "diameter", "outerDiameter", "screwHoleLengthBelowHead"].includes(r.id))) {
-      push({ type: "toggle", id: "keepProportions", label: t("inspector.keepProportions"), value: this.env.getUpdateContext().proportionLock, onChange: (locked: boolean) => { this.env.setProportionLock?.(locked); box.outcome = { status: "applied" }; } } as ShapePropertyConfig, "properties", false);
+    if (this.env.setProportionLock && kindRows.some((r) => r.id === "height") && kindRows.some((r) => ["width", "length", "diameter", "outerDiameter", "screwHoleLengthBelowHead"].includes(r.id))) {
+      // A linked object always keeps its proportions: the switch stays, shown on and out of reach.
+      push({ type: "toggle", id: "keepProportions", label: t("inspector.keepProportions"), value: shape.linked ? true : this.env.getUpdateContext().proportionLock, ...(shape.linked ? { disabled: true, hint: t("inspector.linkedKeepProportions") } : {}), onChange: (locked: boolean) => { this.env.setProportionLock?.(locked); box.outcome = { status: "applied" }; } } as ShapePropertyConfig, "properties", false);
     }
     // Taper, Twist & Lean, Slope Along, Narrow Along: lib/inspector/deformationRows.ts (moved out of the React Inspector unchanged).
     const deform = deformationRows(shape, workspace, onUpdate);

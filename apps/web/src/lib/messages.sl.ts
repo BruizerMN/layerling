@@ -1528,6 +1528,7 @@ export const MESSAGES_SL: Partial<Record<MessageKey, string>> = {
   "inspector.linkedUpdateAutomatic": "Updates: automatic.",
   "inspector.linkedUpdateManual": "Updates: only when you choose to.",
   "inspector.linkedScale": "Scale: {percent}% of the source. A size change here scales the whole object evenly.",
+  "inspector.linkedKeepProportions": "Smart Objects must retain their proportions.",
   "status.linkedObjectRefused": "{name} is a linked object: it can be moved, turned, mirrored, scaled evenly, recoloured and bundled. To change its shape, edit the linked document.",
   "status.shapeLockRefused": "Oblika je zaklenjena: lahko jo premikaš in vrtiš, ne moreš pa je spremeniti (Ctrl+Shift+L jo odklene)",
   "status.shapeLockHeld": "»{name}« ima zaklenjeno obliko: velikost, nastavitve in ime ostanejo, kot so",

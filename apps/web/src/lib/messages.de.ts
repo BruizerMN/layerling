@@ -2043,6 +2043,7 @@ export const MESSAGES_DE: Record<MessageKey, string> = {
   "inspector.linkedUpdateAutomatic": "Updates: automatic.",
   "inspector.linkedUpdateManual": "Updates: only when you choose to.",
   "inspector.linkedScale": "Scale: {percent}% of the source. A size change here scales the whole object evenly.",
+  "inspector.linkedKeepProportions": "Smart Objects must retain their proportions.",
   "status.linkedObjectRefused": "{name} is a linked object: it can be moved, turned, mirrored, scaled evenly, recoloured and bundled. To change its shape, edit the linked document.",
   "status.shapeLockRefused": "Die Form ist gesperrt: Sie lässt sich verschieben und drehen, aber nicht ändern (Strg+Umschalt+L entsperrt sie)",
   "status.shapeLockHeld": "Bei „{name}“ ist die Form gesperrt: Größe, Einstellungen und Name bleiben, wie sie sind",

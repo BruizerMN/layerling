@@ -2636,6 +2636,7 @@ export const MESSAGES_DA: Partial<Record<MessageKey, string>> = {
   "inspector.linkedUpdateAutomatic": "Updates: automatic.",
   "inspector.linkedUpdateManual": "Updates: only when you choose to.",
   "inspector.linkedScale": "Scale: {percent}% of the source. A size change here scales the whole object evenly.",
+  "inspector.linkedKeepProportions": "Smart Objects must retain their proportions.",
   "status.linkedObjectRefused": "{name} is a linked object: it can be moved, turned, mirrored, scaled evenly, recoloured and bundled. To change its shape, edit the linked document.",
   "status.shapeLockRefused": "Formen er låst: den kan flyttes og drejes, men ikke ændres (Ctrl+Shift+L låser den op)",
   "status.shapeLockHeld": "\"{name}\" har låst form: størrelse, indstillinger og navn forbliver, som de er",

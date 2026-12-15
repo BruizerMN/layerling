@@ -12,7 +12,8 @@ beforeAll(async () => { await loadTextFonts(); });
 describe("the Inspector on a linked object", () => {
   it("control: an ordinary box does offer Keep proportions, so its absence on a link means something", async () => {
     const editor = Object.assign(new FakeEditor([{ id: "B", name: "B", kind: "box", color: "#cc4433", x: 0, z: 0, size: 20, width: 20, depth: 20, height: 20, rotation: 0 } as never], ["B"]), { card: () => ({ status: "applied" as const }), surfaceTools: () => null, setProportionLock: () => undefined });
-    expect(new InspectorEngine(editor).describe("B")!.some((row) => row.id === "keepProportions")).toBe(true);
+    const keep = new InspectorEngine(editor).describe("B")!.find((row) => row.id === "keepProportions")!;
+    expect([keep.enabled, keep.hint]).toEqual([true, undefined]);
   });
 
   it("has no rows that would make geometry of this document", async () => {
@@ -21,7 +22,10 @@ describe("the Inspector on a linked object", () => {
     const rows = new InspectorEngine(editor).describe("L")!;
     const sections = new Set(rows.map((row) => row.section));
     for (const section of ["taper", "twist", "slope", "narrow", "wrap", "texture"]) expect(sections.has(section as never), section).toBe(false);
-    for (const id of ["solidHole", "saveDefaults", "resetDefaults", "keepProportions"]) expect(rows.find((row) => row.id === id), id).toBeUndefined();
+    for (const id of ["solidHole", "saveDefaults", "resetDefaults"]) expect(rows.find((row) => row.id === id), id).toBeUndefined();
+    // Keep proportions stays, as it is for everything else, but is on and out of reach: proportional scaling is mandatory here.
+    const keep = rows.find((row) => row.id === "keepProportions")!;
+    expect([keep.type, keep.value, keep.enabled, keep.hint]).toEqual(["toggle", true, false, "Smart Objects must retain their proportions."]);
     for (const id of ["name", "shapeColor", "positionX"]) expect(rows.find((row) => row.id === id), id).toBeDefined();
     expect(shapeSupportsTaper("linked")).toBe(false);
   });
