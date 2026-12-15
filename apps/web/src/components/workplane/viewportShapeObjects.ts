@@ -2731,6 +2731,10 @@ export function createShapeObject(
           ),
         );
         if (found === undefined) requestPartColors(shape, group.children.find((child) => child.userData.shapeSurface)!);
+        // Colours that wait for the geometry kernel are on their way too: a picture taken now would not have them.
+        else if (found === null && mayWait && shape.groupedShapes && !loadedManifoldRuntime() && partsNeedKernel(shape.groupedShapes)) {
+          group.children.find((child) => child.userData.shapeSurface)!.userData.partColorsPending = true;
+        }
       } else {
         addMesh(group, sharedShapeGeometry(geometryCacheKey, () => new THREE.BoxGeometry(size, Math.max(3, height * 0.35), size * 0.72)), material, shape);
       }
@@ -3561,6 +3565,22 @@ function colourTarget(shape: WorkplaneShape, holder: object, object: THREE.Objec
     },
     unavailable,
   };
+}
+
+/** How many visible bodies under `root` still wait for their part colours, and how many will not get them. */
+export function pictureColourState(root: THREE.Object3D): { pending: number; failed: number } {
+  let pending = 0;
+  let failed = 0;
+  root.traverseVisible((node) => {
+    if (node.userData.partColorsUnavailable) failed += 1;
+    else if (node.userData.partColorsPending) pending += 1;
+  });
+  return { pending, failed };
+}
+
+/** Which document is on show, as the colouring names it. */
+export function partColorDocumentName() {
+  return colourDocument();
 }
 
 /** A cut group's body drawn without colours asks for them; the body is built again when they come. */

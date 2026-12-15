@@ -268,6 +268,7 @@ import { documentSettingsView, effectiveWorkspace, splitWorkspace } from "@/lib/
 import { useFileAccept } from "@/lib/fileAccept";
 import { NATIVE_SAVE_UNAVAILABLE } from "@/lib/host/nativeStrings";
 import { exportForLayerling } from "@/lib/layerlingExport";
+import { waitForPictureColours } from "@/lib/pictureColours";
 import { exportLylProject, LYL_CREATED_WITH_VERSION, LYL_MEDIA_TYPE, lylThumbnailFiles, readLinkedFile } from "@/lib/lylProject";
 import { saveWithLessHistoryIfNeeded } from "@/lib/historyTrim";
 import { projectThumbnailPngBytes } from "@/lib/backupDownload";
@@ -592,6 +593,7 @@ declare global {
     __layerlingBooleanTestImage?: string;
     layerlingCaptureCanvas?: () => string;
     layerlingCaptureCanvasAsync?: () => Promise<string>;
+    layerlingPictureColours?: () => { pending: number; failed: number };
     layerlingCaptureView?: (face?: LayerlingMcpViewFace) => Promise<string> | string;
     /** The section view for MCP: applies what is given, returns the settings it ends on and the plane's range. */
     layerlingSectionView?: (patch: Partial<SectionPlaneSettings> & { center?: boolean; cutFace?: SectionCutFace }) => { settings: SectionPlaneSettings; bounds: { min: number; max: number; center: number }; cutFace: SectionCutFace };
@@ -20226,8 +20228,33 @@ export function LayerlingEditor({
     }
   }, [onSaveExportFile]);
 
+  /** A picture waiting for the Multicolour colours (0.4.2): how far they are, and the run it belongs to. */
+  const [pictureWait, setPictureWait] = useState<{ done: number; total: number } | null>(null);
+  const pictureRunRef = useRef(0);
+  const cancelPictureExport = useCallback(() => {
+    pictureRunRef.current += 1;
+    setPictureWait(null);
+  }, []);
+  useEffect(() => {
+    if (topPanel !== "export") cancelPictureExport();
+  }, [topPanel, cancelPictureExport]);
+  useEffect(() => () => void (pictureRunRef.current += 1), []);
+
   /** The view as a picture, from the viewport's own clean capture. */
   const exportViewImage = useCallback(async (exportName: string, options: ViewImageOptions, toServer = false) => {
+    const run = (pictureRunRef.current += 1);
+    const asked = shapesRef.current;
+    const replaced = documentStore.replacements;
+    const waited = await waitForPictureColours({
+      colours: () => window.layerlingPictureColours?.() ?? null,
+      changed: () => shapesRef.current !== asked || documentStore.replacements !== replaced,
+      cancelled: () => pictureRunRef.current !== run,
+      progress: setPictureWait,
+    });
+    if (waited.outcome === "cancelled") return;
+    setPictureWait(null);
+    if (waited.outcome === "changed") return void setNotice(t("status.imageDesignChanged"), true);
+    if (waited.outcome === "failed") return void setNotice(t("status.imageColoursFailed", { count: waited.count }), true);
     const dataUrl = window.layerlingCaptureImage?.(options) ?? "";
     const comma = dataUrl.indexOf(",");
     if (!dataUrl.startsWith("data:image/png") || comma < 0) {
@@ -20244,7 +20271,7 @@ export function LayerlingEditor({
     if (savedOn === undefined) return;
     setTopPanel(null);
     setNotice(savedOn ?? t("status.imageSaved"));
-  }, [deliverExportFile, setNotice]);
+  }, [deliverExportFile, documentStore, setNotice]);
 
   /**
    * Was ein Export mitnimmt: im Verlaufsblick den gezeigten Stand, sonst die
@@ -24081,6 +24108,8 @@ export function LayerlingEditor({
           onExportDrawing={exportDrawingDesign}
           drawingExporting={drawingExporting}
           onExportImage={exportViewImage}
+          pictureWait={pictureWait}
+          onCancelPicture={cancelPictureExport}
           sharedProjectsEnabled={sharedProjectsEnabled}
           lylExporting={lylExporting}
           stepExporting={stepExporting}
