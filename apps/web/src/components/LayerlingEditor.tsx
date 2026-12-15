@@ -9,7 +9,8 @@ import { linkedInstances } from "@/lib/lso/protection";
 import { compileOwnPublication } from "@/lib/lso/ownPublication";
 import { spawnPublicationWorker } from "@/lib/lso/publicationWorker";
 import type { LinkHint, LinkHints, LinkState } from "@/lib/lso/stored";
-import { linkSummary, OpenedLinks, openedSource, planLinked, type LinkedPlan, type LinkedReason, type LinkStatus } from "@/lib/lso/hostSession";
+import { linkSummary, OpenedLinks, openedSource, planLinked, type LinkedPlan, type LinkedReason } from "@/lib/lso/hostSession";
+import { forgetLinkStatuses, setLinkStatus } from "@/lib/lso/warnings";
 import { UpdateMemory } from "@/lib/lso/updates";
 import type { UpdateMode } from "@/lib/lso/updates";
 import { type GroupHoleChange, withHoleDiameters } from "@/lib/groupHoles";
@@ -15954,8 +15955,9 @@ export function LayerlingEditor({
   }, [nativeDocument, setNotice]);
   // Linked objects (`linkedObjects.v1`, lib/lso/hostSession.ts). The host reads and finds files and owns the dialogs; the page validates what it is sent,
   // judges locks and circles at the moment of the write, and reports the document's links. Opened versions are held until released, or until the document
-  // is replaced. Link statuses are kept for the looks of missing and unavailable links, which are not drawn yet.
-  const linkedSessionRef = useRef({ opened: new OpenedLinks(), memory: new UpdateMemory(), statuses: new Map<string, LinkStatus>(), sent: "" });
+  // is replaced. A link's status decides its warning look (lso/warnings.ts).
+  const linkedSessionRef = useRef({ opened: new OpenedLinks(), memory: new UpdateMemory(), sent: "" });
+  useEffect(() => forgetLinkStatuses, []);
   const publishLinked = useCallback(() => {
     const bridge = getHostBridge();
     const documentId = nativeDocument?.documentId;
@@ -15984,7 +15986,7 @@ export function LayerlingEditor({
       if (event.type !== "linked.open" && event.type !== "linked.release" && event.type !== "linked.apply" && event.type !== "linked.setUpdateMode" && event.type !== "linked.state") return;
       const { documentId } = event.payload;
       if (event.type === "linked.state") {
-        session.statuses.set(event.payload.link, event.payload.status);
+        setLinkStatus(event.payload.link, event.payload.status);
         return;
       }
       const { requestId } = event.payload;

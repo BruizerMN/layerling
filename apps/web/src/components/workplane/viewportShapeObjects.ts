@@ -1,6 +1,7 @@
 "use client";
 
 import type { PublicationBuilder } from "@/lib/lso/compile";
+import { linkWarningUniforms, linkWarns } from "@/lib/lso/warnings";
 import { EMPTY_LINKED_SIZE, isEmptyVersion, versionBox } from "@/lib/lso/placement";
 import { DimmingRegistry } from "@/components/workplane/viewportDimming";
 import * as THREE from "three";
@@ -713,6 +714,7 @@ export function shapeMaterialSignature(shape: WorkplaneShape): string {
     hole: shape.hole ? `${strongHoles ? "strong" : "plain"}:${holeOpacitySetting}` : false,
     transparent: Boolean(shape.transparent),
     multicolor: shape.groupedShapes?.length ? groupShowsPartColors(shape) : shape.linked ? linkedShowsOwnColors(shape) : undefined,
+    linkWarning: shape.linked ? linkWarns(shape.linked.link) : undefined,
     // A group turned into a bundle (or back) changes the colour of its selection outline.
     selectionOutline: selectionOutlineColorForShape(shape),
     imagePlate: shapeResourceId(shape.imagePlate),
@@ -2044,7 +2046,7 @@ function gridfinityMaterials(shape: WorkplaneShape, material: THREE.MeshStandard
   return letterColor ? [material, sharedShapeMaterial({ ...shape, color: letterColor })] : material;
 }
 
-export function sharedShapeMaterial(shape: WorkplaneShape, vertexColors = false) {
+export function sharedShapeMaterial(shape: WorkplaneShape, vertexColors = false, linkWarning = false) {
   const seeThrough = !shape.hole && Boolean(shape.transparent);
   const color = shape.hole ? (strongHoles ? STRONG_HOLE_COLOR : "#b7c0c9") : vertexColors ? "#ffffff" : shape.color;
   const key = JSON.stringify({
@@ -2055,6 +2057,7 @@ export function sharedShapeMaterial(shape: WorkplaneShape, vertexColors = false)
     roughness: shape.hole ? 0.88 : 0.57,
     depthWrite: !seeThrough,
     side: "double",
+    ...(linkWarning ? { linkWarning } : {}),
   });
   const cached = sharedShapeMaterialCache.get(key);
   if (cached) {
@@ -2073,10 +2076,26 @@ export function sharedShapeMaterial(shape: WorkplaneShape, vertexColors = false)
     side: THREE.DoubleSide,
   });
   if (!shape.hole) addOverhangTint(material);
+  if (linkWarning) addLinkWarningHatch(material);
   material.userData.cached = true;
   material.userData.sharedShapeMaterialKey = key;
   sharedShapeMaterialCache.set(key, { material, users: 0 });
   return material;
+}
+
+/** The linked-object warning (lso/warnings.ts): coarse grey bands, running against the overhang hatch so the two are told apart. */
+function addLinkWarningHatch(material: THREE.MeshStandardMaterial) {
+  const before = material.onBeforeCompile.bind(material);
+  const beforeKey = material.customProgramCacheKey.bind(material);
+  material.onBeforeCompile = (shader, renderer) => {
+    before(shader, renderer);
+    Object.assign(shader.uniforms, linkWarningUniforms);
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nuniform float uLinkWarning;")
+      .replace("#include <color_fragment>", "#include <color_fragment>\nif ( uLinkWarning > 0.5 ) diffuseColor.rgb = mod( gl_FragCoord.x - gl_FragCoord.y, 28.0 ) < 10.0 ? vec3( 0.32 ) : mix( diffuseColor.rgb, vec3( 0.62 ), 0.55 );");
+  };
+  material.customProgramCacheKey = () => `${beforeKey()}|link-warning`;
+  material.userData.linkWarning = true;
 }
 
 /**
@@ -3210,21 +3229,24 @@ function addLinkedShape(group: THREE.Group, material: THREE.Material, shape: Wor
     built.setAttribute("position", new THREE.BufferAttribute(positions, 3));
     built.setAttribute("normal", new THREE.BufferAttribute(version.geometry.normals.slice(), 3));
     built.setAttribute("color", new THREE.BufferAttribute(version.appearance.slice(), 3));
-    // Bodies the source shows see-through take a second material; one group per run of alike bodies.
-    if (version.bodies.some((body) => body.transparent)) {
-      for (const body of version.bodies) built.addGroup(body.firstVertex, body.vertexCount, body.transparent ? 1 : 0);
-      built.userData.linkedSeeThrough = true;
+    // Bodies the source shows see-through take a second material, bodies without their colours a third; one group per body.
+    if (version.bodies.some((body) => body.transparent || body.appearance !== "ok")) {
+      for (const body of version.bodies) built.addGroup(body.firstVertex, body.vertexCount, body.appearance !== "ok" ? 2 : body.transparent ? 1 : 0);
+      built.userData.linkedBodyMaterials = true;
     }
     return built;
   });
   addMesh(group, geometry, linkedMaterials(shape, material as THREE.MeshStandardMaterial, geometry), shape, undefined, undefined, linkedMeshScale(shape));
 }
 
-/** A linked instance's materials: the source's own colours (see-through where it is), or the instance's one solid colour. */
+/** A linked instance's materials: the source's own colours (see-through where it is), or the instance's one solid colour; hatched where warned. */
 function linkedMaterials(shape: WorkplaneShape, solid: THREE.MeshStandardMaterial, geometry: THREE.BufferGeometry) {
-  if (!linkedShowsOwnColors(shape)) return shape.hole ? solid : sharedShapeMaterial(shape);
-  const own = sharedShapeMaterial(shape, true);
-  return geometry.userData.linkedSeeThrough ? [own, sharedShapeMaterial({ ...shape, transparent: true }, true)] : own;
+  if (shape.hole) return solid;
+  const warned = linkWarns(shape.linked!.link);
+  if (!linkedShowsOwnColors(shape)) return sharedShapeMaterial(shape, false, warned);
+  const own = sharedShapeMaterial(shape, true, warned);
+  if (!geometry.userData.linkedBodyMaterials) return own;
+  return [own, sharedShapeMaterial({ ...shape, transparent: true }, true, warned), sharedShapeMaterial(shape, true, true)];
 }
 
 export function addMesh(

@@ -3,9 +3,12 @@ import { describe, expect, it } from "vitest";
 import * as THREE from "three";
 import { createShapeObject, publicationBuilder, syncShapeObjectAppearance } from "@/components/workplane/viewportShapeObjects";
 import { compilePublication } from "@/lib/lso/compile";
+import { linkedExportFaceColors } from "@/lib/lso/exportColors";
+import { meshForShape } from "@/lib/editorMeshCore";
+import { forgetLinkStatuses, linkWarningUniforms, setLinkStatus, withoutLinkWarnings } from "@/lib/lso/warnings";
 import { readVersion, writeVersion } from "@/lib/lso/publication";
 import type { WorkplaneShape } from "@/types/layerling";
-import { DOC_B, instance, version } from "./fixtures";
+import { DOC_B, instance, linkOf, version } from "./fixtures";
 
 const box = (patch: Partial<WorkplaneShape> = {}): WorkplaneShape => ({ id: "box", name: "Box", kind: "box", color: "#d41721", x: 0, z: 0, elevation: 0, width: 10, depth: 8, height: 6, size: 10, rotation: 0, ...patch }) as WorkplaneShape;
 const compile = (shapes: WorkplaneShape[]) => compilePublication({ shapes, documentId: DOC_B, revisionId: "00000000-0000-4000-8000-000000000001", designContentHash: "a".repeat(64), algorithm: "test" }, publicationBuilder);
@@ -53,5 +56,53 @@ describe("a linked copy's appearance", () => {
     expect(drawn(object).every((entry) => entry.own === multicolor)).toBe(true);
     syncShapeObjectAppearance(object, shape, true, true);
     expect(drawn(object).every((entry) => entry.own === multicolor)).toBe(true);
+  });
+});
+
+describe("the warning look", () => {
+  const hatched = (object: THREE.Object3D) => {
+    const found = new Set<boolean>();
+    object.traverse((node) => {
+      if (!(node instanceof THREE.Mesh) || !node.userData.shapeSurface) return;
+      const materials = (Array.isArray(node.material) ? node.material : [node.material]) as THREE.Material[];
+      const groups = Array.isArray(node.material) ? node.geometry.groups : [{ materialIndex: 0 }];
+      for (const group of groups) found.add(Boolean(materials[group.materialIndex ?? 0].userData.linkWarning));
+    });
+    return [...found].sort();
+  };
+
+  it.each([["the source's colours", true], ["one solid colour", false]])("is worn by a link that cannot be found, in %s, and taken off when it is back", async (_name, multicolor) => {
+    const accepted = await version([{ at: [0, 0, 0], size: [2, 2, 2] }]);
+    const shape = instance(accepted, { multicolor });
+    try {
+      for (const [status, expected] of [["missing", true], ["available", false], ["ambiguous", true], ["divergent", false], ["unreadable", true], ["unavailable", false]] as const) {
+        setLinkStatus(linkOf(accepted), status);
+        expect(hatched(draw(shape)), status).toEqual([expected]);
+      }
+    } finally {
+      forgetLinkStatuses();
+    }
+    expect(hatched(draw(shape))).toEqual([false]);
+  });
+
+  it("is worn only by the body whose colours were never published", async () => {
+    const accepted = await version([{ at: [0, 0, 0], size: [2, 2, 2] }, { at: [4, 0, 0], size: [2, 2, 2], appearance: "unavailable" }]);
+    expect(hatched(draw(instance(accepted)))).toEqual([false, true]);
+  });
+
+  it("reaches neither a publication nor an export, and pictures are taken without it", async () => {
+    const accepted = await version([{ at: [0, 0, 0], size: [2, 2, 2] }]);
+    const shape = instance(accepted);
+    const plain = await compile([shape]);
+    const colours = linkedExportFaceColors(meshForShape(shape), shape);
+    setLinkStatus(linkOf(accepted), "missing");
+    try {
+      expect((await compile([shape])).publishedContentHash).toBe(plain.publishedContentHash);
+      expect(linkedExportFaceColors(meshForShape(shape), shape)).toEqual(colours);
+    } finally {
+      forgetLinkStatuses();
+    }
+    expect(withoutLinkWarnings(() => linkWarningUniforms.uLinkWarning.value)).toBe(0);
+    expect(linkWarningUniforms.uLinkWarning.value).toBe(1);
   });
 });

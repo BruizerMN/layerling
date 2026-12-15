@@ -61,6 +61,7 @@ import { useWheelField } from "@/lib/useWheelField";
 import { wheelBaseStep, wheelNextValue } from "@/lib/wheelValueStep";
 import { createLatestRunner, type LatestRunner } from "@/lib/latestRunner";
 import { onManifoldReady } from "@/lib/manifoldHandle";
+import { onLinkWarningsChanged, withoutLinkWarnings } from "@/lib/lso/warnings";
 import type { PaintMode } from "@/lib/paint";
 import type { PaintLassoView } from "@/lib/paintMesh";
 import { onCustomFontsChanged } from "@/lib/textFonts";
@@ -2327,6 +2328,7 @@ export function WorkplaneViewport({
   const [drawRound, setDrawRound] = useState(0);
   useEffect(() => onCustomFontsChanged(() => setDrawRound((round) => round + 1)), []);
   useEffect(() => onManifoldReady(() => setDrawRound((round) => round + 1)), []);
+  useEffect(() => onLinkWarningsChanged(() => setDrawRound((round) => round + 1)), []);
   // A plain group is merged into one body a moment after it last changed, and drawn again then (#1029).
   useEffect(() => onGroupDisplayReady(() => setDrawRound((round) => round + 1)), []);
   cruiseAssetRef.current = cruiseAsset;
@@ -3546,6 +3548,15 @@ export function WorkplaneViewport({
         state.needsRender = true;
       }
     };
+    // Pictures of the design never carry the linked-object warning hatch (lso/warnings.ts); the screen gets it back at once.
+    const withoutWarnings = <A extends unknown[], R>(capture: (...args: A) => R) => (...args: A) => {
+      const picture = withoutLinkWarnings(() => capture(...args));
+      state.needsRender = true;
+      return picture;
+    };
+    window.layerlingCaptureCanvas = withoutWarnings(window.layerlingCaptureCanvas!);
+    window.layerlingCaptureCanvasAsync = withoutWarnings(window.layerlingCaptureCanvasAsync!);
+    window.layerlingCaptureImage = withoutWarnings(window.layerlingCaptureImage!);
     perfRef.current.lastSample = performance.now();
     resetCamera(state);
     rebuildShapes(state, shapesRef.current, shapeOutlineIds(), false, placementWorkplaneRef.current);
