@@ -33,10 +33,10 @@ import type { WorkplaneShape, WorkplaneWorkspaceSettings } from "@/types/layerli
  * arrived, so two quick edits can never be computed from the same base.
  */
 
-export type RowSection = "texture" | "palette" | "general" | "group" | "image" | "tag" | "qr" | "sbc" | "properties" | "text" | "compartments" | "segments" | "holes" | "position" | "rotation" | "pivot" | "taper" | "twist" | "slope" | "narrow" | "wrap" | "report";
+export type RowSection = "texture" | "palette" | "general" | "smartObject" | "group" | "image" | "tag" | "qr" | "sbc" | "properties" | "text" | "compartments" | "segments" | "holes" | "position" | "rotation" | "pivot" | "taper" | "twist" | "slope" | "narrow" | "wrap" | "report";
 export type RowType = "number" | "toggle" | "select" | "text" | "color" | "action" | "note" | "multiline" | "table" | "file";
 /** The order the sections come in; rows keep their own order within a section. */
-const SECTION_ORDER: readonly RowSection[] = ["general", "group", "image", "tag", "qr", "sbc", "properties", "text", "compartments", "segments", "holes", "position", "rotation", "pivot", "taper", "twist", "slope", "narrow", "wrap", "report", "texture", "palette"];
+const SECTION_ORDER: readonly RowSection[] = ["general", "smartObject", "group", "image", "tag", "qr", "sbc", "properties", "text", "compartments", "segments", "holes", "position", "rotation", "pivot", "taper", "twist", "slope", "narrow", "wrap", "report", "texture", "palette"];
 
 /** The editor's side of an update: it applies the patch to the CURRENT state (not a render snapshot) and keeps the selection as it is. */
 export interface UpdateOutcome {
@@ -678,18 +678,22 @@ export class InspectorEngine {
     // A linked object says what is wrong with it, if anything (lso/condition.ts), before anything can be done with it.
     if (shape.linked) {
       const { link, version } = shape.linked;
-      const note = (id: string, label: string) => push({ type: "note", id, label, tone: "warning" } as CardRowConfig, "general", false);
+      // What is said about the link is a section of its own, which the app also puts its link commands into.
+      const say = (id: string, label: string, tone?: "warning") => {
+        push({ type: "note", id, label, ...(tone ? { tone } : {}) } as CardRowConfig, "smartObject", false);
+        out[out.length - 1].title = t("inspector.smartObject");
+      };
+      const note = (id: string, label: string) => say(id, label, "warning");
       if (lacksGeometry(version)) note("linked.geometry", t(version.geometry.positions.length ? "inspector.linkedPartGeometry" : "inspector.linkedNoGeometry"));
       if (lacksColours(version) && !lacksGeometry(version)) note("linked.colours", t("inspector.linkedNoColours"));
       if (linkWarns(link)) note("linked.source", t("inspector.linkedUnverified"));
       // What it is linked to and how it follows it (read only; the size rows scale the whole object evenly).
       const info = this.env.linkInfo?.(link);
-      const fact = (id: string, label: string, tone?: "warning") => push({ type: "note", id, label, ...(tone ? { tone } : {}) } as CardRowConfig, "general", false);
-      fact("linked.sourceName", info?.sourceName ? t("inspector.linkedSource", { name: info.sourceName }) : t("inspector.linkedSourceUnknown"));
+      say("linked.sourceName", info?.sourceName ? t("inspector.linkedSource", { name: info.sourceName }) : t("inspector.linkedSourceUnknown"));
       const status = linkStatusOf(link);
-      if (status) fact("linked.state", t(`inspector.linkedState.${status}` as MessageKey), linkWarns(link) ? "warning" : undefined);
-      if (info) fact("linked.updateMode", t(info.updateMode === "manual" ? "inspector.linkedUpdateManual" : "inspector.linkedUpdateAutomatic"));
-      fact("linked.scale", t("inspector.linkedScale", { percent: Number((shape.linked.scale * 100).toFixed(2)) }));
+      if (status) say("linked.state", t(`inspector.linkedState.${status}` as MessageKey), linkWarns(link) ? "warning" : undefined);
+      if (info) say("linked.updateMode", t(info.updateMode === "manual" ? "inspector.linkedUpdateManual" : "inspector.linkedUpdateAutomatic"));
+      say("linked.scale", t("inspector.linkedScale", { percent: Number((shape.linked.scale * 100).toFixed(2)) }));
     }
     // General (Solid/Hole, color, switches) and Group (Edit Group, resize, Separate Parts): lib/inspector/generalRows.ts, the same patches the React Inspector makes.
     const id = shape.id;

@@ -162,6 +162,7 @@
   ],
   "sections": [
     "general",
+    "smartObject",
     "group",
     "image",
     "tag",

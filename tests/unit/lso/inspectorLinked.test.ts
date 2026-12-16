@@ -52,4 +52,18 @@ describe("the Inspector on a linked object", () => {
     // Nothing of these rows can be edited: they are notes.
     expect(engine.describe("L")!.filter((row) => row.id.startsWith("linked.")).every((row) => row.type === "note")).toBe(true);
   });
+
+  it("says it in a section of its own, Smart Object, directly after General, warnings included; an ordinary object has no such section", async () => {
+    const shape = instance(await version([{ at: [0, 0, 0], size: [20, 10, 6], appearance: "unavailable" }]), { id: "L" });
+    const editor = Object.assign(new FakeEditor([shape], ["L"]), { linkInfo: () => ({ sourceName: "Alt.hly", updateMode: "automatic" as const }) });
+    const rows = new InspectorEngine(editor).describe("L")!;
+    const linked = rows.filter((row) => row.id.startsWith("linked."));
+    expect(linked.map((row) => row.id)).toContain("linked.colours");
+    expect(new Set(linked.map((row) => `${row.section}|${row.sectionTitle}`))).toEqual(new Set(["smartObject|Smart Object"]));
+    expect(rows.filter((row) => row.section === "smartObject")).toHaveLength(linked.length);
+    const sections = [...new Set(rows.map((row) => row.section))];
+    expect(sections.indexOf("smartObject")).toBe(sections.indexOf("general") + 1);
+    const plain = new FakeEditor([{ id: "B", name: "B", kind: "box", color: "#cc4433", x: 0, z: 0, size: 20, width: 20, depth: 20, height: 20, rotation: 0 } as never], ["B"]);
+    expect(new InspectorEngine(plain).describe("B")!.some((row) => row.section === "smartObject")).toBe(false);
+  });
 });

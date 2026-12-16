@@ -134,6 +134,21 @@ describe("a document made independent", () => {
   });
 });
 
+describe("the Smart Object section", () => {
+  it("reaches the app as its own section, naming the linked file with its extension", async () => {
+    const file = await sourceFile(SOURCE, 1, 20);
+    app = await App.open([box("Wall", { x: -200 })]);
+    const opened = await hand(file);
+    const result = await apply({ kind: "insert", name: "Window", hint: { absolutePath: "/designs/Parts/Alt.hly", relativePath: "Parts/Alt.hly" } }, { opened: opened.requestId });
+    const id = result.ids[0] as string;
+    app.inspectorShown();
+    app.select(id);
+    await app.settle(800);
+    const row = app.row(id, "linked.sourceName");
+    expect([row.section, row.sectionTitle, row.value]).toEqual(["smartObject", "Smart Object", "Linked from Alt.hly."]);
+  });
+});
+
 describe("the Inspector's facts about a link", () => {
   it("follow a change of the update mode at once, without another operation", async () => {
     const { result } = await inserted(await sourceFile(SOURCE, 1, 20));

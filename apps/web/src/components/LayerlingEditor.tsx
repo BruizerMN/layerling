@@ -21641,7 +21641,7 @@ export function LayerlingEditor({
       linkInfo: (link) => {
         const { hints, updateMode } = linkStateRef.current;
         const place = hints[link]?.relativePath ?? hints[link]?.absolutePath;
-        const name = place ? place.split(/[\\/]/).filter(Boolean).pop()?.replace(/\.hly$/i, "") ?? null : null;
+        const name = place ? place.split(/[\\/]/).filter(Boolean).pop() ?? null : null;
         return { sourceName: name, updateMode };
       },
       getUpdateContext: readInspectorUpdateContext,
