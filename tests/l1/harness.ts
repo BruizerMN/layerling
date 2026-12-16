@@ -277,6 +277,14 @@ export class App {
     return out;
   }
   /** What a save taken now would write. Recovery reason: nothing is marked saved. */
+  /** What was uploaded under an upload token, in one piece. */
+  uploaded(token: string): Uint8Array {
+    const chunks = this.uploads.get(token) ?? [];
+    const bytes = new Uint8Array(chunks.reduce((n, chunk) => n + chunk.byteLength, 0));
+    chunks.reduce((offset, chunk) => (bytes.set(chunk, offset), offset + chunk.byteLength), 0);
+    return bytes;
+  }
+
   async save(reason = "recovery", fileIdentity = { documentId: crypto.randomUUID() as string, revisionId: crypto.randomUUID() as string }, extra: Record<string, unknown> = {}): Promise<Saved> {
     const saveId = `save-${++this.seq}`;
     this.send("document.save", { saveId, uploadToken: saveId, fileName: null, reason, fileIdentity, ...extra });

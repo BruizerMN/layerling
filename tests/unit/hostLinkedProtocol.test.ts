@@ -26,7 +26,7 @@ describe("linkedObjects.v1 messages", () => {
   it("orders the changes behind pending edits and leaves the rest alone", () => {
     const changes = (name: string) => commandChanges(parsed(fx(name)) as HostEvent);
     expect(["apply.insert", "apply.update", "setUpdateMode"].map((name) => changes(`${name}.event.json`))).toEqual([true, true, true]);
-    expect(["open", "release", "state", "packageRead", "packageCopy", "packageCancel"].map((name) => changes(`${name}.event.json`))).toEqual([null, null, null, null, null, null]);
+    expect(["open", "release", "state", "packageRead", "packageCopy", "packageCancel", "extract", "extractCancel"].map((name) => changes(`${name}.event.json`))).toEqual([null, null, null, null, null, null, null, null]);
   });
 
   it.each([
@@ -45,6 +45,11 @@ describe("linkedObjects.v1 messages", () => {
     ["a link's target with a dependency that names no hash", "packageCopy.links.event.json", (p: any) => delete p.plan.links["link-2"].dependencies[0].designContentHash],
     ["links that are a list", "packageCopy.links.event.json", (p: any) => (p.plan.links = ["link-2"])],
     ["a copy without an upload token", "packageCopy.event.json", (p: any) => delete p.uploadToken],
+    ["an extraction without an upload token", "extract.event.json", (p: any) => delete p.uploadToken],
+    ["an extraction without a new identity", "extract.event.json", (p: any) => delete p.fileIdentity],
+    ["an extraction with a destination that is no object", "extract.event.json", (p: any) => (p.destination = "/somewhere/x")],
+    ["a conversion naming no extraction", "apply.convert.event.json", (p: any) => delete p.operation.extract],
+    ["a conversion naming no group", "apply.convert.event.json", (p: any) => delete p.operation.groupId],
     ["a resource that is no file", "open.event.json", (p: any) => (p.file = { kind: "untitled" })],
     ["a compile bound of a few milliseconds", "open.compile.event.json", (p: any) => (p.compile.budgetMs = 5)],
     ["a compile that is no object", "open.compile.event.json", (p: any) => (p.compile = true)],

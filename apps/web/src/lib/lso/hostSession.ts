@@ -5,6 +5,7 @@
  * The host reads files, finds them, watches them and owns every dialog. The page validates what it is given and judges
  * locks and dependency circles itself, at the moment of the write, whatever the host concluded earlier.
  */
+import { convertGroup } from "@/lib/lso/convert";
 import { insertLinked, relinkInstances, type ConflictChoice, type LinkRefusal } from "@/lib/lso/commands";
 import type { LinkedChange } from "@/lib/lso/declared";
 import { linkedInstances, protectedInstances, type ProtectedInstance } from "@/lib/lso/protection";
@@ -12,7 +13,7 @@ import { LinkedUpdateRefused, withLinkedVersion } from "@/lib/lso/replace";
 import type { LinkHint, LinkHints } from "@/lib/lso/stored";
 import type { PublishedVersion, VersionRecord } from "@/lib/lso/types";
 import { automaticMayAccept, incompleteBodies, judgeUpdate, linkState, type UpdateMemory, type UpdateMode } from "@/lib/lso/updates";
-import type { WorkplaneShape } from "@/types/layerling";
+import type { WorkplaneNote, WorkplaneShape } from "@/types/layerling";
 
 export type LinkedOperation =
   | { kind: "insert"; name: string; existingLink?: string; hint?: LinkHint }
@@ -23,15 +24,19 @@ export type LinkedOperation =
   /** The person's Locate: the document is modified, Undo is not involved. */
   | { kind: "locate"; link: string; hint: LinkHint }
   /** The host's own repair of a hint: written with the next save, not a modification. */
-  | { kind: "repairHint"; link: string; hint: LinkHint };
+  | { kind: "repairHint"; link: string; hint: LinkHint }
+  /** Convert to Linked Smart Object: the group extracted by request `extract` is replaced by an instance of the file just opened (`opened`). */
+  | { kind: "convert"; groupId: string; extract: string; hint?: LinkHint };
 
 export type LinkedReason =
-  | "confirm" | "version-conflict" | "ask" | "circle" | "self" | "gone" | "incomplete" | "changed"
+  | "ineligible" | "confirm" | "version-conflict" | "ask" | "circle" | "self" | "gone" | "incomplete" | "changed"
   | "unreadable" | "stale" | "busy" | "sketch" | "presentation" | "refused";
 
 export type LinkedRefusal = {
   outcome: "refused";
   reason: LinkedReason;
+  /** For a conversion refused as `ineligible`: which of the reasons in `lso/convert.ts`. */
+  problem?: string;
   protected?: ProtectedInstance[];
   current?: { revisionId: string; publishedContentHash: string };
   instances?: { id: string; name: string }[];
@@ -40,7 +45,8 @@ export type LinkedRefusal = {
 export type LinkedPlan =
   | LinkedRefusal
   | { outcome: "unchanged"; link: string }
-  | { outcome: "apply"; shapes: WorkplaneShape[]; change: LinkedChange; link: string; ids: string[] };
+  /** `notes`: the document's notes after the change, when it changes them (a conversion); `select`: what is selected afterwards. */
+  | { outcome: "apply"; shapes: WorkplaneShape[]; change: LinkedChange; link: string; ids: string[]; notes?: WorkplaneNote[]; select?: string };
 
 export type LinkStatus = "available" | "missing" | "ambiguous" | "divergent" | "unreadable" | "unavailable";
 
@@ -70,11 +76,20 @@ const instancesOf = (shapes: readonly WorkplaneShape[], link: string) => linkedI
 
 export function planLinked(
   shapes: readonly WorkplaneShape[],
-  operation: Extract<LinkedOperation, { kind: "insert" | "relink" | "update" }>,
+  operation: Extract<LinkedOperation, { kind: "insert" | "relink" | "update" | "convert" }>,
   version: PublishedVersion,
-  at: { masterId: string; mode: UpdateMode; memory: UpdateMemory; confirmed?: readonly ProtectedInstance[]; onConflict?: ConflictChoice },
+  at: { masterId: string; mode: UpdateMode; memory: UpdateMemory; confirmed?: readonly ProtectedInstance[]; onConflict?: ConflictChoice; conversion?: { expected: { id: string; fingerprint: string }; notes: readonly WorkplaneNote[]; tapeShapeIds: ReadonlySet<string> } },
 ): LinkedPlan {
   const { masterId, confirmed, onConflict } = at;
+  if (operation.kind === "convert") {
+    if (!at.conversion || at.conversion.expected.id !== operation.groupId) return refusal("stale");
+    const result = convertGroup(shapes, at.conversion.notes, { expected: at.conversion.expected, version, masterId, tapeShapeIds: at.conversion.tapeShapeIds });
+    if ("refused" in result) {
+      if (result.refused === "ineligible") return refusal("ineligible", { problem: result.problem ?? "bundle-frame" });
+      return refusal(result.refused);
+    }
+    return { outcome: "apply", shapes: result.shapes, change: { moves: [] }, link: result.link, ids: [result.id], notes: result.notes, select: result.select };
+  }
   if (operation.kind === "insert") {
     const result = insertLinked(shapes, { version, link: operation.existingLink, onConflict, confirmed, masterId, name: operation.name, origin: { x: 0, y: 0, z: 0 } });
     if ("refused" in result) return commandRefusal(result.refused);
@@ -124,15 +139,15 @@ export function planLinked(
 export type DocumentAt = { readonly store: object; readonly replacements: number };
 
 export class OpenedLinks {
-  private readonly held = new Map<string, { version: PublishedVersion; at: DocumentAt }>();
+  private readonly held = new Map<string, { version: PublishedVersion; at: DocumentAt; sha256?: string }>();
 
   private drop(now: DocumentAt) {
     for (const [key, { at }] of this.held) if (at.store !== now.store || at.replacements !== now.replacements) this.held.delete(key);
   }
 
   /** `at` is the document the file was asked for; `now` the one there is when its reading has finished. */
-  put(requestId: string, version: PublishedVersion, at: DocumentAt, now: DocumentAt = at) {
-    this.held.set(requestId, { version, at });
+  put(requestId: string, version: PublishedVersion, at: DocumentAt, now: DocumentAt = at, sha256?: string) {
+    this.held.set(requestId, { version, at, sha256 });
     this.drop(now);
     while (this.held.size > MAX_OPENED_LINKS) this.held.delete(this.held.keys().next().value!);
   }
@@ -141,6 +156,11 @@ export class OpenedLinks {
   get(requestId: string, now: DocumentAt): PublishedVersion | null {
     this.drop(now);
     return this.held.get(requestId)?.version ?? null;
+  }
+
+  /** The SHA-256 of the bytes the page read for this opened file, when it took it. */
+  sha256(requestId: string): string | undefined {
+    return this.held.get(requestId)?.sha256;
   }
 
   release(requestId: string) {

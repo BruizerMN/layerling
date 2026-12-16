@@ -28,7 +28,9 @@ import { readDesignView, readSavedViews, SAVED_VIEW_KEYS } from "@/lib/designVie
 import { readCornerRulers } from "@/lib/cornerRulerStore";
 import { readTape } from "@/lib/tapeStore";
 import { DocumentRevisionTracker, documentSignature, summarizeShapes, type RevisionState } from "@/lib/host/documentRevision";
-import { NativeSaveError, type NativeSaveApi, type NativePackage } from "@/lib/host/nativeSave";
+import { NativeSaveError, sha256Hex, uploadPackage, type NativeSaveApi, type NativePackage } from "@/lib/host/nativeSave";
+import { handleExtract, type ConversionTicket } from "@/lib/lso/convertHost";
+import { conversionProblem, locateGroup } from "@/lib/lso/convert";
 import type { SavePhase } from "@/lib/host/hostProtocol";
 import { subscribeTransientStore } from "@/lib/host/transientProject";
 import * as THREE from "three";
@@ -15966,6 +15968,13 @@ export function LayerlingEditor({
   const compilingOlder = useRef(new Map<string, AbortController>()).current;
   /** Package Project reads and copies that are still going, by the host's request. */
   const packaging = useRef(new Map<string, AbortController>()).current;
+  /** Conversions of a group to a linked object: the extractions still going, and the tickets of those done and not yet replaced. */
+  const extracting = useRef(new Map<string, AbortController>()).current;
+  const conversions = useRef(new Map<string, ConversionTicket>()).current;
+  const tapeShapeIds = useCallback((): ReadonlySet<string> => {
+    const tape = readTape(projectInfoRef.current.projectId);
+    return new Set([...(tape?.points ?? []).flatMap((point) => (point.attachment ? [point.attachment.shapeId] : [])), ...(tape?.segments ?? []).flatMap((segment) => (segment.edge ? [segment.edge.shapeId] : []))]);
+  }, []);
   useEffect(() => forgetLinkStatuses, []);
   // What is said about a link (the Inspector's note) is not in the document, so a change of its status draws again by itself.
   const [, setLinkWarningRound] = useState(0);
@@ -15997,6 +16006,46 @@ export function LayerlingEditor({
       linkStateRef.current = { ...state, hints: { ...state.hints, [link]: hint }, chosen: byPerson ? { ...state.chosen, [link]: hint } : state.chosen };
     };
     return subscribeNativeUiEvents((event) => {
+      if (event.type === "linked.extractCancel") {
+        // Calls off an extraction: one still going stops and answers nothing, and one that has already answered is withdrawn, so it cannot be applied.
+        extracting.get(event.payload.requestId)?.abort();
+        conversions.delete(event.payload.requestId);
+        return;
+      }
+      if (event.type === "linked.extract") {
+        const { documentId: windowId, ...request } = event.payload;
+        const stop = new AbortController();
+        extracting.get(request.requestId)?.abort();
+        extracting.set(request.requestId, stop);
+        const deps = {
+          snapshot: () => { const saved = documentStore.getSnapshot(); return { shapes: saved.shapes, notes: saved.notes, assets: saved.assets, workspace: saved.workspace, snapGrid: saved.snapGrid, store: documentStore, replacements: documentStore.replacements }; },
+          tapeShapeIds,
+          busy: () => {
+            const current = designInsertRef.current;
+            if (current.presentation) return "Presentation Mode is on. Leave it and try again";
+            if (current.sketch) return "Sketch mode is active. Switch to the 3D editor and try again";
+            if (historyViewStateRef.current) return t("status.historyViewBlocksEdits");
+            if (openGroupsRef.current.length > 0) return groupEditingMessage("save");
+            return null;
+          },
+          linkState: () => ({ hints: linkStateRef.current.hints, updateMode: linkStateRef.current.updateMode, masterId: linkStateRef.current.masterId }),
+          compile: (shapes: WorkplaneShape[], options: { signal: AbortSignal; budgetMs: number; onProgress: (done: number, total: number) => void }) =>
+            compileOwnPublication(shapes, publicationBuilder, { signal: options.signal, budgetMs: options.budgetMs, onProgress: options.onProgress, spawn: typeof Worker === "undefined" ? undefined : spawnPublicationWorker }),
+          write: (input: Record<string, unknown>) => exportLylProject({ writerVersion: nativeWriterVersion(), history: [editorHistoryEntry(input.shapes as WorkplaneShape[], [], (input.notes as WorkplaneNote[]) ?? [])], historyIndex: 0, ...input } as never),
+          upload: (bytes: Uint8Array, token: string, signal: AbortSignal) => uploadPackage(bytes, { token, signal }),
+          sha256: sha256Hex,
+          now: () => Date.now(),
+        };
+        void handleExtract(request, deps, (type, payload) => void getHostBridge()?.sendUi(type, { ...payload, documentId: windowId }), stop.signal)
+          .then((ticket) => {
+            if (!ticket || stop.signal.aborted) return;
+            conversions.set(request.requestId, ticket);
+            // A host that never applies or cancels does not grow this without end.
+            while (conversions.size > 16) conversions.delete(conversions.keys().next().value!);
+          })
+          .finally(() => { if (extracting.get(request.requestId) === stop) extracting.delete(request.requestId); });
+        return;
+      }
       if (event.type === "linked.packageCancel") {
         // Calls off the read, the packing or the upload of that request: nothing more is done for it and it gets no answer.
         packaging.get(event.payload.requestId)?.abort();
@@ -16034,6 +16083,8 @@ export function LayerlingEditor({
         void (async () => {
           try {
             const bytes = await fetchDocumentBytes(file);
+            // What was read, for a conversion to compare with what it wrote.
+            const digest = await sha256Hex(bytes);
             const content = await readLinkedFile(bytes);
             if (stop?.signal.aborted) return;
             if (content.status !== "ok" && compile && stop) {
@@ -16042,7 +16093,7 @@ export function LayerlingEditor({
                 const made = await compileOlderFile(bytes, { builder: publicationBuilder, spawn: typeof Worker === "undefined" ? undefined : spawnPublicationWorker, budgetMs: compile.budgetMs, signal: stop.signal, onProgress: (done, total) => send("linked.progress", { done, total }) });
                 if (stop.signal.aborted) return;
                 if (made.status === "ok") {
-                  session.opened.put(requestId, made.version, askedFor, { store: documentStore, replacements: documentStore.replacements });
+                  session.opened.put(requestId, made.version, askedFor, { store: documentStore, replacements: documentStore.replacements }, digest);
                   return send("linked.opened", { status: "ok", compiled: true, source: openedSource(made.version) });
                 }
                 return send("linked.opened", { status: "unavailable", reason: made.reason, source: { sourceDocumentId: made.documentId ?? content.documentId, revisionId: made.revisionId ?? content.revisionId } });
@@ -16051,7 +16102,7 @@ export function LayerlingEditor({
               }
             }
             if (content.status !== "ok") return send("linked.opened", { status: "unavailable", source: { sourceDocumentId: content.documentId, revisionId: content.revisionId } });
-            session.opened.put(requestId, content.version, askedFor, { store: documentStore, replacements: documentStore.replacements });
+            session.opened.put(requestId, content.version, askedFor, { store: documentStore, replacements: documentStore.replacements }, digest);
             send("linked.opened", { status: "ok", source: openedSource(content.version) });
           } catch {
             if (!stop?.signal.aborted) send("linked.opened", { status: "unreadable" });
@@ -16084,13 +16135,26 @@ export function LayerlingEditor({
       const version = session.opened.get(opened!, { store: documentStore, replacements: documentStore.replacements });
       if (!version) return refuse("stale");
       let plan: LinkedPlan | null = null;
+      const ticket = operation.kind === "convert" ? conversions.get(operation.extract) : undefined;
+      if (operation.kind === "convert") {
+        // What was written for the group is what the host opened (the very bytes, not only the same identity and surfaces), nothing was replaced since
+        // (open, revert, recovery), and the file is the document this extraction made.
+        if (!ticket || ticket.store !== documentStore || ticket.replacements !== documentStore.replacements) return refuse("stale");
+        if (version.documentId !== ticket.documentId || version.publishedContentHash !== ticket.publishedContentHash || session.opened.sha256(opened!) !== ticket.sha256) return refuse("changed");
+      }
       const written = editShapes("Linked object", (shapesNow) => {
         plan = planLinked(shapesNow, operation, version, {
           masterId: linkStateRef.current.masterId ?? "", mode: linkStateRef.current.updateMode, memory: session.memory, confirmed, onConflict,
+          conversion: ticket ? { expected: { id: ticket.id, fingerprint: ticket.fingerprint }, notes: notesRef.current, tapeShapeIds: tapeShapeIds() } : undefined,
         });
         if (plan.outcome === "refused") return { refused: "" };
         if (plan.outcome === "unchanged") return null;
-        return { shapes: plan.shapes, linkedChange: plan.change, ...(operation.kind === "insert" ? { selectedIds: plan.ids } : {}) };
+        const planned = plan;
+        return {
+          shapes: plan.shapes, linkedChange: plan.change,
+          ...(operation.kind === "insert" || operation.kind === "convert" ? { selectedIds: operation.kind === "convert" && plan.select ? [plan.select] : plan.ids } : {}),
+          ...(planned.notes ? { notes: () => planned.notes! } : {}),
+        };
       });
       const result = plan as LinkedPlan | null;
       // Never composed: the boundary refused before asking (history view, an editing session it could not close).
@@ -16109,6 +16173,7 @@ export function LayerlingEditor({
       if (written !== "applied") return refuse("refused");
       record();
       if (operation.kind === "update" && !operation.byPerson) session.memory.noteAutomatic(result.link, version);
+      if (operation.kind === "convert") conversions.delete(operation.extract);
       publishLinked();
       send("linked.result", { outcome: "applied", link: result.link, ids: result.ids });
     });
@@ -21690,6 +21755,15 @@ export function LayerlingEditor({
       setProportionLock: (locked) => writeInspectorProportionLock(locked),
       portPresetWithScrewHoles: (id, patch) => objectEnvRef.current?.portPresetWithScrewHoles(id, patch),
       editSketch: (id) => objectEnvRef.current?.editSketch(id),
+      convertToLinked: {
+        problem: (id) => conversionProblem(shapesRef.current, id, tapeShapeIds()),
+        request: (id) => {
+          const shape = locateGroup(shapesRef.current, id)?.group;
+          if (!nativeDocument?.documentId || !shape) return;
+          const links = [...new Set(linkedInstances([shape]).map(({ shape: inside }) => inside.linked!.link))].sort();
+          void getHostBridge()?.sendUi("linked.convertRequested", { documentId: nativeDocument.documentId, groupId: id, name: shape.name ?? "Group", links });
+        },
+      },
       setHullKeepHoles: (id, keepHoles) => objectEnvRef.current?.setHullKeepHoles(id, keepHoles),
       setPositionAtEdge: (atEdge) => {
         writeInspectorCard(typeof window === "undefined" ? null : window.localStorage, "positionAtEdge", atEdge);

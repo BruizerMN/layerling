@@ -114,6 +114,8 @@ export interface InspectorEnv {
   portPresetWithScrewHoles?(id: string, patch: Partial<WorkplaneShape>): void;
   /** Package A: Edit Sketch, for a body made from a sketch (the selected one). */
   editSketch?(id: string): void;
+  /** Convert to Linked Smart Object: why this group cannot be converted now (a code of lso/convert.ts), or null; and the request to the host, which asks for a file and drives the conversion. */
+  convertToLinked?: { problem(id: string): string | null; request(id: string): void };
   /** Package A: a hull keeps its parts' holes open or fills them; the editor builds it again (asynchronously, its own step). */
   setHullKeepHoles?(id: string, keepHoles: boolean): void;
   /** A color the person applied: remember it in the recent colors (the editor's own function). */
@@ -702,6 +704,11 @@ export class InspectorEngine {
       onOpenGroup: () => this.env.openGroup?.(id), onSeparateParts: () => this.env.separateParts?.(id),
     })) push(config, section, false);
     if (shape.sketchProfile && this.env.editSketch) push({ type: "action", id: "editSketch", label: t("inspector.editSketch"), onInvoke: () => this.env.editSketch?.(id) } as ActionRowConfig, "general", frozen);
+    // Convert to Linked Smart Object…: for a group; greyed, with the reason as its hint, when this one cannot be converted.
+    if (shape.groupedShapes?.length && !shape.linked && this.env.convertToLinked) {
+      const problem = this.env.convertToLinked.problem(id);
+      push({ type: "action", id: "convertToLinked", label: t("inspector.convertToLinked"), hint: problem ? t(`convert.problem.${problem}` as MessageKey) : t("inspector.convertToLinkedHint"), disabled: Boolean(problem), onInvoke: () => this.env.convertToLinked?.request(id) } as ActionRowConfig, "group", frozen);
+    }
     if (shape.groupOperation === "hull" && !shape.hole && this.env.setHullKeepHoles) {
       push({ type: "toggle", id: "hullKeepHoles", label: t("inspector.hullKeepHoles"), value: Boolean(shape.hullKeepHoles), hint: t(shape.hullKeepHoles ? "inspector.hullKeepHolesOnHint" : "inspector.hullKeepHolesOffHint"),
         onChange: (keep: boolean) => { this.env.setHullKeepHoles?.(id, keep); box.outcome = { status: "deferred" }; } } as ShapePropertyConfig, "group", frozen);

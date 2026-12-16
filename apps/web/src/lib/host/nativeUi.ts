@@ -107,7 +107,7 @@ export function publishSettingsState(payload: { workspace: Record<string, unknow
   void bridge.sendUi("settings.state", { documentId, ...payload });
 }
 
-type UiEvent = Extract<HostEvent, { type: "ui.command" | "settings.apply" | "settings.watch" | "designInsert.insert" | "linked.open" | "linked.release" | "linked.apply" | "linked.setUpdateMode" | "linked.state" | "linked.packageRead" | "linked.packageCopy" | "linked.packageCancel" }>;
+type UiEvent = Extract<HostEvent, { type: "ui.command" | "settings.apply" | "settings.watch" | "designInsert.insert" | "linked.open" | "linked.release" | "linked.apply" | "linked.setUpdateMode" | "linked.state" | "linked.packageRead" | "linked.packageCopy" | "linked.packageCancel" | "linked.extract" | "linked.extractCancel" }>;
 
 /** Subscribes to the host's ui events for as long as the page lives, also when the bridge appears after the subscription. */
 export function subscribeNativeUiEvents(listener: (event: UiEvent) => void): () => void {

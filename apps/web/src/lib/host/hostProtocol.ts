@@ -336,7 +336,7 @@ export interface DesignInsertResultRequest {
 export interface LinkedRequest {
   id: string;
   session: string;
-  type: "linked.opened" | "linked.progress" | "linked.result" | "linked.needed" | "linked.packageReferences" | "linked.packageCopied";
+  type: "linked.opened" | "linked.progress" | "linked.result" | "linked.needed" | "linked.packageReferences" | "linked.packageCopied" | "linked.extracted" | "linked.convertRequested";
   protocol: number;
   payload: { documentId: string } & Record<string, unknown>;
 }
@@ -558,6 +558,8 @@ export type HostEvent =
   | { session: string; protocol: number; id: string; type: "linked.apply"; payload: { documentId: string; requestId: string; operation: LinkedOperation; opened?: string; confirmed?: ProtectedInstance[]; onConflict?: ConflictChoice } }
   | { session: string; protocol: number; id: string; type: "linked.setUpdateMode"; payload: { documentId: string; requestId: string; mode: "automatic" | "manual" } }
   /** Package Project: one saved document at a time; the open document is not involved (lso/packageHost.ts). */
+  | { session: string; protocol: number; id: string; type: "linked.extract"; payload: { documentId: string; requestId: string; groupId: string; uploadToken: string; fileIdentity: FileIdentity; fileName?: string; destination?: { absolutePath?: string }; linkHints?: LinkHints } }
+  | { session: string; protocol: number; id: string; type: "linked.extractCancel"; payload: { documentId: string; requestId: string } }
   | { session: string; protocol: number; id: string; type: "linked.packageCancel"; payload: { documentId: string; requestId: string } }
   | { session: string; protocol: number; id: string; type: "linked.packageRead"; payload: { documentId: string; requestId: string; file: FileDocumentDescriptor } }
   | { session: string; protocol: number; id: string; type: "linked.packageCopy"; payload: { documentId: string; requestId: string; file: FileDocumentDescriptor; plan: PackageCopyPlan; saveId: string; uploadToken: string } }
@@ -621,6 +623,7 @@ function parseLinkedOperation(value: unknown): LinkedOperation | null {
   if (hint === null || (existingLink !== undefined && !isLinkKey(existingLink))) return null;
   const known = { ...(existingLink ? { existingLink } : {}), ...(hint ? { hint } : {}) };
   if (kind === "insert") return isText(value.name) ? { kind, name: value.name.slice(0, 200), ...known } : null;
+  if (kind === "convert") return isText(value.groupId) && isText(value.extract) ? { kind, groupId: value.groupId, extract: value.extract, ...(hint ? { hint } : {}) } : null;
   if (!isLinkKey(link)) return null;
   if (kind === "relink") return ids === undefined || (isTexts(ids) && ids.length > 0) ? { kind, link, ...(ids ? { ids } : {}), ...known } : null;
   if (kind === "locate" || kind === "repairHint") return hint ? { kind, link, hint } : null;
@@ -630,7 +633,7 @@ function parseLinkedOperation(value: unknown): LinkedOperation | null {
   return { kind, link, showing: [...showing].sort(), sourceRevisionId, byPerson, establishedSource, descends, ...(incomplete === true ? { incomplete } : {}), ...(hint ? { hint } : {}) };
 }
 
-type LinkedEventType = "linked.open" | "linked.release" | "linked.apply" | "linked.setUpdateMode" | "linked.state" | "linked.packageRead" | "linked.packageCopy" | "linked.packageCancel";
+type LinkedEventType = "linked.open" | "linked.release" | "linked.apply" | "linked.setUpdateMode" | "linked.state" | "linked.packageRead" | "linked.packageCopy" | "linked.packageCancel" | "linked.extract" | "linked.extractCancel";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const HASH = /^[0-9a-f]{64}$/;
@@ -668,7 +671,15 @@ function parseLinkedEvent(type: string, payload: Record<string, unknown>): { typ
     const { saveId, uploadToken } = payload;
     return plan && isText(saveId) && isText(uploadToken) ? { type, payload: { documentId, requestId, file, plan, saveId, uploadToken } } : bad;
   }
-  if (type === "linked.release" || type === "linked.packageCancel") return { type, payload: { documentId, requestId } };
+  if (type === "linked.extract") {
+    const { groupId, uploadToken, fileName, destination } = payload;
+    const identity = parseFileIdentity(payload.fileIdentity);
+    const place = destination === undefined ? undefined : isRecord(destination) && (destination.absolutePath === undefined || (typeof destination.absolutePath === "string" && destination.absolutePath.length <= 16_384)) ? { ...(typeof destination.absolutePath === "string" ? { absolutePath: destination.absolutePath } : {}) } : null;
+    if (!isText(groupId) || !isText(uploadToken) || !identity || (fileName !== undefined && !isText(fileName)) || place === null) return bad;
+    if (payload.linkHints !== undefined && !isRecord(payload.linkHints)) return bad;
+    return { type, payload: { documentId, requestId, groupId, uploadToken, fileIdentity: identity, ...(fileName ? { fileName } : {}), ...(place ? { destination: place } : {}), ...(payload.linkHints ? { linkHints: readHints(payload.linkHints) } : {}) } };
+  }
+  if (type === "linked.release" || type === "linked.packageCancel" || type === "linked.extractCancel") return { type, payload: { documentId, requestId } };
   if (type === "linked.setUpdateMode") {
     const { mode } = payload;
     return mode === "automatic" || mode === "manual" ? { type, payload: { documentId, requestId, mode } } : bad;
