@@ -10,12 +10,16 @@ import { PackageRefused, packagedCopy, packageReferences, type PackagePlan } fro
 /** The largest document taken or written: the reader's own limit for a package. */
 export const PACKAGE_MAX_BYTES = 512 * 1024 * 1024;
 
+type WireDependency = { sourceDocumentId: string; designContentHash: string; publishedContentHash: string; newDocumentId: string };
+type WireTarget = { newDocumentId: string; newRevisionId: string; relativePath: string; dependencies?: WireDependency[] };
+
 /** `PackagePlan` as the host sends it: a file's identity is never called `documentId` on the wire. */
 export type PackageCopyPlan = {
   newDocumentId: string;
   newRevisionId: string;
-  references: Record<string, { newDocumentId: string; newRevisionId: string; relativePath: string }>;
-  dependencies?: { sourceDocumentId: string; designContentHash: string; publishedContentHash: string; newDocumentId: string }[];
+  references: Record<string, WireTarget>;
+  links?: Record<string, WireTarget>;
+  dependencies?: WireDependency[];
 };
 
 export type PackageEvent =
@@ -24,11 +28,14 @@ export type PackageEvent =
 
 type Send = (type: "linked.packageReferences" | "linked.packageCopied", payload: Record<string, unknown>) => void;
 
+const dependenciesFrom = (entries: WireDependency[] | undefined) => entries?.map((entry) => ({ documentId: entry.sourceDocumentId, designContentHash: entry.designContentHash, publishedContentHash: entry.publishedContentHash, becomes: entry.newDocumentId }));
+const targetsFrom = (targets: Record<string, WireTarget>) => Object.fromEntries(Object.entries(targets).map(([key, to]) => [key, { documentId: to.newDocumentId, revisionId: to.newRevisionId, relativePath: to.relativePath, ...(to.dependencies ? { dependencies: dependenciesFrom(to.dependencies) } : {}) }]));
 const planOf = (plan: PackageCopyPlan): PackagePlan => ({
   documentId: plan.newDocumentId,
   revisionId: plan.newRevisionId,
-  references: Object.fromEntries(Object.entries(plan.references).map(([key, to]) => [key, { documentId: to.newDocumentId, revisionId: to.newRevisionId, relativePath: to.relativePath }])),
-  dependencies: plan.dependencies?.map((entry) => ({ documentId: entry.sourceDocumentId, designContentHash: entry.designContentHash, publishedContentHash: entry.publishedContentHash, becomes: entry.newDocumentId })),
+  references: targetsFrom(plan.references),
+  ...(plan.links ? { links: targetsFrom(plan.links) } : {}),
+  dependencies: dependenciesFrom(plan.dependencies),
 });
 
 async function read(file: FileDocumentDescriptor, fetchImpl?: typeof fetch, signal?: AbortSignal) {

@@ -639,11 +639,13 @@ const isUuid = (value: unknown): value is string => typeof value === "string" &&
 /** Bounded: at most 1,000 linked versions and 10,000 dependencies in one document. */
 function parsePackagePlan(value: unknown): PackageCopyPlan | null {
   if (!isRecord(value) || !isUuid(value.newDocumentId) || !isUuid(value.newRevisionId) || !isRecord(value.references)) return null;
-  const references = Object.entries(value.references);
-  if (references.length > 1000 || !references.every(([key, to]) => key.length <= 64 && isRecord(to) && isUuid(to.newDocumentId) && isUuid(to.newRevisionId) && isText(to.relativePath) && to.relativePath.length <= 1024)) return null;
-  const { dependencies } = value;
-  if (dependencies !== undefined && !(Array.isArray(dependencies) && dependencies.length <= 10_000 && dependencies.every((entry) => isRecord(entry) && isUuid(entry.sourceDocumentId) && isUuid(entry.newDocumentId)
-    && typeof entry.designContentHash === "string" && HASH.test(entry.designContentHash) && typeof entry.publishedContentHash === "string" && HASH.test(entry.publishedContentHash)))) return null;
+  const areDependencies = (list: unknown) => list === undefined || (Array.isArray(list) && list.length <= 10_000 && list.every((entry) => isRecord(entry) && isUuid(entry.sourceDocumentId) && isUuid(entry.newDocumentId)
+    && typeof entry.designContentHash === "string" && HASH.test(entry.designContentHash) && typeof entry.publishedContentHash === "string" && HASH.test(entry.publishedContentHash)));
+  const areTargets = (targets: Record<string, unknown>, limit: number, isKey: (key: string) => boolean) => Object.keys(targets).length <= limit
+    && Object.entries(targets).every(([key, to]) => isKey(key) && isRecord(to) && isUuid(to.newDocumentId) && isUuid(to.newRevisionId) && isText(to.relativePath) && to.relativePath.length <= 1024 && areDependencies(to.dependencies));
+  if (!areTargets(value.references, 1000, (key) => key.length <= 64)) return null;
+  if (value.links !== undefined && !(isRecord(value.links) && areTargets(value.links, 10_000, isLinkKey))) return null;
+  if (!areDependencies(value.dependencies)) return null;
   return value as unknown as PackageCopyPlan;
 }
 

@@ -7,6 +7,7 @@
  * (the hashes leave identity and location out by definition).
  */
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
+import { sha256Hex } from "@/lib/host/nativeSave";
 import { importLylProject } from "@/lib/lylProject";
 import { lacksGeometry } from "@/lib/lso/condition";
 import { PUBLICATION_PATHS } from "@/lib/lso/stored";
@@ -28,15 +29,29 @@ export type PackageReference = {
   links: { link: string; hint: Record<string, string> }[];
 };
 
-export type PackagedTarget = { documentId: string; revisionId: string; relativePath: string };
+/** What one dependency, named as the original document records it, is in the package. Several entries for one dependency: it is several packaged documents. */
+export type PackagedDependency = { documentId: string; designContentHash: string; publishedContentHash: string; becomes: string };
+
+export type PackagedTarget = {
+  documentId: string;
+  revisionId: string;
+  relativePath: string;
+  /** What this packaged document's own dependencies are, where that differs from what the plan says for the whole copy. */
+  dependencies?: PackagedDependency[];
+};
 
 export type PackagePlan = {
   documentId: string;
   revisionId: string;
-  /** By `PackageReference.key`: every reference of the document. */
+  /** By `PackageReference.key`: the packaged document of every link that shows this version and is not named in `links`. */
   references: Record<string, PackagedTarget>;
+  /**
+   * By link key: the packaged document of that one link. Two files can hold the very same saved version (a duplicate that
+   * has not been edited), and then their links show one version; each still becomes a packaged document of its own.
+   */
+  links?: Record<string, PackagedTarget>;
   /** What the dependencies of those versions become, for the ones that are not themselves referred to directly. */
-  dependencies?: { documentId: string; designContentHash: string; publishedContentHash: string; becomes: string }[];
+  dependencies?: PackagedDependency[];
 };
 
 export class PackageRefused extends Error {}
@@ -88,34 +103,72 @@ export async function packageReferences(bytes: Uint8Array): Promise<{ documentId
 const dependencyKey = (entry: { documentId: string; designContentHash: string; publishedContentHash: string }) =>
   `${entry.documentId} ${entry.designContentHash} ${entry.publishedContentHash}`;
 
+const addTo = (map: Map<string, Set<string>>, key: string, id: string) => void map.set(key, (map.get(key) ?? new Set()).add(id));
+
+/** Each dependency once, in the order a document records its own. */
+const eachOnce = (dependencies: readonly Dependency[]): Dependency[] => {
+  const seen = new Map(dependencies.map((entry) => [dependencyKey(entry), entry]));
+  return [...seen].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, entry]) => entry);
+};
+
 export async function packagedCopy(bytes: Uint8Array, plan: PackagePlan): Promise<Uint8Array> {
   const { files, document } = await open(bytes);
   const versions = (document.linkedVersions ?? {}) as Record<string, Json>;
   // A package is meant to be whole (brief §17): a linked shape that was never published is not packaged.
   if (Object.values(versions).some((version) => lacksGeometry(version as Pick<VersionRecord, "bodies">))) throw new PackageRefused("Part of a linked object's shape was never published; save its source and update the link first");
-  const becomes = new Map<string, string>();
-  for (const entry of plan.dependencies ?? []) becomes.set(dependencyKey(entry), entry.becomes);
-  for (const [key, version] of Object.entries(versions)) {
-    const target = plan.references[key];
-    if (!target) throw new PackageRefused(`No packaged document was named for the linked version ${key}`);
-    const { relativePath } = target;
-    if (!relativePath || relativePath.startsWith("/") || relativePath.split("/").includes("..")) throw new PackageRefused(`'${relativePath}' is not a path inside the package`);
-    becomes.set(dependencyKey(version as Dependency), target.documentId);
+  const used = linksByVersion(document);
+  const present = new Set([...used.values()].flatMap((links) => [...links]));
+  const perLink = plan.links ?? {};
+  for (const link of Object.keys(perLink)) if (!present.has(link)) throw new PackageRefused(`This document has no link ${link}`);
+
+  // Which packaged documents each version becomes, and which links show each of them. Usually one; more when several files hold the same version.
+  const splits = new Map<string, { target: PackagedTarget; links: string[] }[]>();
+  for (const key of Object.keys(versions)) {
+    const links = [...(used.get(key) ?? [])].sort();
+    const groups = new Map<string, { target: PackagedTarget; links: string[] }>();
+    for (const link of links.length ? links : [null]) {
+      const target = (link !== null ? perLink[link] : undefined) ?? plan.references[key];
+      if (!target) throw new PackageRefused(`No packaged document was named for the linked version ${key}`);
+      const { relativePath } = target;
+      if (!relativePath || relativePath.startsWith("/") || relativePath.split("/").includes("..")) throw new PackageRefused(`'${relativePath}' is not a path inside the package`);
+      const group = groups.get(target.documentId) ?? { target, links: [] };
+      if (group.target.relativePath !== relativePath || group.target.revisionId !== target.revisionId) throw new PackageRefused(`Two different places were named for the packaged document ${target.documentId}`);
+      if (link !== null) group.links.push(link);
+      groups.set(target.documentId, group);
+    }
+    splits.set(key, [...groups.values()]);
   }
-  const mapped = (dependencies: Dependency[]) => dependencies.map((entry) => {
-    const documentId = becomes.get(dependencyKey(entry));
-    if (!documentId) throw new PackageRefused(`Nothing was said about the linked document ${entry.documentId} further down`);
-    return { ...entry, documentId };
-  });
+
+  const becomes = new Map<string, Set<string>>();
+  for (const entry of plan.dependencies ?? []) addTo(becomes, dependencyKey(entry), entry.becomes);
+  for (const [key, groups] of splits) for (const { target } of groups) addTo(becomes, dependencyKey(versions[key] as Dependency), target.documentId);
+  const mapped = (dependencies: Dependency[], own?: PackagedDependency[]) => {
+    const said = new Map<string, Set<string>>();
+    for (const entry of own ?? []) addTo(said, dependencyKey(entry), entry.becomes);
+    return eachOnce(dependencies.flatMap((entry) => {
+      const ids = said.get(dependencyKey(entry)) ?? becomes.get(dependencyKey(entry));
+      if (!ids) throw new PackageRefused(`Nothing was said about the linked document ${entry.documentId} further down`);
+      return [...ids].map((documentId) => ({ ...entry, documentId }));
+    }));
+  };
 
   const links: Record<string, Json> = {};
-  for (const [key, used] of linksByVersion(document)) {
-    for (const link of used) links[link] = { documentId: plan.references[key].documentId, relativePath: plan.references[key].relativePath };
-  }
-  for (const [key, version] of Object.entries(versions)) {
-    const target = plan.references[key];
-    // The packaged document is a new saved state: what descends from it starts there.
-    versions[key] = { ...version, documentId: target.documentId, revisionId: target.revisionId, ancestors: [], dependencies: mapped(version.dependencies) };
+  const published: Dependency[] = [];
+  for (const [key, groups] of splits) {
+    const original = versions[key];
+    for (const [index, { target, links: showing }] of groups.entries()) {
+      // The packaged document is a new saved state: what descends from it starts there.
+      const version: Json = { ...original, documentId: target.documentId, revisionId: target.revisionId, ancestors: [], dependencies: mapped(original.dependencies, target.dependencies) };
+      // A second packaged document of one version is a second entry in the table, shown by its own links. The surfaces are shared.
+      const own = index === 0 ? key : `v-${(await sha256Hex(strToU8(JSON.stringify(version)))).slice(0, 32)}`;
+      versions[own] = version;
+      for (const link of showing) links[link] = { documentId: target.documentId, relativePath: target.relativePath };
+      if (own !== key) {
+        for (const node of document.states[0].nodes as Json[]) if (node.definition.linkedVersion === key && showing.includes(node.definition.linkKey)) node.definition.linkedVersion = own;
+      }
+      const { designContentHash, publishedContentHash } = version as unknown as Dependency;
+      published.push({ documentId: target.documentId, designContentHash, publishedContentHash }, ...(version.dependencies as Dependency[]));
+    }
   }
   document.documentId = plan.documentId;
   document.revisionId = plan.revisionId;
@@ -128,7 +181,7 @@ export async function packagedCopy(bytes: Uint8Array, plan: PackagePlan): Promis
   const manifestBytes = files[PUBLICATION_PATHS.manifest];
   if (manifestBytes) {
     const manifest = JSON.parse(strFromU8(manifestBytes)) as Json;
-    files[PUBLICATION_PATHS.manifest] = strToU8(JSON.stringify({ ...manifest, documentId: plan.documentId, revisionId: plan.revisionId, ancestors: [], dependencies: mapped(manifest.dependencies) }));
+    files[PUBLICATION_PATHS.manifest] = strToU8(JSON.stringify({ ...manifest, documentId: plan.documentId, revisionId: plan.revisionId, ancestors: [], dependencies: eachOnce(published) }));
   }
   return zipSync(Object.fromEntries(Object.entries(files).sort(([a], [b]) => a.localeCompare(b))));
 }
