@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { groupPartAxes, quaternionForShape, rotationFromQuaternion } from "@/lib/editorBooleans";
+import { groupPartAxes, quaternionForShape, restoreGroupedChildren, rotationFromQuaternion } from "@/lib/editorBooleans";
 import { localGroupBounds } from "@/lib/editorMeshCore";
 import { groupedContentScale, groupedPartSizeScale } from "@/lib/groupScale";
 import { displayShapeName } from "@/lib/shapeCatalog";
@@ -157,6 +157,41 @@ export type PosePlan =
 const same = (a: WorkplaneShape, b: WorkplaneShape) => JSON.stringify(canonicalizeShape({ ...a, locked: false })) === JSON.stringify(canonicalizeShape({ ...b, locked: false }));
 const refuse = (problem: GroupFinishProblem): PosePlan => ({ kind: "refuse", message: groupFinishProblemMessage(problem) });
 
+/** Millimetres: the verification tolerance of a round trip (decision D2). It is a test of the check, never a tolerance of the stored geometry. */
+export const ROUND_TRIP_TOLERANCE_MM = 0.01;
+const SPATIAL_KEYS = new Set(["x", "z", "elevation", "width", "depth", "height"]);
+const SET_BY_FRAME = new Set(["id", "size", "hidden", "hole", "rotation", "rotationX", "rotationZ", "mirrorX", "mirrorY", "mirrorZ"]);
+const sameValue = (a: unknown, b: unknown): boolean => {
+  if (typeof a === "number" && typeof b === "number") return Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(a), Math.abs(b));
+  if (a === b) return true;
+  if (a && b && typeof a === "object" && typeof b === "object") {
+    const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+    return [...keys].every((key) => sameValue((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
+  }
+  return false;
+};
+/**
+ * Whether `local` (a world part taken into the group's own frame) comes back as the world part through the group's forward restore, which is what opening the rebuilt group will do: null when it does, otherwise what
+ * differs (a field name, or "position"). The pose is applied again to the part exactly as `restoreGroupedChildren` applies it; the rotation is judged separately by the storage check.
+ */
+export function roundTripMismatch(group: WorkplaneShape, world: WorkplaneShape, local: WorkplaneShape): string | null {
+  // The group's own stretch (from ALL its parts) is handed in as the placement: the group's size against the bounds of this one part would be another stretch.
+  const { S } = frameOf(group);
+  const placement = { center: [local.x * S[0], ((local.elevation ?? 0) + local.height / 2) * S[1], local.z * S[2]] as [number, number, number], stretch: S };
+  const [back] = restoreGroupedChildren({ ...group, hole: false, hidden: false, groupedShapes: [local] }, [placement], { keepPartVisibility: true });
+  if (!back) return "nothing came back";
+  const target = canonicalizeShape(world) as unknown as Record<string, unknown>, got = back as unknown as Record<string, unknown>;
+  for (const key of SPATIAL_KEYS) {
+    if (Math.abs(Number(got[key] ?? 0) - Number(target[key] ?? 0)) > ROUND_TRIP_TOLERANCE_MM) return key === "x" || key === "z" || key === "elevation" ? "position" : "size";
+  }
+  const keys = new Set([...Object.keys(target), ...Object.keys(got)]);
+  for (const key of keys) {
+    if (SPATIAL_KEYS.has(key) || SET_BY_FRAME.has(key)) continue;
+    if (!sameValue(target[key], got[key])) return key;
+  }
+  return null;
+}
+
 /**
  * Decides how a finished session of `original` is rebuilt. `parts` are the session's world parts now, `opened` the world parts as the session began (same order as the original's parts).
  * Order of checks: no pose (Build 0126 path); nothing changed (the original comes back); the group's own operation and features; then every changed or new part, in order: kind and
@@ -181,7 +216,11 @@ export function planPoseRebuild(original: WorkplaneShape, parts: readonly Workpl
     const name = displayShapeName(world);
     const feature = unsupportedPartFeature(world);
     if (feature) return refuse({ kind: "unsupportedFeature", group, part: name, feature });
-    if (!SUPPORTED_KINDS.has(world.kind) && !world.groupedShapes?.length) {
+    // Stage C (052): a kind is accepted without a list when the group's pose is rigid (turned and/or mirrored, not stretched): the group is then rebuilt around the part with no stretch to
+    // act on its own parameters, and the part is VERIFIED by putting it back through the group's own forward restore (`roundTripMismatch`). A stretched group keeps the list: only the kinds
+    // whose shape follows a stretch exactly (box, cylinder/ellipse, sphere, cone, mesh) come out as the part that was shown.
+    const verifiedRigid = !resized && !SUPPORTED_KINDS.has(world.kind) && !world.groupedShapes?.length && world.kind !== "star";
+    if (!SUPPORTED_KINDS.has(world.kind) && !world.groupedShapes?.length && !verifiedRigid) {
       const supportedStar = world.kind === "star" && !resized;
       if (!supportedStar) return resized ? refuse({ kind: "unsupportedKind", group, part: name, kindName: kindLabel(world.kind) }) : refuse({ kind: "unsupportedFeature", group, part: name, feature: `a ${kindLabel(world.kind)}` });
     }
@@ -195,6 +234,10 @@ export function planPoseRebuild(original: WorkplaneShape, parts: readonly Workpl
     }
     // safeguard 2 (rotation storage precision): independent of the shear check
     if (unposed.displacementShare > POSE_DISPLACEMENT_TOLERANCE) return refuse({ kind: "rotationStorage", group, part: name, mm: unposed.displacementMm });
+    if (verifiedRigid) {
+      const mismatch = roundTripMismatch(original, world, unposed.part);
+      if (mismatch) return refuse({ kind: "unsupportedFeature", group, part: name, feature: `a ${kindLabel(world.kind)} (${mismatch})` });
+    }
     local.push(unposed.part);
   }
   return { kind: "preserve", local, verbatim };
