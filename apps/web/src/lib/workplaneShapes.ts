@@ -33,17 +33,18 @@ export function normalizeDegrees(value: number) {
   return ((value % 360) + 360) % 360;
 }
 
+/**
+ * An angle as it is stored: 0 to 360, rounded to `precision` decimals. Only what rounds to zero is zero. There is no snapping
+ * here: this runs on every object on create, edit and load, and on the combined turn of a part in a turned group, so a
+ * threshold here moves geometry (a 1 m wall at 0.4 degrees is 3.5 mm off when straightened). Snapping to zero as a
+ * convenience belongs to the gesture that wants it: see `snappedToZeroAfterDrag`.
+ */
 export function cleanRotationDegrees(value: number, precision = 2) {
   if (!Number.isFinite(value)) {
     return 0;
   }
-  const normalized = normalizeDegrees(value);
-  const rounded = Number(normalized.toFixed(precision));
-  const zeroThreshold = precision <= 2 ? 0.5 : 0.05;
-  if (rounded < zeroThreshold || rounded >= 360 - zeroThreshold || Object.is(rounded, -0)) {
-    return 0;
-  }
-  return rounded;
+  const rounded = Number(normalizeDegrees(value).toFixed(precision));
+  return rounded === 0 || rounded >= 360 ? 0 : rounded;
 }
 
 export function cleanNearZero(value: number, epsilon = 0.005) {

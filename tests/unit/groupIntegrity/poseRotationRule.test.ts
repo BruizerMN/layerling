@@ -6,11 +6,10 @@ import type { WorkplaneShape } from "@/types/layerling";
 import { primitive } from "./support";
 
 /*
- * NOTE (measured): the engine stores a rotation as three Euler angles in degrees, EACH rounded to 0.01 degrees and EACH set to 0 when it lies within 0.5 degrees of a multiple of 360 (`cleanRotationDegrees` via
- * `canonicalizeShape`). A rotation with a large total angle but one small Euler component is therefore distorted too; the displacement check below measures the real effect whatever its cause.
+ * NOTE: the engine stores a rotation as three Euler angles in degrees, each rounded to 0.01 degrees (`cleanRotationDegrees` via `canonicalizeShape`). Until 0.5.2 each was also set to 0 within 0.5 degrees of a multiple
+ * of 360, which is what this rule used to refuse; it is kept as a safeguard on the rounding that remains.
  *
- * Build 0127: the rule that decides whether a changed part's un-posed rotation may be stored (decision Q-A/Q-B, Bill 2026-11-27). The engine stores rotations in degrees rounded to 0.01 degrees and treats angles
- * below 0.5 degrees as 0 (`cleanRotationDegrees`, applied by `canonicalizeShape`). Two different things are measured and kept apart:
+ * Build 0127: the rule that decides whether a changed part's un-posed rotation may be stored (decision Q-A/Q-B). Two different things are measured and kept apart:
  *   - ANGULAR QUANTIZATION: the angle between the exact rotation and the rotation the engine would store;
  *   - GEOMETRIC DISPLACEMENT: how far that moves the part, i.e. the largest distance any corner of the part's box travels, relative to the part's reach (half its diagonal) and in millimetres.
  * The rule (the check a reconstruction applies to every changed or new part): REFUSE when the displacement exceeds ROTATION_STORAGE_TOLERANCE of the part's reach; otherwise store the rotation the engine stores.
@@ -46,7 +45,7 @@ describe("rotation storage rule (angular quantization versus geometric displacem
     const raw = { ...primitive("p", "box"), rotationX: THREE.MathUtils.radToDeg(euler.x), rotation: THREE.MathUtils.radToDeg(euler.y), rotationZ: THREE.MathUtils.radToDeg(euler.z) } as WorkplaneShape;
     expect(quaternionForShape(raw).angleTo(q)).toBeLessThan(1e-12);
   });
-  it("20,000 random rotations and sizes: pure rounding never exceeds the tolerance; a snapped Euler component (a small one beside large ones too) does; residue never does", () => {
+  it("20,000 random rotations and sizes: storing never exceeds the tolerance, small Euler components included", () => {
     const comps = (q: THREE.Quaternion) => { const e = new THREE.Euler().setFromQuaternion(q, "XYZ"); return [e.x, e.y, e.z].map((r) => { const d = ((THREE.MathUtils.radToDeg(r) % 360) + 360) % 360; return Math.min(d, 360 - d); }); };
     let pureWorst = 0, pureQuantWorst = 0, residueWorst = 0, snapRefused = 0, snapPassed = 0, smallestRefusedComp = Infinity, largestPassedComp = 0, largestMm = 0, largeAngleSnapped = 0, n = 0, pure = 0;
     for (let i = 0; i < 20_000; i += 1) {
@@ -64,19 +63,18 @@ describe("rotation storage rule (angular quantization versus geometric displacem
     console.info(`[rotation rule] ${n} samples. PURE ROUNDING (every non-residue Euler component >= 0.51 deg): ${pure} samples, worst angular quantization ${pureQuantWorst.toFixed(5)} deg, worst displacement ${pureWorst.toExponential(2)} of reach (tolerance ${ROTATION_STORAGE_TOLERANCE}). RESIDUE (all components <= 1e-6 deg): worst ${residueWorst.toExponential(2)}. SNAPPED (a component between 1e-6 and 0.51 deg): ${snapRefused} refused (${largeAngleSnapped} of them have a total angle of 0.5 deg or more, i.e. a large rotation with one small Euler component; largest displacement ${largestMm.toFixed(1)} mm), ${snapPassed} passed (largest component passed ${largestPassedComp.toFixed(4)} deg)`);
     expect(pureWorst).toBeLessThanOrEqual(ROTATION_STORAGE_TOLERANCE);
     expect(residueWorst).toBeLessThan(1e-6);
-    expect(snapRefused).toBeGreaterThan(0);
-    expect(largeAngleSnapped).toBeGreaterThan(0);                                          // snapping is not limited to small total angles
-    expect(largestPassedComp).toBeLessThan(0.51);                                          // passes happen when the other components compensate or the part is tiny; the displacement, not the component, decides
+    expect(snapRefused).toBe(0);                                                           // nothing is snapped any more, whether the small angle is alone or beside large ones
+    expect(snapPassed).toBeGreaterThan(0);                                                 // the class with a small component occurs (the test is not vacuous)
   });
-  it("the measured cases of the verification report: 0.2 and 0.4 degrees on a 50 mm part are refused, 0.6 degrees and quarter turns are not", () => {
+  it("the measured cases of the verification report: 0.2 and 0.4 degrees on a 50 mm part are stored as they are, like 0.6 degrees and quarter turns", () => {
     const part = [50, 10, 12] as const;
     const at = (deg: number) => rotationStorageCheck(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), THREE.MathUtils.degToRad(deg)), part);
-    expect(at(0.2).refuse).toBe(true);
-    expect(at(0.4).refuse).toBe(true);
+    expect(at(0.2).refuse).toBe(false);
+    expect(at(0.4).refuse).toBe(false);
     expect(at(0.6).refuse).toBe(false);
     expect(at(90).refuse).toBe(false);
     expect(at(0).refuse).toBe(false);
-    expect(at(0.2).displacementMm).toBeGreaterThan(0.05);
+    expect(at(0.2).displacementMm).toBeLessThan(1e-6);
     console.info(`[rotation rule] 50 x 10 x 12 mm part: 0.2 deg -> quantization ${at(0.2).angularQuantizationDeg.toFixed(3)} deg, displacement ${at(0.2).displacementMm.toFixed(3)} mm (refuse); 0.4 deg -> ${at(0.4).displacementMm.toFixed(3)} mm (refuse); 0.6 deg -> ${at(0.6).displacementMm.toExponential(1)} mm; 12.345678 deg -> quantization ${at(12.345678).angularQuantizationDeg.toFixed(4)} deg, displacement ${at(12.345678).displacementMm.toFixed(4)} mm (accepted)`);
   });
 });

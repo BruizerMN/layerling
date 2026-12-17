@@ -122,7 +122,7 @@ import { boxSnapSpots, measurementMiddle, nearestReferenceOnScreen, type Referen
 import { type PivotPoint } from "@/lib/rotationPivot";
 import { pivotSnapCentre } from "@/lib/pivotSnap";
 import { overhangDownwardLimit } from "@/lib/overhangLimits";
-import { rotatedGeometryShapePatch, rotationPatchFromQuaternion as sharedRotationPatchFromQuaternion, signedDegrees } from "@/lib/geometryRotation";
+import { grabbedAngleLabel, rotatedGeometryShapePatch, rotationPatchFromQuaternion as sharedRotationPatchFromQuaternion, signedDegrees, snappedToZeroAfterDrag } from "@/lib/geometryRotation";
 import type { CadModifierEdge } from "@/lib/cadModifierTypes";
 import { type CadFacePick } from "@/lib/cadFacePick";
 import { disposeCadFacePickMesh } from "@/lib/cadFacePickMesh";
@@ -4956,7 +4956,7 @@ export function WorkplaneViewport({
         setRotationReadout({
           x: event.clientX - renderRect.left + 18,
           y: event.clientY - renderRect.top - 18,
-          text: `${Math.round(rotationValueForAxis(shape, rotationAxis))}°`,
+          text: grabbedAngleLabel(rotationValueForAxis(shape, rotationAxis)),
           angle: 0,
           // The needle starts on the zero, wherever the arrow was grabbed (#1672).
           pointerAngle: rotationNeedleAngle(0),
@@ -5448,7 +5448,10 @@ export function WorkplaneViewport({
       }
       transform.items.forEach((item) => {
         const nextQuaternion = rotationDelta.clone().multiply(item.startQuaternion);
-        const patch: Partial<WorkplaneShape> = rotationPatchFromQuaternion(nextQuaternion);
+        const turned = sharedRotationPatchFromQuaternion(nextQuaternion);
+        const patch: Partial<WorkplaneShape> = transform.items.length === 1 && transform.rotationAxis
+          ? snappedToZeroAfterDrag(turned, item.startShape, transform.rotationAxis)
+          : turned;
         if (transform.customPivot) {
           // Around a chosen pivot the point is precision: snapping the centre
           // to the grid would pull the pipe end off the axis it was set on.
@@ -7626,7 +7629,7 @@ export function WorkplaneViewport({
           setRotationReadout({
             x: event.clientX - rect.left + 18,
             y: event.clientY - rect.top - 18,
-            text: `${Math.round(rotationValueForAxis(shape, rotationAxis))}°`,
+            text: grabbedAngleLabel(rotationValueForAxis(shape, rotationAxis)),
             angle: 0,
             // The needle starts on the zero, wherever the arrow was grabbed (#1672).
           pointerAngle: rotationNeedleAngle(0),

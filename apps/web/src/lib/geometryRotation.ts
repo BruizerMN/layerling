@@ -102,6 +102,29 @@ export function rotationPatchFromQuaternion(quaternion: THREE.Quaternion) {
   };
 }
 
+type TurnPatch = { rotation: number; rotationX: number; rotationZ: number };
+const TURN_FIELD = { x: "rotationX", y: "rotation", z: "rotationZ" } as const;
+
+/**
+ * The convenience of the rotate handle: a body that is turned about one axis only, and is let go within half a degree of
+ * straight, stands straight. Only for that gesture, on one body, and only when the drag changed the angle: an angle that was
+ * typed, or that a body already had, is never rounded away, and bodies turned together stay rigid.
+ */
+export function snappedToZeroAfterDrag(patch: TurnPatch, start: Partial<TurnPatch>, axis: "x" | "y" | "z"): TurnPatch {
+  const field = TURN_FIELD[axis];
+  const value = patch[field];
+  const others = (Object.values(TURN_FIELD) as (keyof TurnPatch)[]).filter((key) => key !== field);
+  if (value === 0 || Math.abs(signedDegrees(value)) >= 0.5) return patch;
+  if (value === cleanRotationDegrees(start[field] ?? 0) || others.some((key) => patch[key] !== 0)) return patch;
+  return { ...patch, [field]: 0 };
+}
+
+/** The angle a rotate handle shows when it is grabbed: whole degrees, except that a small angle is not called 0. */
+export function grabbedAngleLabel(value: number) {
+  const signed = signedDegrees(value);
+  return `${Math.abs(signed) > 0 && Math.abs(signed) < 0.5 ? Number(signed.toFixed(2)) : Math.round(value)}°`;
+}
+
 export function rotatedGeometryShapePatch(
   shape: WorkplaneShape,
   rotationDelta: THREE.Quaternion,

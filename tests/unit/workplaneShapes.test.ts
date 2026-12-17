@@ -67,8 +67,10 @@ describe("workplane shape helpers", () => {
     expect(normalizeDegrees(-90)).toBe(270);
     expect(normalizeDegrees(450)).toBe(90);
     expect(cleanRotationDegrees(Number.NaN)).toBe(0);
-    expect(cleanRotationDegrees(-0.02)).toBe(0);
-    expect(cleanRotationDegrees(359.98)).toBe(0);
+    expect(cleanRotationDegrees(-0.02)).toBe(359.98);
+    expect(cleanRotationDegrees(359.98)).toBe(359.98);
+    expect(cleanRotationDegrees(-0.004)).toBe(0);
+    expect(cleanRotationDegrees(359.996)).toBe(0);
     expect(cleanRotationDegrees(12.347)).toBe(12.35);
   });
 
@@ -201,7 +203,7 @@ describe("workplane shape helpers", () => {
     );
 
     expect(canonical.rotation).toBe(0);
-    expect(canonical.rotationX).toBe(0);
+    expect(canonical.rotationX).toBe(359.9);
     expect(canonical.rotationZ).toBe(45.04);
     expect(canonical.mirrorX).toBeUndefined();
     expect(canonical.mirrorY).toBe(true);
@@ -307,7 +309,7 @@ describe("workplane shape helpers", () => {
     expect(JSON.parse(serializeShapesForSync([shape({ rotation: 359.9, mirrorX: false })]))).toEqual([
       expect.objectContaining({
         id: "box-1",
-        rotation: 0,
+        rotation: 359.9,
         rotationX: 0,
         rotationZ: 0,
       }),

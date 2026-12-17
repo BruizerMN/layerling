@@ -21,7 +21,7 @@ import type { WorkplaneShape } from "@/types/layerling";
  * TWO INDEPENDENT SAFEGUARDS for a changed part (Bill, 2026-11-27); neither substitutes for or overrides the other:
  *  1. GEOMETRIC REPRESENTABILITY (shear): the stretched axes of the part must stay perpendicular, |cos| <= POSE_SHEAR_COSINE. A part that fails it is a parallelepiped, which the engine's part
  *     (a rotation and three sizes) cannot express: refused, however small its displacement looks.
- *  2. ROTATION STORAGE PRECISION: storing the part's rotation (0.01 degrees per Euler angle, small components snapped) may move it by at most POSE_DISPLACEMENT_TOLERANCE of its reach in the WORLD.
+ *  2. ROTATION STORAGE PRECISION: storing the part's rotation (0.01 degrees per Euler angle) may move it by at most POSE_DISPLACEMENT_TOLERANCE of its reach in the WORLD.
  */
 export const POSE_SHEAR_COSINE = 1e-6;
 /** Largest allowed displacement of a changed part from storing its rotation, in the world, as a share of its reach (half its stretched box diagonal): three 0.005 degree rounding errors compose to at most 2.6e-4 rad. */
@@ -44,16 +44,23 @@ export function groupHasPose(group: WorkplaneShape): boolean {
 const resizedAtAll = (S: readonly number[]) => S.some((s) => Math.abs(s - 1) > EPSILON);
 const resizedUnevenly = (S: readonly number[]) => Math.max(...S) - Math.min(...S) > EPSILON * Math.max(...S);
 
+type PartTurn = Partial<Pick<WorkplaneShape, "rotation" | "rotationX" | "rotationZ">>;
+const sameTurn = (a: WorkplaneShape, b: WorkplaneShape) => (a.rotation ?? 0) === (b.rotation ?? 0) && (a.rotationX ?? 0) === (b.rotationX ?? 0) && (a.rotationZ ?? 0) === (b.rotationZ ?? 0)
+  && Boolean(a.mirrorX) === Boolean(b.mirrorX) && Boolean(a.mirrorY) === Boolean(b.mirrorY) && Boolean(a.mirrorZ) === Boolean(b.mirrorZ);
+
 export type Unposed = { part: WorkplaneShape; displacementMm: number; displacementShare: number; shearCos: number };
 
 /**
  * The inverse of `restoreGroupedChildren` for one part: a world part (as the editor shows it while the group is open) back to the part in the group's own content frame, together with
  * what storing it costs in the WORLD (the group's stretch amplifies a local displacement, so the check is made after stretching):
- *  - `displacement*`: the engine stores rotations as three Euler angles rounded to 0.01 degrees, each set to 0 within about 0.505 degrees of a multiple of 360; how far that moves the part;
+ *  - `displacement*`: the engine stores rotations as three Euler angles rounded to 0.01 degrees; how far that moves the part;
+ *
+ * `keep` is the turn the part is stored with, for a part whose turn was not changed in the session. It is used as it is: the world turn is the group's turn and the part's,
+ * combined and stored at 0.01 degrees, so taking the group's turn off again can leave a hundredth of a degree that nobody gave the part.
  *  - `shearCos`: the largest |cos| between two of the part's axes after the group's stretch (0 when they stay perpendicular). A part turned at an angle inside an unevenly stretched group becomes a
  *    parallelepiped; this is the analytic measure of that, independent of the displacement.
  */
-export function unposePart(group: WorkplaneShape, world: WorkplaneShape): Unposed {
+export function unposePart(group: WorkplaneShape, world: WorkplaneShape, keep?: PartTurn): Unposed {
   const { S, Rg, m: [mx, my, mz], C0 } = frameOf(group);
   const [sx, sy, sz] = S;
   const Mref = new THREE.Matrix4().makeScale(mx, my, mz);
@@ -63,8 +70,8 @@ export function unposePart(group: WorkplaneShape, world: WorkplaneShape): Unpose
   // Rw = Rg * Mref * Rc * Mref  =>  Rc = Mref * Rg^-1 * Rw * Mref
   const Rw = new THREE.Matrix4().makeRotationFromQuaternion(quaternionForShape(world));
   const RcM = new THREE.Matrix4().copy(Mref).multiply(new THREE.Matrix4().makeRotationFromQuaternion(Rg.clone().invert())).multiply(Rw).multiply(Mref);
-  const exact = new THREE.Quaternion().setFromRotationMatrix(RcM);
-  const rc = rotationFromQuaternion(exact);
+  const rc = keep ? { rotation: keep.rotation ?? 0, rotationX: keep.rotationX ?? 0, rotationZ: keep.rotationZ ?? 0 } : rotationFromQuaternion(new THREE.Quaternion().setFromRotationMatrix(RcM));
+  const exact = keep ? quaternionForShape({ ...world, ...rc }) : new THREE.Quaternion().setFromRotationMatrix(RcM);
   const probe = { ...world, rotation: rc.rotation, rotationX: rc.rotationX, rotationZ: rc.rotationZ } as WorkplaneShape;
   const ps = groupedPartSizeScale(groupPartAxes(probe), [sx, sy, sz]);
   const width = shapeWidth(world) / ps.width, depth = shapeDepth(world) / ps.depth, height = world.height / ps.height;
@@ -178,7 +185,8 @@ export function planPoseRebuild(original: WorkplaneShape, parts: readonly Workpl
       const supportedStar = world.kind === "star" && !resized;
       if (!supportedStar) return resized ? refuse({ kind: "unsupportedKind", group, part: name, kindName: kindLabel(world.kind) }) : refuse({ kind: "unsupportedFeature", group, part: name, feature: `a ${kindLabel(world.kind)}` });
     }
-    const unposed = unposePart(original, world);
+    const was = byId.get(world.id);
+    const unposed = unposePart(original, world, was !== undefined && sameTurn(opened![was], world) ? originals[was] : undefined);
     // safeguard 1 (representability): the analytic shear threshold; evaluated for every changed part, whatever the stretch, and never relaxed by the displacement tolerance
     if (unposed.shearCos > POSE_SHEAR_COSINE) return refuse({ kind: "skewed", group, part: name });
     if (uneven && shapeHasExtrudeDeform(world)) {

@@ -273,7 +273,7 @@ describe("shape catalog", () => {
       depth: 18,
       height: 20,
       size: 18,
-      rotation: 0,
+      rotation: 359.9,
       locked: false,
       hidden: false,
     });

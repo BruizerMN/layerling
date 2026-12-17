@@ -42,13 +42,13 @@ describe("refusal messages (revised wording)", () => {
     const text = await refusal(G, (p) => movePart(p, "B", { x: 40 }));
     expect(text).toBe(`Cannot finish “Posed”: Group Editing cannot yet keep a star (“B”) exact in a group that has been resized. ${CANCEL}\n${STAYS}`);
   });
-  it("4. rotation that cannot be preserved accurately (revised: the displacement, no 0.5 degree advice)", async () => {
+  it("4. a part turned by 0.2 degrees against its group is kept at that turn (until 0.5.2 it was refused, because storing it straightened it)", async () => {
     const parts = local(); parts[2] = { ...parts[2], rotation: 0 };
-    const G = await posedGroup(parts, { rotation: 33 });                      // no resize: only the storage of the turn matters
-    const text = await refusal(G, (p) => movePart(p, "B", (b) => ({ rotation: (b.rotation ?? 0) + 0.2 })));   // 0.2 degrees relative to the group: snapped to 0 by the engine
-    expect(text).toMatch(/^Cannot finish “Posed”: the current rotation of “B” cannot be preserved accurately when the group is rebuilt\. Its geometry would shift by up to 0\.\d+ mm\.\nAdjust the part's rotation, align it with the group, or cancel Group Editing to restore the original group and discard the changes made during this session\.\n/);
-    expect(text).toContain(STAYS);
-    expect(text).not.toContain("0.5");
+    const G = await posedGroup(parts, { rotation: 33 });
+    const opened = openParts(G);
+    const r = await produce(G, movePart(opened, "B", (b) => ({ rotation: (b.rotation ?? 0) + 0.2 })), opened);
+    expect(r.group, r.failure).toBeTruthy();
+    expect(r.group!.groupedShapes!.find((p) => p.name === "B")!.rotation).toBeCloseTo(0.2, 2);
   });
   it("5. a group type or feature that cannot yet be preserved (revised wording, the type is named)", async () => {
     const G = await posedGroup(local(), { mirrorX: true }, { groupOperation: "loft" });
@@ -118,20 +118,21 @@ describe("SAUD-scale stretch on architectural-size parts", () => {
     const parts = [primitive("Slab", "box", { x: 0, width: 4, depth: 485, height: 99 }), primitive("Post", "box", { x: 0, z: -200, width: 4, depth: 20, height: 99 })];
     const flat = await posedGroup(parts, {});
     const stretched = await posedGroup(parts, { stretch: [39.7, 1, 1] });
-    const turn = (G: WorkplaneShape) => { const w = restoreGroupedChildren(G)[1]; return unposePart(G, { ...w, rotation: (w.rotation ?? 0) + 0.2 }); };   // 0.2 degrees about Y: snapped to 0 by the engine
+    const turn = (G: WorkplaneShape) => { const w = restoreGroupedChildren(G)[1]; return unposePart(G, { ...w, rotation: (w.rotation ?? 0) + 0.204 }); };   // 0.204 degrees about Y: stored as 0.20
     const a = turn(flat), b = turn(stretched);
     expect(a.displacementMm).toBeGreaterThan(0);
     expect(b.displacementMm).toBeGreaterThan(10 * a.displacementMm);                       // amplified by the stretch along X (about 39.7)
-    expect(a.displacementShare).toBeGreaterThan(POSE_DISPLACEMENT_TOLERANCE);              // a 0.2 degree snap is refused even unstretched
+    expect(a.displacementShare).toBeLessThan(POSE_DISPLACEMENT_TOLERANCE);                 // ordinary rounding, unstretched
   });
-  it("a 485 mm part: ordinary 0.01 degree rounding is accepted, a snapped small turn is refused with its size in millimetres", async () => {
+  it("a 485 mm part: ordinary 0.01 degree rounding is accepted, and so is a small turn, at its own angle", async () => {
     const parts = [primitive("Slab", "box", { x: 0, width: 4, depth: 485, height: 99 }), primitive("Post", "box", { x: 0, z: -200, width: 4, depth: 485, height: 99 })];
     const G = await posedGroup(parts, { rotation: 33 });
     const opened = openParts(G);
     const ok = await produce(G, movePart(opened, "Post", (b) => ({ rotation: (b.rotation ?? 0) + 12.345678 })), opened);
     expect(ok.group, ok.failure).toBeTruthy();
-    const bad = await refusal(G, (p) => movePart(p, "Post", (b) => ({ rotation: (b.rotation ?? 0) + 0.2 })));
-    expect(bad).toMatch(/shift by up to 0\.\d+ mm|shift by up to \d+\.\d+ mm/);
+    const small = await produce(G, movePart(opened, "Post", (b) => ({ rotation: (b.rotation ?? 0) + 0.2 })), opened);
+    expect(small.group, small.failure).toBeTruthy();
+    expect(small.group!.groupedShapes!.find((p) => p.name === "Post")!.rotation).toBeCloseTo(0.2, 2);
   });
 });
 

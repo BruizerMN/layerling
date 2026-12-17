@@ -35,7 +35,7 @@ function looseRuleShare(S: [number, number, number], q: THREE.Quaternion, dims: 
   }
   return dist / reach;
 }
-/** The rotation as the engine STORES it: three Euler angles, each rounded to 0.01 degrees and snapped to 0 when within about 0.505 degrees of a multiple of 360. The rebuilt body contains THIS rotation. */
+/** The rotation as the engine STORES it: three Euler angles, each rounded to 0.01 degrees. The rebuilt body contains THIS rotation. */
 const storedQuat = (q: THREE.Quaternion) => { const e = new THREE.Euler().setFromQuaternion(q, "XYZ"); const d = THREE.MathUtils.radToDeg; return quaternionForShape(canonicalizeShape({ ...primitive("p", "box"), rotationX: d(e.x), rotation: d(e.y), rotationZ: d(e.z) } as WorkplaneShape)); };
 const shearCosOf = (S: [number, number, number], q: THREE.Quaternion) => { const v = AX.map((a) => { const r = a.clone().applyQuaternion(q); return new THREE.Vector3(r.x * S[0], r.y * S[1], r.z * S[2]).normalize(); }); return Math.max(Math.abs(v[0].dot(v[1])), Math.abs(v[0].dot(v[2])), Math.abs(v[1].dot(v[2]))); };
 
@@ -58,7 +58,7 @@ describe("the analytic shear threshold is back, independent of the displacement 
     let admittedByLooseRule = 0, largestShearDeg = 0;
     for (let i = 0; i < 20000 && admittedByLooseRule < 40; i += 1) {
       const S: [number, number, number] = [logUniform(0.05, 40), logUniform(0.05, 40), logUniform(0.05, 40)];
-      // the offset must sit on a component at 90, 180 or 270: the engine's storage snaps a component near 0 to exactly 0 (the stored part is then aligned, which the displacement check covers)
+      // the offset sits on a component at 90, 180 or 270
       const q4 = [1 + Math.floor(rnd() * 3), 1 + Math.floor(rnd() * 3), 1 + Math.floor(rnd() * 3)].map((k) => k * 90);
       const k = 1 + Math.floor(rnd() * 2);                                                   // 0.01 or 0.02 degrees: the size of the engine's own angle storage, and exactly representable at that precision
       const offset = (rnd() < 0.5 ? 1 : -1) * k * 0.01;
@@ -107,24 +107,24 @@ describe("the analytic shear threshold is back, independent of the displacement 
     void opened;
   });
   it("the two safeguards are INDEPENDENT: each refuses what the other would pass, with its own message", () => {
-    // displacement refuses, shear passes: a small turn in a ROTATED group that is not resized (no stretch, so no shear at all)
+    // neither refuses a small turn in a ROTATED group that is not resized (no stretch, so no shear; and a small angle is stored as it is)
     const rotated = posedFrom(base, { rotation: 33 });
     const opened = openParts(rotated);
-    const small = planPoseRebuild(rotated, opened.map((p, i) => (i === 1 ? { ...p, x: p.x + 1, rotation: (p.rotation ?? 0) + 0.2 } : p)), opened);   // 0.2 degrees relative: snapped to 0 by the engine's storage
-    expect(small.kind).toBe("refuse");
-    expect(small.kind === "refuse" && small.message).toContain("cannot be preserved accurately");
-    expect(small.kind === "refuse" && small.message).not.toContain("turned at an angle");
+    const small = planPoseRebuild(rotated, opened.map((p, i) => (i === 1 ? { ...p, x: p.x + 1, rotation: (p.rotation ?? 0) + 0.2 } : p)), opened);
+    expect(small.kind).toBe("preserve");
+    expect(small.kind === "preserve" && small.local[1].rotation).toBeCloseTo(0.2, 2);
     // shear refuses, displacement alone would pass (the extreme regime above, and here a plain 3 degree turn in a group resized unevenly)
     const uneven = plan(group([2, 1, 1]), 0, 3, 0);
     expect(uneven.kind === "refuse" && uneven.message).toContain("turned at an angle inside a group that has been resized unevenly");
     // a part that fails BOTH reports the shear: representability is decided first and is never relaxed by the displacement test
-    const both = plan(group([2, 1, 1]), 0.3, 3, 0);          // 3 degrees shears; the 0.3 degree component would be snapped to 0 as well
+    const both = plan(group([2, 1, 1]), 0.3, 3, 0);          // sheared on both counts
     expect(both.kind === "refuse" && both.message).toContain("turned at an angle inside a group that has been resized unevenly");
     expect(both.kind === "refuse" && both.message).not.toContain("cannot be preserved accurately");
   });
-  it("a stored rotation that the engine snaps to exactly aligned has no shear in the rebuilt group: the displacement check alone decides (a 0.01 degree offset on a component near 0)", () => {
+  it("a turn of a hundredth of a degree is a turn: in an extreme stretch it shears and is refused, and a turn that rounds to nothing is not", () => {
     const G = group([38.88, 0.54, 0.1]);
-    const result = plan(G, 0.01, 0, 0);                        // snapped to 0 on storage: aligned; displacement 1.7e-4 of reach, within the storage tolerance
-    expect(result.kind).toBe("preserve");
+    const turned = plan(G, 0.01, 0, 0);
+    expect(turned.kind === "refuse" && turned.message).toContain("turned at an angle inside a group that has been resized unevenly");
+    expect(plan(G, 0.004, 0, 0).kind).toBe("preserve");
   });
 });

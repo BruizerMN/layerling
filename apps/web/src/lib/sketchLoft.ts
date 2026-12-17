@@ -9,7 +9,7 @@ import { silhouetteSketchProfile } from "@/lib/sketchCadProfile";
 import { keyringSketchProfile, sketchOutlineBounds } from "@/lib/sketchKeyring";
 import { sketchBodyStretch, stretchedSketchProfile } from "@/lib/sketchResize";
 import { strokedSketchProfile } from "@/lib/sketchStroke";
-import { canonicalizeShape } from "@/lib/workplaneShapes";
+import { canonicalizeShape, cleanRotationDegrees } from "@/lib/workplaneShapes";
 import type { SketchProfile, WorkplaneShape } from "@/types/layerling";
 
 /**
@@ -19,10 +19,8 @@ import type { SketchProfile, WorkplaneShape } from "@/types/layerling";
  * bodies stay inside it as a group does, so Edit group opens them again and builds the loft anew.
  */
 
-/** About half a degree: a body tipped by less than that still lies flat. */
-const FLAT = 0.5;
-
-const tipped = (shape: WorkplaneShape) => Math.abs(shape.rotationX ?? 0) > FLAT || Math.abs(shape.rotationZ ?? 0) > FLAT;
+/** A loft takes only a section's turn about the vertical, so any tilt that can be stored would be lost in it. */
+const tipped = (shape: WorkplaneShape) => cleanRotationDegrees(shape.rotationX ?? 0) !== 0 || cleanRotationDegrees(shape.rotationZ ?? 0) !== 0;
 
 export type SketchLoftPair = { ok: true; lower: WorkplaneShape; upper: WorkplaneShape } | { ok: false; reason: string };
 
