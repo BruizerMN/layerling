@@ -34,6 +34,13 @@ export function normalizeDegrees(value: number) {
 }
 
 /**
+ * How many decimals a stored angle may keep. A person's own angle (typed, dragged, sent by MCP) is set to 0.01 degrees, `cleanRotationDegrees`' default; the angle of a part worked out from other
+ * turns (a part in a turned group, Group, Ungroup, Done) keeps 0.0001, which is what keeps a part of a metre within 0.01 mm (0.01 degrees moves its far end by up to 0.17 mm). Canonicalizing an
+ * object only ever rounds to this, so reading, copying or editing something else about it never takes precision from an angle it holds.
+ */
+export const STORED_ANGLE_DECIMALS = 4;
+
+/**
  * An angle as it is stored: 0 to 360, rounded to `precision` decimals. Only what rounds to zero is zero. There is no snapping
  * here: this runs on every object on create, edit and load, and on the combined turn of a part in a turned group, so a
  * threshold here moves geometry (a 1 m wall at 0.4 degrees is 3.5 mm off when straightened). Snapping to zero as a
@@ -599,9 +606,9 @@ export function canonicalizeShape(unrepaired: WorkplaneShape): WorkplaneShape {
   const shape = normalizeLinked(repairClampedMeshBase(unrepaired));
   const next: WorkplaneShape = {
     ...shape,
-    rotation: cleanRotationDegrees(shape.rotation ?? 0),
-    rotationX: cleanRotationDegrees(shape.rotationX ?? 0),
-    rotationZ: cleanRotationDegrees(shape.rotationZ ?? 0),
+    rotation: cleanRotationDegrees(shape.rotation ?? 0, STORED_ANGLE_DECIMALS),
+    rotationX: cleanRotationDegrees(shape.rotationX ?? 0, STORED_ANGLE_DECIMALS),
+    rotationZ: cleanRotationDegrees(shape.rotationZ ?? 0, STORED_ANGLE_DECIMALS),
     mirrorX: shape.mirrorX || undefined,
     mirrorY: shape.mirrorY || undefined,
     mirrorZ: shape.mirrorZ || undefined,

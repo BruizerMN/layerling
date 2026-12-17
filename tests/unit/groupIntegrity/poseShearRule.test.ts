@@ -121,10 +121,11 @@ describe("the analytic shear threshold is back, independent of the displacement 
     expect(both.kind === "refuse" && both.message).toContain("turned at an angle inside a group that has been resized unevenly");
     expect(both.kind === "refuse" && both.message).not.toContain("cannot be preserved accurately");
   });
-  it("a turn of a hundredth of a degree is a turn: in an extreme stretch it shears and is refused, and a turn that rounds to nothing is not", () => {
+  it("a turn of a hundredth of a degree is a turn: in an extreme stretch it shears and is refused, and a turn that rounds to nothing (under 0.00005) is not", () => {
     const G = group([38.88, 0.54, 0.1]);
     const turned = plan(G, 0.01, 0, 0);
     expect(turned.kind === "refuse" && turned.message).toContain("turned at an angle inside a group that has been resized unevenly");
-    expect(plan(G, 0.004, 0, 0).kind).toBe("preserve");
+    expect(plan(G, 0.004, 0, 0).kind === "refuse").toBe(true);        // four decimals are stored since 0.5.2: 0.004 is a turn
+    expect(plan(G, 0.00004, 0, 0).kind).toBe("preserve");
   });
 });

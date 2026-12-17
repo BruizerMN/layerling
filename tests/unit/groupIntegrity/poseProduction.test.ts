@@ -118,7 +118,7 @@ describe("SAUD-scale stretch on architectural-size parts", () => {
     const parts = [primitive("Slab", "box", { x: 0, width: 4, depth: 485, height: 99 }), primitive("Post", "box", { x: 0, z: -200, width: 4, depth: 20, height: 99 })];
     const flat = await posedGroup(parts, {});
     const stretched = await posedGroup(parts, { stretch: [39.7, 1, 1] });
-    const turn = (G: WorkplaneShape) => { const w = restoreGroupedChildren(G)[1]; return unposePart(G, { ...w, rotation: (w.rotation ?? 0) + 0.204 }); };   // 0.204 degrees about Y: stored as 0.20
+    const turn = (G: WorkplaneShape) => { const w = restoreGroupedChildren(G)[1]; return unposePart(G, { ...w, rotation: (w.rotation ?? 0) + 0.204371 }); };   // 0.204371 degrees about Y: stored as 0.2044 (four decimals since 0.5.2)
     const a = turn(flat), b = turn(stretched);
     expect(a.displacementMm).toBeGreaterThan(0);
     expect(b.displacementMm).toBeGreaterThan(10 * a.displacementMm);                       // amplified by the stretch along X (about 39.7)

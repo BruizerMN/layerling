@@ -21,7 +21,7 @@ import { paintedWorldMesh } from "@/lib/paintMesh";
 import { addConnectorTallies, NO_CONNECTORS, splitFramePoint, tongueOutlines, type SplitConnectorKind, type SplitConnectorOptions, type SplitConnectorTally, type SplitTongueOutline } from "@/lib/splitConnectors";
 import { splitAxisLabel, splitPlaneIntersectsPoints, splitShapeFromWorldPositions, type ModelSplitPlane } from "@/lib/modelSplit";
 import { starSettingsForSize } from "@/lib/starGeometry";
-import { canonicalizeShape, cleanRotationDegrees, isNonSolidShape, meshYawDegrees, mirrorSign, normalizeDegrees, resizedImportedCoordinates, resizedShapeSize, shapeDepth, shapeHasShapeDeform, shapeHasTaper, shapeTaperDimensions, shapeWidth, withHoleMode } from "@/lib/workplaneShapes";
+import { canonicalizeShape, cleanRotationDegrees, STORED_ANGLE_DECIMALS, isNonSolidShape, meshYawDegrees, mirrorSign, normalizeDegrees, resizedImportedCoordinates, resizedShapeSize, shapeDepth, shapeHasShapeDeform, shapeHasTaper, shapeTaperDimensions, shapeWidth, withHoleMode } from "@/lib/workplaneShapes";
 import { closedMeshVolume } from "@/lib/cadProfileExtrusion";
 import { meshSurfaceAreas } from "@/lib/printEstimate";
 import { createLocalId, derivedLocalId } from "@/lib/localIds";
@@ -2848,11 +2848,18 @@ export function quaternionForShape(shape: { rotation: number; rotationX?: number
 }
 
 export function rotationFromQuaternion(quaternion: THREE.Quaternion) {
-  const euler = new THREE.Euler().setFromQuaternion(quaternion, "XYZ");
+  // XYZ Euler angles from the rotation matrix. three.js treats a middle angle within 0.012 degrees of 90 as locked and sets the third angle to zero, which moves a part of a metre by 0.26 mm;
+  // the third angle is worked out here until the middle one is within 1e-12 of 90 (where it cannot be told from the first, and is zero).
+  const m = new THREE.Matrix4().makeRotationFromQuaternion(quaternion).elements;
+  const m11 = m[0], m12 = m[4], m13 = m[8], m22 = m[5], m23 = m[9], m32 = m[6], m33 = m[10];
+  const y = Math.asin(Math.min(1, Math.max(-1, m13)));
+  const locked = Math.abs(m13) > 1 - 1e-12;
+  const x = locked ? Math.atan2(m32, m22) : Math.atan2(-m23, m33);
+  const z = locked ? 0 : Math.atan2(-m12, m11);
   return {
-    rotationX: cleanRotationDegrees(THREE.MathUtils.radToDeg(euler.x)),
-    rotation: cleanRotationDegrees(THREE.MathUtils.radToDeg(euler.y)),
-    rotationZ: cleanRotationDegrees(THREE.MathUtils.radToDeg(euler.z)),
+    rotationX: cleanRotationDegrees(THREE.MathUtils.radToDeg(x), STORED_ANGLE_DECIMALS),
+    rotation: cleanRotationDegrees(THREE.MathUtils.radToDeg(y), STORED_ANGLE_DECIMALS),
+    rotationZ: cleanRotationDegrees(THREE.MathUtils.radToDeg(z), STORED_ANGLE_DECIMALS),
   };
 }
 

@@ -1,4 +1,4 @@
-import { EXACT_ANGLES_FEATURE, needsExactAngles } from "@/lib/exactAngles";
+import { EXACT_ANGLES_FEATURE, needsExactAngles, needsPreciseAngles, PRECISE_ANGLES_FEATURE } from "@/lib/exactAngles";
 import { LINKED_FEATURE, PUBLICATION_PATHS, designContentHash, linksIn, readHints, readUpdateMode, versionKey, versionsIn, type LinkHints, type StoredLink, type StoredVersion } from "@/lib/lso/stored";
 import { PUBLISHED_SCHEMA, encodeAppearance, encodeGeometry, readVersion, type PublishedManifest } from "@/lib/lso/publication";
 import type { PublishedVersion } from "@/lib/lso/types";
@@ -71,7 +71,7 @@ export const HLY_FORMAT_VERSION = 2;
 export const HLY_MINIMUM_READER_VERSION = 2;
 export const HLY_NEWEST_READABLE_FORMAT_VERSION = 2;
 /** The names this reader understands in `requiredFeatures`: linked objects (docs/LSO-FORMAT.md) and angles under half a degree (exactAngles.ts). A document naming any other is refused whole. */
-const HLY_KNOWN_FEATURES: readonly string[] = [LINKED_FEATURE, EXACT_ANGLES_FEATURE];
+const HLY_KNOWN_FEATURES: readonly string[] = [LINKED_FEATURE, EXACT_ANGLES_FEATURE, PRECISE_ANGLES_FEATURE];
 export const HLY_MEDIA_TYPE = "application/vnd.ironpaw.hundchenlayers+zip";
 
 /** The Layerling feature level a document is read at: its own number for a Layerling file, everything for a Hundchen document. */
@@ -1227,6 +1227,8 @@ export async function exportLylProject(input: LylProjectExportInput) {
   // Decided on what is written, every state of it: a native save and a recovery snapshot write the current state only.
   const exactAngles = stateShapes.some(needsExactAngles);
   if (exactAngles && input.identity !== "hundchen") throw new Error("This design has an object turned by less than half a degree, which a Layerling file cannot hold: it would open straightened. Nothing was written.");
+  const preciseAngles = stateShapes.some(needsPreciseAngles);
+  if (preciseAngles && input.identity !== "hundchen") throw new Error("This design has an object turned by an angle finer than a hundredth of a degree, which a Layerling file cannot hold: it would be rounded. Nothing was written.");
   const designFonts = embeddedFonts(stateShapes);
   await builder.addSources(input.assets, referencedSourceAssetIds(stateShapes));
   // The files of the design (#820) become assets of the kind "attachment", and the document lists them
@@ -1316,7 +1318,7 @@ export async function exportLylProject(input: LylProjectExportInput) {
     formatVersion: hundchen ? HLY_FORMAT_VERSION : neededVersion ?? LYL_FORMAT_VERSION,
     minimumReaderVersion: hundchen ? HLY_MINIMUM_READER_VERSION : neededVersion ?? LYL_MINIMUM_READER_VERSION,
     // Keep these before metadata, assets and states: the identity is then within the first 4 KB of project.json.
-    ...(fileIdentity ? { documentId: fileIdentity.documentId, revisionId: fileIdentity.revisionId, requiredFeatures: [...(linkedVersions.length ? [LINKED_FEATURE] : []), ...(exactAngles ? [EXACT_ANGLES_FEATURE] : [])], ...(fileIdentity.ancestors?.length ? { ancestors: fileIdentity.ancestors } : {}), ...(fileIdentity.identityOrigin ? { identityOrigin: fileIdentity.identityOrigin } : {}) } : {}),
+    ...(fileIdentity ? { documentId: fileIdentity.documentId, revisionId: fileIdentity.revisionId, requiredFeatures: [...(linkedVersions.length ? [LINKED_FEATURE] : []), ...(exactAngles ? [EXACT_ANGLES_FEATURE] : []), ...(preciseAngles ? [PRECISE_ANGLES_FEATURE] : [])], ...(fileIdentity.ancestors?.length ? { ancestors: fileIdentity.ancestors } : {}), ...(fileIdentity.identityOrigin ? { identityOrigin: fileIdentity.identityOrigin } : {}) } : {}),
     createdWithVersion: hundchen ? input.writerVersion || "Hundchen Layers" : LYL_CREATED_WITH_VERSION,
     metadata: {
       ...(input.projectId ? { projectId: input.projectId } : {}),
