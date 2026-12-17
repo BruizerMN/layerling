@@ -124,4 +124,29 @@ describe("052 Stage B: finishGroup / cancelGroup with `all`", () => {
     expect(await app.outline()).not.toContain("*");
     expect(notSame(before, state().shapes)).toEqual([]);
   });
+  it("B2: the parts of an opened group show under their stored ids, and Done after an edit gives them back unchanged", async () => {
+    await design();
+    const stored = byName("A").groupedShapes!.map((child) => child.id);
+    await open("A");
+    expect(state().shapes.filter((shape) => stored.includes(shape.id)).map((shape) => shape.id).sort()).toEqual([...stored].sort());
+    await rename("A-box", "A-box1");
+    objects("finishGroup");
+    await app.settle(GEOMETRY);
+    expect(await app.outline()).not.toContain("*");
+    expect(byName("A").groupedShapes!.map((child) => child.id)).toEqual(stored);
+  });
+  it("B2: nested levels: Done All keeps the ids of both levels", async () => {
+    await design();
+    const outer = byName("B").groupedShapes!;
+    const outerIds = outer.map((child) => child.id);
+    const innerIds = outer.find((child) => child.id === outerIds.find((id) => id.startsWith("B2")))?.groupedShapes?.map((child) => child.id) ?? [];
+    await open("B");
+    await open("B2");
+    await rename("B2-box", "B2-box1");
+    objects("finishGroup", { all: true });
+    await app.settle(GEOMETRY);
+    const after = byName("B").groupedShapes!;
+    expect(after.map((child) => child.id)).toEqual(outerIds);
+    expect(after.find((child) => child.id === outerIds.find((id) => id.startsWith("B2")))?.groupedShapes?.map((child) => child.id) ?? []).toEqual(innerIds);
+  });
 });

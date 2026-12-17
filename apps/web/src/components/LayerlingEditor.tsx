@@ -386,7 +386,7 @@ import { DEFAULT_TEXT_BLOCK_GAP, offersTextBlock, TEXT_BLOCK_ALIGNS, textBlockFo
 import { offersTextLayers, textLayerStack, layeredTextShape, nameTagSource, nameTagsFor, offersIconLayers, iconLayerStack, iconTagArea, layeredIconShape, iconTagCopies, svgIconArea, iconTagFromSvg, keyringTabShape, keyringTabTag, keyringTabAt, keyringTabPlace, textFreeKeyring, textFreeKeyringPlace, iconFreeKeyring, iconFreeKeyringPlace } from "@/lib/editorTextTags";
 import { groupMarksOf } from "@/lib/groupMarks";
 import { groupEditingMessage, type GroupEditingAction } from "@/lib/groupEditingMessages";
-import { rebuildGroupFromParts as rebuildGroupFromPartsShared } from "@/lib/groupReconstruction";
+import { rebuildGroupFromParts as rebuildGroupFromPartsShared, withStoredIds } from "@/lib/groupReconstruction";
 import { isNonTextControl, isTypingTarget } from "@/lib/editorKeyTargets";
 import { pasteKeyHandling } from "@/lib/pasteKey";
 import { isFocusModeKey, useFocusMode } from "@/lib/focusMode";
@@ -14073,7 +14073,9 @@ export function LayerlingEditor({
         const now = current.find((shape) => shape.id === id);
         if (!now?.groupedShapes?.length) return { refused: t("status.selectGroupFirst") };
         // Build 0126 (native): the parts keep the visibility flags they were stored with (a hidden group's parts are no longer hidden for good; the group itself comes back hidden).
-        const parts = restoreGroupedChildren(now, undefined, nativeDocument ? { keepPartVisibility: true } : undefined);
+        const restored = restoreGroupedChildren(now, undefined, nativeDocument ? { keepPartVisibility: true } : undefined);
+        // 052 B2 (native): a part keeps the id it is stored with, so a row, a selection or an MCP reference to it survives opening and Done; the derived id stays only where the stored one would collide.
+        const parts = nativeDocument ? withStoredIds(now, restored, current as readonly WorkplaneShape[]) : restored;
         childIds = parts.map((shape) => shape.id);
         return {
           // The native app keeps the user's order: the parts stand where the group stood. (The browser edition keeps its own behaviour: the parts go to the end.)

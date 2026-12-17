@@ -133,6 +133,12 @@ export async function rebuildGroupFromParts(original: WorkplaneShape, parts: Wor
     const childId = was >= 0 ? original.groupedShapes?.[was]?.id : undefined;
     if (childId) rebuilt = { ...rebuilt, groupedShapes: [{ ...rebuilt.groupedShapes[0], id: childId }] };
   }
+  // 052 B2: every constituent keeps the id it has (a part opened from the group goes back under the id it was stored with; one that came in keeps its own), changed or not, so a selection or an
+  // expanded row held by id survives Done. The builders keep the order of the parts they are given; where they did not (the count or a part's kind or name differs) the ids are left as built.
+  if (context.strict && context.opened && !single && rebuilt.groupedShapes && rebuilt.groupedShapes.length === buildFrom.length) {
+    const kept = keepConstituentIds(original, rebuilt.groupedShapes, buildFrom, parts, context.opened);
+    if (kept) rebuilt = { ...rebuilt, groupedShapes: kept };
+  }
   // Build 0126 (native Done): a group of holes only keeps the colour it was given (its parts' colours say nothing: holes are drawn hole grey), and a shape lock is data that must survive.
   const holesOnly = Boolean(context.strict) && parts.length > 0 && parts.every((part) => part.hole);
   const group = canonicalizeShape(carryShapePivot(original, withHoleMode({
@@ -154,4 +160,38 @@ export async function rebuildGroupFromParts(original: WorkplaneShape, parts: Wor
   if (original.paint?.length && canPaintShape(group)) group.paint = rebasePaintStrokes(original.paint, original, group);
   const mergeWarning = "mergeWarning" in result && typeof result.mergeWarning === "string" ? result.mergeWarning : "";
   return { group, mergeWarning, ...(quality ? { quality } : {}) };
+}
+
+/** The constituents with their ids back, or null when they do not line up with the parts they were built from. Exported for the tests. */
+export function keepConstituentIds(original: WorkplaneShape, built: readonly WorkplaneShape[], buildFrom: readonly WorkplaneShape[], parts: readonly WorkplaneShape[], opened: readonly WorkplaneShape[]): WorkplaneShape[] | null {
+  if (built.length !== parts.length || buildFrom.length !== parts.length) return null;
+  const stored = original.groupedShapes ?? [];
+  const usable = opened.length === stored.length;
+  const openedAt = new Map(opened.map((part, index) => [part.id, index]));
+  const ids = parts.map((part) => {
+    const at = openedAt.get(part.id);
+    return usable && at !== undefined ? stored[at].id : part.id;
+  });
+  if (new Set(ids).size !== ids.length) return null;
+  if (!built.every((child, index) => child.kind === buildFrom[index].kind && child.name === buildFrom[index].name)) return null;
+  return built.map((child, index) => (child.id === ids[index] ? child : { ...child, id: ids[index] }));
+}
+
+/**
+ * The parts of a group being opened, under the ids they are stored with where those are free: not the id of any other object in the document (the group itself is leaving it) and not the id of an earlier part.
+ * A copied group repeats its parts' ids; the part that would collide keeps the derived id it was given.
+ */
+export function withStoredIds(group: WorkplaneShape, parts: readonly WorkplaneShape[], document: readonly WorkplaneShape[]): WorkplaneShape[] {
+  const stored = group.groupedShapes ?? [];
+  if (stored.length !== parts.length) return [...parts];
+  const taken = new Set(document.filter((shape) => shape.id !== group.id).map((shape) => shape.id));
+  const wanted = stored.map((child) => child.id);
+  const count = new Map<string, number>();
+  wanted.forEach((id) => count.set(id, (count.get(id) ?? 0) + 1));
+  return parts.map((part, index) => {
+    const id = wanted[index];
+    if (taken.has(id) || (count.get(id) ?? 0) > 1) return part;
+    taken.add(id);
+    return id === part.id ? part : { ...part, id };
+  });
 }
