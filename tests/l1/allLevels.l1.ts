@@ -149,4 +149,41 @@ describe("052 Stage B: finishGroup / cancelGroup with `all`", () => {
     expect(after.map((child) => child.id)).toEqual(outerIds);
     expect(after.find((child) => child.id === outerIds.find((id) => id.startsWith("B2")))?.groupedShapes?.map((child) => child.id) ?? []).toEqual(innerIds);
   });
+  it("E1: a session that changed nothing leaves no history step, at any depth", async () => {
+    await design();
+    const index = state().historyIndex;
+    const length = state().history.length;
+    await open("B");
+    await open("B2");
+    objects("finishGroup", { all: true });
+    await app.settle(GEOMETRY);
+    expect(await app.outline()).not.toContain("*");
+    expect(state().historyIndex).toBe(index);
+    expect(state().history.length).toBe(length);
+  });
+  it("E1: an untouched inner level completed one at a time, the outer level edited: one step in all", async () => {
+    await design();
+    const index = state().historyIndex;
+    await open("B");
+    await open("B2");
+    objects("finishGroup");
+    await app.settle(GEOMETRY);
+    await rename("B-box", "B-box1");
+    objects("finishGroup");
+    await app.settle(GEOMETRY);
+    expect(await app.outline()).not.toContain("*");
+    expect(state().historyIndex).toBe(index + 1);
+  });
+  it("E1: Cancel All leaves the history as it was", async () => {
+    await design();
+    const index = state().historyIndex;
+    await open("B");
+    await open("B2");
+    await rename("B2-box", "B2-box1");
+    objects("cancelGroup", { all: true });
+    await app.settle(GEOMETRY);
+    if ((await app.outline()).includes("*")) objects("cancelGroupConfirmed");
+    await app.settle(GEOMETRY);
+    expect(state().historyIndex).toBe(index);
+  });
 });
