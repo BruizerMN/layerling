@@ -23575,6 +23575,7 @@ export function LayerlingEditor({
           name={displayShapeName(openGroups[openGroups.length - 1].original)}
           state={surroundings}
           busy={openGroupBusy}
+          levels={openGroups.length}
           note={openGroups[openGroups.length - 1].original.edgeTreatments?.length ? t("group.editingEdgeWarning").trim() : undefined}
           onOpacity={(value) => setSurroundings((current) => setSurroundingsOpacity(current, value))}
           onReferences={(value) => setSurroundings((current) => setUseAsReferences(current, value))}

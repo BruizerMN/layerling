@@ -14,6 +14,8 @@ export type GroupEditingContextBarProps = {
   name: string;
   state: SurroundingsState;
   busy: boolean;
+  /** How many levels are open: with more than one the buttons read "Cancel All" and "Done All" (they always applied to the whole session). Default 1. */
+  levels?: number;
   /** A warning that belongs to the group being edited (edge treatments that the rebuild loses): the tooltip of the title; the layout does not change. */
   note?: string;
   onOpacity: (value: number) => void;
@@ -22,7 +24,7 @@ export type GroupEditingContextBarProps = {
   onCancel: () => void;
 };
 
-export function GroupEditingContextBar({ name, state, busy, note, onOpacity, onReferences, onDone, onCancel }: GroupEditingContextBarProps) {
+export function GroupEditingContextBar({ name, state, busy, levels = 1, note, onOpacity, onReferences, onDone, onCancel }: GroupEditingContextBarProps) {
   return (
     <WorkspaceContextBar
       tone="editing"
@@ -38,8 +40,8 @@ export function GroupEditingContextBar({ name, state, busy, note, onOpacity, onR
       )}
       right={(
         <div className="context-bar-right">
-          <button type="button" className="context-bar-button" disabled={busy} title="Cancel the entire editing session" onClick={onCancel}>Cancel</button>
-          <button type="button" className="context-bar-button primary" disabled={busy} title="Finish the entire editing session" onClick={onDone}>Done</button>
+          <button type="button" className="context-bar-button" disabled={busy} title="Cancel the entire editing session" onClick={onCancel}>{levels > 1 ? "Cancel All" : "Cancel"}</button>
+          <button type="button" className="context-bar-button primary" disabled={busy} title="Finish the entire editing session" onClick={onDone}>{levels > 1 ? "Done All" : "Done"}</button>
         </div>
       )}
     />
