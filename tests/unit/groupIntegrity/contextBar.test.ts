@@ -152,3 +152,14 @@ describe("Build 0133: the legacy floating Group Editing capsule is retired in th
     expect(read("apps/web/src/components/workplane/GroupEditingContextBar.tsx")).toContain("title={note ? `Editing Group ${name}. ${note}` : `Editing Group ${name}`}");
   });
 });
+
+describe("052 Stage B: `all` on the host's finish and cancel commands", () => {
+  it("parses a boolean `all`, drops anything else", async () => {
+    const { parseObjectsInvoke } = await import("@/lib/host/nativeObjects");
+    expect(parseObjectsInvoke("finishGroup", { all: true })).toEqual({ op: "finishGroup", all: true });
+    expect(parseObjectsInvoke("cancelGroup", { all: true })).toEqual({ op: "cancelGroup", all: true });
+    expect(parseObjectsInvoke("finishGroup", {})).toEqual({ op: "finishGroup" });
+    expect(parseObjectsInvoke("cancelGroup", { all: false })).toEqual({ op: "cancelGroup" });
+    expect(parseObjectsInvoke("finishGroup", { all: "yes" })).toBeNull();
+  });
+});

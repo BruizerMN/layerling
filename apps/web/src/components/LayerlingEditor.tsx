@@ -21887,17 +21887,19 @@ export function LayerlingEditor({
         // The explicit "Edit Group" button: opens the group, and the groups around it on the way when it is nested (one Undo step). A refusal says why itself.
         openGroupAlongPath(command.rootId, command.indices, true);
       } else if (command.op === "finishGroup") {
-        void finishOpenGroup();
+        void (command.all ? finishAllOpenGroups() : finishOpenGroup());
       } else if (command.op === "finishToLevel") {
         void finishToLevel(command.groupId);
       } else if (command.op === "cancelGroupConfirmed") {
         // Build 0132: the confirmation was asked for the whole session (the Context Bar's Cancel) or for one level (a row's Cancel).
         if (wholeCancelPendingRef.current) { wholeCancelPendingRef.current = false; cancelWholeSession(); } else cancelOpenGroup();
+      } else if (command.op === "cancelGroup" && command.all) {
+        requestCancelWholeSession();
       } else {
         requestCancelOpenGroup();
       }
     });
-  }, [nativeDocument, selectShape, openGroupAlongPath, finishOpenGroup, finishToLevel, cancelWholeSession, cancelOpenGroup, requestCancelOpenGroup, renameShapeById, toggleShapeHiddenById, toggleShapeLockById, toggleShapeLockOfShapeById, updateNestedShape, groupPartsStepRefused, addShapesToGroup, takePartOutOfGroup, setNotice, editShapes]);
+  }, [nativeDocument, selectShape, openGroupAlongPath, finishOpenGroup, finishAllOpenGroups, requestCancelWholeSession, finishToLevel, cancelWholeSession, cancelOpenGroup, requestCancelOpenGroup, renameShapeById, toggleShapeHiddenById, toggleShapeLockById, toggleShapeLockOfShapeById, updateNestedShape, groupPartsStepRefused, addShapesToGroup, takePartOutOfGroup, setNotice, editShapes]);
 
   // The focused object, resolved against the current shapes (it follows a group that moves, and ends when its path stops existing: it is never redirected to another object).
   const nestedFocusTarget = useMemo(
