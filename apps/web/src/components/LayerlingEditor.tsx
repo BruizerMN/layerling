@@ -283,7 +283,6 @@ import { useDebugStateEnabled } from "@/lib/debugState";
 import { ensureLylFileWritable, forgetLylFile, forgetStlFile, linkedLylFile, linkedStlFile, lylFileAccessSupported, pickLylFileToOpen, pickLylFileToSave, pickStlFileToSave, rememberLylFile, rememberStlFile, writeLylFile, type LylFileHandle } from "@/lib/lylFileAccess";
 import { addFileBackup, allowBackupFolder, fileBackupsOfDesign, listFileBackups, OPEN_FILE_BACKUPS_EVENT, readFileBackupBytes, readFileBackupSettings } from "@/lib/fileBackups";
 import { backupFileBeforeOverwrite, takeEditorBackupReminder } from "@/components/workplane/fileBackupEditor";
-import { copyNamePatterns, shapeNamesIn, withCopyName } from "@/lib/shapeCopyName";
 import { clipboardShape, displayShapeName, hasOwnShapeName, renamedShapeName, iconTagAsset, qrCodeAsset, makeShapeFromAsset, nameTagAsset, sbcBoardAsset, shapeAssetLabel, toolbarShapeAssets } from "@/lib/shapeCatalog";
 import { storeRecentShape } from "@/lib/shapeLibrarySections";
 import { PORT_PRESET_ORDER, PORT_PRESETS, portPresetSize, type PortPreset } from "@/lib/portGeometry";
@@ -8331,10 +8330,9 @@ export function LayerlingEditor({
         return link ? shapeMoveDeltaBetween(link.baseline, shapeTransformSnapshot(shape)) : ZERO_MOVE_DELTA;
       });
       const repeatLast = continuing && moved.every(isZeroMoveDelta);
-      const takenNames = shapeNamesIn(current as WorkplaneShape[]);
       const deltas = originals.map((shape, index) => (repeatLast ? links.get(shape.id)?.delta ?? ZERO_MOVE_DELTA : moved[index]));
       const duplicates = originals.map((shape, index) =>
-        applyShapeMoveDelta(withCopyName(cloneWorkplaneShapeTreeWithFreshIds(shape, "copy"), takenNames, copyNamePatterns()), deltas[index]));
+        applyShapeMoveDelta(cloneWorkplaneShapeTreeWithFreshIds(shape, "copy"), deltas[index]));
       made = duplicates.map((duplicate, index) => ({ id: duplicate.id, baseline: shapeTransformSnapshot(duplicate), delta: deltas[index] }));
       return {
         shapes: [...current, ...duplicates],
@@ -8498,7 +8496,7 @@ export function LayerlingEditor({
     editShapes("duplicate at", (current) => {
       const shape = current.find((entry) => entry.id === id);
       if (!shape) return null;
-      const duplicate = { ...withCopyName(cloneWorkplaneShapeTreeWithFreshIds(shape, "copy"), shapeNamesIn(current as WorkplaneShape[]), copyNamePatterns()), x: position.x, z: position.z };
+      const duplicate = { ...cloneWorkplaneShapeTreeWithFreshIds(shape, "copy"), x: position.x, z: position.z };
       return {
         shapes: [...current, duplicate],
         selectedIds: [duplicate.id],
@@ -8513,8 +8511,7 @@ export function LayerlingEditor({
     editShapes("duplicate dragged", (current) => {
       const originals = ids.flatMap((id) => current.find((entry) => entry.id === id) ?? []);
       if (originals.length === 0) return null;
-      const takenNames = shapeNamesIn(current as WorkplaneShape[]);
-      const duplicates = originals.map((shape) => applyShapeMoveDelta(withCopyName(cloneWorkplaneShapeTreeWithFreshIds(shape, "copy"), takenNames, copyNamePatterns()), { ...ZERO_MOVE_DELTA, ...delta }));
+      const duplicates = originals.map((shape) => applyShapeMoveDelta(cloneWorkplaneShapeTreeWithFreshIds(shape, "copy"), { ...ZERO_MOVE_DELTA, ...delta }));
       smartDuplicateRef.current = null;
       return {
         shapes: [...current, ...duplicates],
@@ -8587,8 +8584,7 @@ export function LayerlingEditor({
       setClipboard(sourceClipboard);
     }
     editWithTicket(pasteTicket, (current) => {
-      const takenNames = shapeNamesIn(current as WorkplaneShape[]);
-      const copies = sourceClipboard.map((shape) => withCopyName(cloneWorkplaneShapeTreeWithFreshIds(shape, "paste"), takenNames, copyNamePatterns(), true));
+      const copies = sourceClipboard.map((shape) => cloneWorkplaneShapeTreeWithFreshIds(shape, "paste"));
       // With "Paste in the middle and drop" the parts come together to the middle of the workplane and stand on it,
       // wherever the other program had them (#876); else each is moved a little from where it was.
       const centering = workspaceSettingsRef.current.pasteCentered ? pasteCenteringShift(copies, placementWorkplaneRef.current) : null;
