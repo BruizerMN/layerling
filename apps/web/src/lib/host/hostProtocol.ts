@@ -53,6 +53,10 @@ export const VISUAL_GROUPS_CAPABILITY = "visualGroups.v1";
 export const OBJECTS_CAPABILITY = "objects.v1";
 /** 052: the host presents a refused Move, Ungroup or Group itself (a document-modal sheet) when it grants this; without it the page shows its status notice as before. */
 export const OBJECT_REFUSALS_CAPABILITY = "objects.refusals.v1";
+/** 053: the host tells the page how hot the Mac is (`thermal.state`); the page draws the footer icon from it and asks the host to show its banner again (`ui.action` "thermalBannerShow"). Display only. */
+export const THERMAL_CAPABILITY = "thermal.v1";
+export const THERMAL_STATES = ["nominal", "fair", "serious", "critical"] as const;
+export type ThermalState = (typeof THERMAL_STATES)[number];
 /**
  * Native Inspector (additive, needs `ui.v1`; Build 0142, Stage 1a Part II): the host draws the Inspector's rows natively and asks the page to carry out what the person did.
  * Everything about the protocol (message types, fields, ops, statuses) is defined once in `inspector-protocol.v1.json`, which is also the native repository's copy;
@@ -367,7 +371,7 @@ export interface UiActionRequest {
   session: string;
   type: "ui.action";
   protocol: number;
-  payload: { documentId: string; action: "openSettings" | "openDocumentSettings" | "enterPresentation" | "showMeasureTape" | "showMeasureCornerRuler" | "showMeasureProtractor" | "confirmClearMeasurements" | "showSectionView" | "toggleObjectsTab" | "confirmCancelGroupEditing" | "confirmMeshRepair"; /** Build 0124 (`confirmMeshRepair`): what a repair would change. */ meshes?: number; objects?: number; /** Build 0125 (`confirmMeshRepair`): why it is offered (absent = "command"); `scanMs` is a diagnostic only. */ source?: "command" | "load"; scanMs?: number };
+  payload: { documentId: string; action: "openSettings" | "openDocumentSettings" | "enterPresentation" | "showMeasureTape" | "showMeasureCornerRuler" | "showMeasureProtractor" | "confirmClearMeasurements" | "showSectionView" | "toggleObjectsTab" | "confirmCancelGroupEditing" | "confirmMeshRepair" | "thermalBannerShow"; /** Build 0124 (`confirmMeshRepair`): what a repair would change. */ meshes?: number; objects?: number; /** Build 0125 (`confirmMeshRepair`): why it is offered (absent = "command"); `scanMs` is a diagnostic only. */ source?: "command" | "load"; scanMs?: number };
 }
 /** Build 0003 (`ui.v1`): the document's own settings, for its Document Settings window. Sent only while that window is watching. */
 export interface SettingsStateRequest {
@@ -596,6 +600,8 @@ export type HostEvent =
   | { session: string; protocol: number; id: string; type: "menu.highlight"; payload: { documentId: string; menuId: string; key: string | null } }
   /** Prototype (`ribbon.v1`): run this tool, as its ribbon button would. The page checks its own rules first. */
   | { session: string; protocol: number; id: string; type: "ribbon.invoke"; payload: { documentId: string; toolId: string } }
+  /** 053 (`thermal.v1`): the Mac's thermal state, sent on connect and on every change. An unknown value reads as nominal. */
+  | { session: string; protocol: number; id: string; type: "thermal.state"; payload: { state: ThermalState } }
   /** Prototype (`ribbon.v1`): the host's native toolbar is on or off for this document. */
   | { session: string; protocol: number; id: string; type: "ribbon.native"; payload: { documentId: string; enabled: boolean } }
   /** `objects.v1`: the Objects Sidebar asks for this; the page checks it and uses its own functions. */
@@ -824,6 +830,10 @@ export function parseHostEvent(value: unknown): HostEvent | { invalid: string } 
   }
   if (value.type === "ribbon.invoke") {
     return isText(documentId) && isText(value.payload.toolId) ? { ...base, type: "ribbon.invoke", payload: { documentId, toolId: value.payload.toolId } } : { invalid: "ribbon.invoke needs documentId and toolId" };
+  }
+  if (value.type === "thermal.state") {
+    const state = (THERMAL_STATES as readonly unknown[]).includes(value.payload.state) ? (value.payload.state as ThermalState) : "nominal";
+    return { ...base, type: "thermal.state", payload: { state } };
   }
   if (value.type === "ribbon.native") {
     return isText(documentId) && typeof value.payload.enabled === "boolean" ? { ...base, type: "ribbon.native", payload: { documentId, enabled: value.payload.enabled } } : { invalid: "ribbon.native needs documentId and enabled" };

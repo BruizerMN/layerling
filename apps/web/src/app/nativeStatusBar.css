@@ -217,7 +217,7 @@ html[data-presentation="on"] .layerling-editor .workplane-empty-hint { display: 
 html[data-presentation="on"][data-native-chrome="on"][data-inspector="on"] .workplane-stage { margin-right: 0 !important; }
 
 .native-status-bar[data-presentation="on"] .native-status-info,
-.native-status-bar[data-presentation="on"] .native-status-controls > :not([data-presentation-grid]):not(.native-zoom) { display: none; }
+.native-status-bar[data-presentation="on"] .native-status-controls > :not([data-presentation-grid]):not(.native-zoom):not(.native-thermal) { display: none; }
 .native-status-bar[data-presentation="on"] { position: fixed; }
 /* With the info group gone the controls would slide to the left edge: keep them where they always are. */
 .native-status-bar[data-presentation="on"] .native-status-controls { margin-left: auto; }
@@ -307,3 +307,15 @@ html[data-presentation="on"][data-native-chrome="on"][data-inspector="on"] .work
 }
 .native-status-bar .native-status-snap .snap-select:hover { background: var(--footer-control-bg-hover); }
 .native-status-bar .native-status-snap .snap-select:active { background: var(--footer-control-bg-active); }
+
+/* 053: the thermal icon (thermal.v1). The same 20 x 20 box for all four states; only the paint changes. Nominal is subdued, Fair is the footer's normal foreground, Serious amber, Critical red. */
+.native-thermal { flex: 0 0 auto; }
+.native-thermal[data-thermal="nominal"] { color: var(--muted-strong, #8a8a8a); opacity: 0.6; }
+.native-thermal[data-thermal="fair"] { color: inherit; }
+.native-thermal[data-thermal="serious"] { color: #b36b00; }
+.native-thermal[data-thermal="critical"] { color: #d93025; }
+html[data-theme="dark"] .native-thermal[data-thermal="serious"] { color: #f5a524; }
+html[data-theme="dark"] .native-thermal[data-thermal="critical"] { color: #ff6961; }
+/* At Nominal and Fair a click does nothing: no hover highlight, no pointer. */
+.native-thermal[aria-disabled="true"] { cursor: default; }
+.native-thermal[aria-disabled="true"]:hover { background: transparent; }

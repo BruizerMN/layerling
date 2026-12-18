@@ -13,6 +13,8 @@ import { setFooterSnapSlot } from "@/lib/footerSnap";
 import { formatPlateValue, parsePlateInput, plateRange, plateSizePatch, plateSummary, plateUnitLabel } from "@/lib/plateSize";
 import type { WorkplaneWorkspaceSettings } from "@/types/layerling";
 import { getUiState, requestHostAction, subscribeUiState } from "@/lib/host/nativeUi";
+import { getThermalState, showThermalBanner, subscribeThermal, thermalBannerApplies } from "@/lib/host/nativeThermal";
+import { NATIVE_THERMAL_LABELS } from "@/lib/host/nativeStrings";
 
 /**
  * The native app's status bar (Build 0003): replaces the browser footer in the macOS app only. It is a web bar inside the editor because
@@ -291,6 +293,7 @@ export function NativeStatusBar({
         </span>
       </div>
       <div className="native-status-group native-status-controls">
+        <ThermalIcon />
         {presentation ? (
           <button
             type="button"
@@ -372,5 +375,47 @@ export function NativeStatusBar({
         </div>
       </div>
     </footer>
+  );
+}
+
+
+/**
+ * 053: how hot the Mac is, as the host last said it (lib/host/nativeThermal.ts). Always drawn once the host has said (fixed 20 x 20 box, one viewBox for the four glyphs, so a change of
+ * state only repaints and nothing in the footer moves); absent before that and without the capability. The mercury rises with the level and Critical adds an exclamation mark, so the
+ * state never rests on colour alone. A click asks the host to show its warning again, and only means something at Serious and Critical.
+ */
+const THERMAL_MERCURY_TOP = { nominal: 13, fair: 10, serious: 7, critical: 4.5 } as const;
+function ThermalIcon() {
+  const state = useSyncExternalStore(subscribeThermal, getThermalState, () => null);
+  if (!state) return null;
+  const label = NATIVE_THERMAL_LABELS[state];
+  const top = THERMAL_MERCURY_TOP[state];
+  const live = thermalBannerApplies(state);
+  return (
+    <>
+      <button
+        type="button"
+        className="native-status-button native-thermal"
+        data-thermal={state}
+        data-status="thermal"
+        aria-label={label}
+        title={label}
+        aria-disabled={live ? undefined : "true"}
+        onClick={() => { if (live) showThermalBanner(); }}
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M7 14V5a2.5 2.5 0 0 1 5 0v9a4.5 4.5 0 1 1-5 0Z" />
+          <circle cx="9.5" cy="17.5" r="2.2" fill="currentColor" stroke="none" />
+          <rect x="8.75" y={top} width="1.5" height={15.5 - top} fill="currentColor" stroke="none" />
+          {state === "critical" ? (
+            <>
+              <path d="M18.5 5v6" />
+              <circle cx="18.5" cy="15" r="1.1" fill="currentColor" stroke="none" />
+            </>
+          ) : null}
+        </svg>
+      </button>
+      <span className="native-status-sep" aria-hidden="true" />
+    </>
   );
 }
