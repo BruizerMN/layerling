@@ -26,6 +26,7 @@ const hold = () => { gate.wait = new Promise<void>((resolve) => { gate.open = ()
 let app: App;
 afterEach(() => { gate.open?.(); gate.wait = null; app?.close(); });
 beforeAll(async () => {
+  App.mcp = true;
   const runtime = await manifoldModule();
   runtime.setup();
   rememberManifoldRuntime(runtime);
@@ -127,15 +128,6 @@ describe("052 C7: reparent through the editor", () => {
     expect(state().shapes).toBe(before);
     expect(state().historyIndex).toBe(index);
   });
-  it("not while a group is being edited (C8 will allow it)", async () => {
-    await design();
-    const partId = B2().groupedShapes![0].id;
-    await open("B");
-    const before = state().shapes;
-    objects("reparent", { ids: [partId], to: "top" });
-    await app.settle(800);
-    expect(state().shapes).toBe(before);
-  });
   it("Ungroup (native): the parts stand where the group stood, under the ids they were stored with, in one step", async () => {
     await design();
     const index = state().historyIndex;
@@ -181,5 +173,128 @@ describe("052 C7: reparent through the editor", () => {
     const ids = state().shapes.map((shape) => shape.id);
     expect(ids).not.toContain(group.id);
     expect(ids).toContain(first); expect(ids).toContain(second);
+  });
+});
+
+const sessionLevels = async () => ((await app.mcp("get_scene", {})).data as { openGroups: { groupId: string; name: string; partIds: string[] }[] }).openGroups;
+describe("052 C8: moving objects while a group is being edited", () => {
+  it("up one level: one step of its own; Undo and Redo move it back and forth; Done All applies it; ids kept", async () => {
+    await design();
+    const docIndex = state().historyIndex;
+    const B2ids = byName("B").groupedShapes!.find((child) => child.groupedShapes?.length)!.groupedShapes!.map((child) => child.id);
+    const outerIds = byName("B").groupedShapes!.map((child) => child.id);
+    await open("B");
+    await open("B2");
+    const mover = B2ids[0];
+    const index = state().historyIndex;
+    const shapesBefore = JSON.stringify(state().shapes);
+    objects("reparent", { ids: [mover], to: { up: 1 } });
+    await app.settle(GEOMETRY);
+    let levels = await sessionLevels();
+    expect(levels[0].partIds).toContain(mover);
+    expect(levels[1].partIds).not.toContain(mover);
+    expect(state().historyIndex).toBe(index + 1);
+    expect(JSON.stringify(state().shapes)).toBe(shapesBefore);
+    await app.undo();
+    levels = await sessionLevels();
+    expect(levels[0].partIds).not.toContain(mover);
+    expect(levels[1].partIds).toContain(mover);
+    await app.redo();
+    levels = await sessionLevels();
+    expect(levels[0].partIds).toContain(mover);
+    objects("finishGroup", { all: true });
+    await app.settle(GEOMETRY);
+    expect(await app.outline()).not.toContain("*");
+    expect(state().historyIndex).toBe(docIndex + 1);
+    const after = byName("B").groupedShapes!;
+    expect(after.map((child) => child.id)).toContain(mover);
+    const inner = after.find((child) => child.groupedShapes?.length)!;
+    expect(inner.groupedShapes!.map((child) => child.id)).toEqual(B2ids.slice(1));
+    expect(after.map((child) => child.id).filter((id) => outerIds.includes(id)).length).toBe(outerIds.length);
+  });
+  it("to the top level: the object stands outside the group after Done All, the group keeps the rest", async () => {
+    await design();
+    const mover = byName("B").groupedShapes!.find((child) => child.groupedShapes?.length)!.groupedShapes![0].id;
+    await open("B");
+    await open("B2");
+    objects("reparent", { ids: [mover], to: "top" });
+    await app.settle(GEOMETRY);
+    expect((await sessionLevels()).every((level) => !level.partIds.includes(mover))).toBe(true);
+    objects("finishGroup", { all: true });
+    await app.settle(GEOMETRY);
+    expect(state().shapes.map((shape) => shape.id)).toContain(mover);
+    expect(JSON.stringify(byName("B"))).not.toContain(mover);
+  });
+  it("Cancel of the inner level takes the moved object back into it, and the level around forgets it", async () => {
+    await design();
+    const mover = byName("B").groupedShapes!.find((child) => child.groupedShapes?.length)!.groupedShapes![0].id;
+    await open("B");
+    await open("B2");
+    objects("reparent", { ids: [mover], to: { up: 1 } });
+    await app.settle(GEOMETRY);
+    objects("cancelGroup");
+    await app.settle(GEOMETRY);
+    if ((await sessionLevels()).length > 1) objects("cancelGroupConfirmed");
+    await app.settle(GEOMETRY);
+    const levels = await sessionLevels();
+    expect(levels).toHaveLength(1);
+    expect(levels[0].partIds).not.toContain(mover);
+    objects("finishGroup", { all: true });
+    await app.settle(GEOMETRY);
+    expect(byName("B").groupedShapes!.some((child) => child.groupedShapes?.some((c) => c.id === mover))).toBe(true);
+  });
+  it("the last member leaves: the emptied group goes and the context is the level around it", async () => {
+    await design();
+    const inner = byName("B").groupedShapes!.find((child) => child.groupedShapes?.length)!;
+    const movers = inner.groupedShapes!.map((child) => child.id);
+    await open("B");
+    await open("B2");
+    objects("reparent", { ids: movers, to: { up: 1 } });
+    await app.settle(GEOMETRY);
+    const levels = await sessionLevels();
+    expect(levels).toHaveLength(1);
+    expect(levels[0].name).toBe("B");
+    objects("finishGroup", { all: true });
+    await app.settle(GEOMETRY);
+    const after = byName("B").groupedShapes!;
+    expect(after.every((child) => !child.groupedShapes?.length)).toBe(true);
+    expect(movers.every((id) => after.some((child) => child.id === id))).toBe(true);
+  });
+  it("the last member of the outermost level goes to the top: the session ends, the group is gone", async () => {
+    await design();
+    const ids = byName("A").groupedShapes!.map((child) => child.id);
+    await open("A");
+    objects("reparent", { ids, to: "top" });
+    await app.settle(GEOMETRY);
+    expect(await sessionLevels()).toHaveLength(0);
+    expect(state().shapes.some((shape) => shape.id === byName("A")?.id && shape.groupedShapes?.length)).toBe(false);
+    expect(ids.every((id) => state().shapes.some((shape) => shape.id === id))).toBe(true);
+  });
+  it("Cancel All after a move leaves the document and its history as they were", async () => {
+    await design();
+    const docIndex = state().historyIndex;
+    const before = JSON.stringify(state().shapes);
+    const mover = byName("B").groupedShapes!.find((child) => child.groupedShapes?.length)!.groupedShapes![0].id;
+    await open("B");
+    await open("B2");
+    objects("reparent", { ids: [mover], to: "top" });
+    await app.settle(GEOMETRY);
+    objects("cancelGroup", { all: true });
+    await app.settle(GEOMETRY);
+    if ((await sessionLevels()).length) objects("cancelGroupConfirmed");
+    await app.settle(GEOMETRY);
+    expect(await sessionLevels()).toHaveLength(0);
+    expect(JSON.stringify(state().shapes)).toBe(before);
+    expect(state().historyIndex).toBe(docIndex);
+  });
+  it("objects that are not in the group being edited are refused and nothing changes", async () => {
+    await design();
+    await open("B");
+    const before = JSON.stringify(state().shapes);
+    const index = state().historyIndex;
+    objects("reparent", { ids: [byName("X").id], to: "top" });
+    await app.settle(800);
+    expect(JSON.stringify(state().shapes)).toBe(before);
+    expect(state().historyIndex).toBe(index);
   });
 });

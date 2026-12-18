@@ -14133,6 +14133,8 @@ export function LayerlingEditor({
    */
   const openSessionUnchanged = useCallback((level: OpenGroupLevel) => (
     Boolean(level.session) && projectShapesFingerprint(shapesRef.current) === level.session!.shapesFingerprint
+      // 052 C8: moving objects between levels changes no shape but is a change: Done must apply it, Cancel must ask.
+      && !(level.movedOut?.length) && (!level.openedParts || (level.openedParts.length === level.childIds.length && level.openedParts.every((part) => level.childIds.includes(part.id))))
       && (notesRef.current === level.session!.notes || JSON.stringify(notesRef.current) === JSON.stringify(level.session!.notes))
   ), []);
 
@@ -14158,14 +14160,17 @@ export function LayerlingEditor({
       if (ended === "applied") return { ok: true, message, groupId: session.original.id };
       if (ended === "refused") return { ok: false, message: lastCommitRefusalRef.current || t("status.groupChanged") };
     }
-    const parts = new Set(session.childIds);
+    const parts = new Set([...session.childIds, ...(session.movedOut ?? [])]);
+    // 052 C8: what was moved from this level into a level around it goes back with it (the level around it forgets it).
+    const gone = new Set(session.movedOut ?? []);
+    const around = gone.size ? levels.slice(0, -1).map((level) => (level.childIds.some((id) => gone.has(id)) ? { ...level, childIds: level.childIds.filter((id) => !gone.has(id)) } : level)) : levels.slice(0, -1);
     // The group comes back under its own id, which the level around it still lists - and its notes as they were (written with it, or not at all).
     const outcome = editTransition("cancel", (current) => ({
       shapes: nativeDocument ? replaceAtFirst(current as WorkplaneShape[], parts, [session.original]) : [...current.filter((shape) => !parts.has(shape.id)), session.original],
       from: current.filter((shape) => parts.has(shape.id)).map((shape) => shape.id),
       to: [session.original.id],
       original: session.original,
-      levels: levels.slice(0, -1),
+      levels: around,
       selectedIds: [session.original.id],
       message,
       notes: (notes) => notesPutBack(notes as WorkplaneNote[], session.notes),
@@ -14557,6 +14562,78 @@ export function LayerlingEditor({
     }
   }, [commitGroupPartsStep, groupPartsStepRefused, rebuildGroupFromParts, refuseOpenGroupStep, placeDerived, takeAsyncTicket, ticketRefusalNow]);
   const reparentObjects = useCallback((ids: string[], to: ReparentTarget, beforeId?: string): Promise<OpenGroupOutcome> => reparentJobs([{ ids, to, beforeId }]), [reparentJobs]);
+
+  /**
+   * 052 C8: objects of the level being edited go to an open level around it or to the top level, inside the session. Nothing about the shapes changes (the parts of an open group are loose objects):
+   * the levels' membership does, as ONE history step of its own (the "move" transition; the step records the members, lib/editorHistory.ts `membership`). Before anything is changed the whole chain
+   * is completed in memory as Done would (`finishChain`): a move that Done would refuse is refused now, with Done's own reason. When the last member leaves the group being edited, that group is
+   * empty and goes (as Done of an empty context removes it) and the context becomes the level around it, or the session ends when there is none.
+   */
+  const moveInSession = useCallback(async (ids: string[], to: ReparentTarget, beforeId?: string): Promise<OpenGroupOutcome> => {
+    const levels = openGroupsRef.current;
+    if (!nativeDocument || !levels.length) return refuseOpenGroupStep(t("group.noneOpen"));
+    if (openGroupBusyRef.current) return refuseOpenGroupStep(t("group.busy"));
+    const inner = levels.length - 1;
+    const present = new Set(shapesRef.current.map((shape) => shape.id));
+    const wanted = [...new Set(ids)];
+    if (!wanted.length || wanted.some((id) => !present.has(id) || !levels[inner].childIds.includes(id))) return refuseOpenGroupStep("These objects are not in the group being edited.");
+    let destination: number;
+    if ("to" in to) destination = -1;
+    else if ("up" in to) destination = Math.max(-1, inner - to.up);
+    else {
+      destination = levels.findIndex((level) => level.original.id === to.ancestor);
+      if (destination < 0 || destination >= inner) return refuseOpenGroupStep("That group is not open around the one being edited.");
+    }
+    if (!("to" in to) && "up" in to && (!Number.isInteger(to.up) || to.up < 1)) return refuseOpenGroupStep("The objects are already in that group.");
+    const held = shapesRef.current.find((shape) => wanted.includes(shape.id) && shape.locked);
+    if (held) return refuseOpenGroupStep(t("status.objectLocked"));
+    const moving = new Set(wanted);
+    let next: OpenGroupLevel[] = levels.map((level, index) => {
+      if (index > destination) {
+        const childIds = index === inner ? level.childIds.filter((id) => !moving.has(id)) : level.childIds;
+        return { ...level, childIds, movedOut: [...new Set([...(level.movedOut ?? []), ...wanted])] };
+      }
+      if (index === destination) {
+        const base = level.childIds.filter((id) => !moving.has(id));
+        const after = base.indexOf(levels[index + 1].original.id);
+        const at = beforeId && base.includes(beforeId) ? base.indexOf(beforeId) : after + 1;
+        return { ...level, childIds: [...base.slice(0, at), ...wanted, ...base.slice(at)] };
+      }
+      return level;
+    });
+    // An emptied group goes (Build 0129): the level around it no longer lists it; this repeats outwards while a level has nothing left.
+    const members = (level: OpenGroupLevel) => level.childIds.filter((id) => present.has(id) || next.some((other) => other.original.id === id)).length;
+    const dry: OpenGroupLevel[] = next;
+    while (next.length && members(next[next.length - 1]) === 0) {
+      const gone = next[next.length - 1].original.id;
+      next = next.slice(0, -1).map((level, index, all) => (index === all.length - 1 ? { ...level, childIds: level.childIds.filter((id) => id !== gone) } : level));
+    }
+    openGroupBusyRef.current = true;
+    setOpenGroupBusy(true);
+    try {
+      // The dry run: complete every level in memory exactly as Done All would.
+      const outcome = await finishChain(shapesRef.current, dry, 0, (original, parts, opened) => rebuildGroupFromParts(original, parts, true, opened));
+      if (openGroupsRef.current !== levels) return refuseOpenGroupStep(t("status.groupChanged"));
+      if (!outcome.ok) return refuseOpenGroupStep(outcome.message);
+      const noun = wanted.length === 1 ? "object" : `${wanted.length} objects`;
+      const message = destination < 0 ? `Moved ${noun} to the top level.` : `Moved ${noun} to “${displayShapeName(levels[destination].original)}”.`;
+      sessionEditedRef.current = true;
+      const applied = editTransition("move", (current) => ({
+        shapes: current as WorkplaneShape[],
+        from: [],
+        to: [],
+        levels: next,
+        selectedIds: wanted.filter((id) => current.some((shape) => shape.id === id)),
+        message,
+        endSession: next.length === 0,
+      }));
+      if (applied !== "applied") return { ok: false, message: lastCommitRefusalRef.current || t("status.groupChanged") };
+      return { ok: true, message, partIds: wanted };
+    } finally {
+      openGroupBusyRef.current = false;
+      setOpenGroupBusy(false);
+    }
+  }, [editTransition, nativeDocument, rebuildGroupFromParts, refuseOpenGroupStep]);
 
   /**
    * One part dragged out of an expanded group in the object list (Discussion #1338) lies loose again where it was,
@@ -21968,7 +22045,7 @@ export function LayerlingEditor({
           if (command.intoGroupId && loose) await addShapesToGroup([loose], command.intoGroupId, true);
         })();
       } else if (command.op === "reparent") {
-        void reparentObjects(command.ids, command.to === "top" ? { to: "top" } : command.to, command.beforeId);
+        void (openGroupsRef.current.length ? moveInSession : reparentObjects)(command.ids, command.to === "top" ? { to: "top" } : command.to, command.beforeId);
       } else if (command.op === "openGroup") {
         // The explicit "Edit Group" button: opens the group, and the groups around it on the way when it is nested (one Undo step). A refusal says why itself.
         openGroupAlongPath(command.rootId, command.indices, true);
@@ -21985,7 +22062,7 @@ export function LayerlingEditor({
         requestCancelOpenGroup();
       }
     });
-  }, [nativeDocument, selectShape, openGroupAlongPath, finishOpenGroup, finishAllOpenGroups, requestCancelWholeSession, finishToLevel, cancelWholeSession, cancelOpenGroup, requestCancelOpenGroup, renameShapeById, toggleShapeHiddenById, toggleShapeLockById, toggleShapeLockOfShapeById, updateNestedShape, groupPartsStepRefused, addShapesToGroup, takePartOutOfGroup, reparentObjects, setNotice, editShapes]);
+  }, [nativeDocument, selectShape, openGroupAlongPath, finishOpenGroup, finishAllOpenGroups, requestCancelWholeSession, finishToLevel, cancelWholeSession, cancelOpenGroup, requestCancelOpenGroup, renameShapeById, toggleShapeHiddenById, toggleShapeLockById, toggleShapeLockOfShapeById, updateNestedShape, groupPartsStepRefused, addShapesToGroup, takePartOutOfGroup, reparentObjects, moveInSession, setNotice, editShapes]);
 
   // The focused object, resolved against the current shapes (it follows a group that moves, and ends when its path stops existing: it is never redirected to another object).
   const nestedFocusTarget = useMemo(

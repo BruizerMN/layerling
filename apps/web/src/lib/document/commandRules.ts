@@ -287,7 +287,7 @@ export function reviewEdit(
  *  - cancel:    the level's parts are taken out and the level's OWN original object comes back (`original`, by identity).
  *  - keyRunEnd: the run's state is already in the scene: the very same objects, nothing taken, nothing put.
  */
-export type TransitionKind = "enter" | "done" | "cancel" | "keyRunEnd";
+export type TransitionKind = "enter" | "done" | "cancel" | "keyRunEnd" | "move";
 export type TransitionDeclaration = { kind: TransitionKind; from: readonly string[]; to: readonly string[]; original?: WorkplaneShape };
 
 export function transitionRefused(
@@ -309,7 +309,8 @@ export function transitionRefused(
   if (untouchedBefore.length !== untouchedAfter.length || untouchedBefore.some((shape, index) => untouchedAfter[index] !== shape)) return { reason: "transitionInvalid" };
   const taken = declared.from.map((id) => was.get(id)!);
   const put = declared.to.map((id) => now.get(id)!);
-  if (declared.kind === "keyRunEnd") {
+  // 052 C8: "move" (objects change which open level holds them) changes no shape, like the end of a held key's run; what changes is the membership the step records.
+  if (declared.kind === "keyRunEnd" || declared.kind === "move") {
     if (from.size || to.size || next.length !== current.length || next.some((shape, index) => shape !== current[index])) return { reason: "transitionInvalid" };
     return null;
   }

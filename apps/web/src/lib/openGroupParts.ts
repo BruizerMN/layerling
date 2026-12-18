@@ -11,7 +11,11 @@ import type { WorkplaneNote, WorkplaneShape } from "@/types/layerling";
  * Build 0127 (native app): `openedParts` are the world parts this level opened with (what `restoreGroupedChildren` made), so that Done can tell which parts the person touched: the ones not
  * touched are taken verbatim from `original` and a group's pose (rotation, mirror, resize) is kept (lib/groupPose.ts).
  */
-export type OpenGroupLevel = { original: WorkplaneShape; childIds: string[]; notes: WorkplaneNote[]; session?: OpenGroupSession; openedParts?: WorkplaneShape[] };
+export type OpenGroupLevel = {
+  original: WorkplaneShape; childIds: string[]; notes: WorkplaneNote[]; session?: OpenGroupSession; openedParts?: WorkplaneShape[];
+  /** 052 C8: the objects that left this level (or a level inside it) for a level outside it or for the top level during the session: Cancel of this level takes them back into it. */
+  movedOut?: string[];
+};
 
 /**
  * Build 0122 (native app): what the scene was right after this level opened, so finishing or cancelling can tell that nothing changed (the original comes back
