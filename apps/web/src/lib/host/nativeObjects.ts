@@ -19,10 +19,12 @@ export type ObjectsInvoke =
   | { op: "addToGroup"; ids: string[]; groupId: string }
   | { op: "takeOutOfGroup"; groupId: string; partId: string; beforeId: string | null; intoGroupId: string | null }
   | { op: "openGroup"; rootId: string; indices: number[] }
-  | { op: "finishGroup" }
+  /** `all`: complete every open level (the whole session, one history step), as the Context Bar's Done; without it, the innermost level only. */
+  | { op: "finishGroup"; all?: boolean }
   /** Build 0132: a click on an ancestor in the breadcrumbs: that group becomes the current context; the levels deeper than it complete, transactionally. */
   | { op: "finishToLevel"; groupId: string }
-  | { op: "cancelGroup" }
+  /** `all`: cancel the whole session (the confirmation covers every level); without it, the innermost level only. */
+  | { op: "cancelGroup"; all?: boolean }
   /** Build 0138: turn Workspace View Isolation on or off (the Objects Sidebar's toggle and the View menu item). The page validates and answers with `objects.isolation`. */
   | { op: "isolation"; enabled: boolean }
   /** Build 0122: the host asked the person and they confirmed discarding the changes of the group being edited. */
@@ -100,6 +102,7 @@ export function parseObjectsInvoke(op: string, args: Record<string, unknown>): O
       return isText(args.groupId) ? { op, groupId: args.groupId } : null;
     case "finishGroup":
     case "cancelGroup":
+      return args.all === undefined || typeof args.all === "boolean" ? (args.all ? { op, all: true } : { op }) : null;
     case "cancelGroupConfirmed":
       return { op };
     case "isolation":

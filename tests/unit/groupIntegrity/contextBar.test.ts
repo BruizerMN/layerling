@@ -152,3 +152,23 @@ describe("Build 0133: the legacy floating Group Editing capsule is retired in th
     expect(read("apps/web/src/components/workplane/GroupEditingContextBar.tsx")).toContain("title={note ? `Editing Group ${name}. ${note}` : `Editing Group ${name}`}");
   });
 });
+
+describe("052 Stage B: the bar's labels follow the depth", () => {
+  const bar = (levels: number) => renderToString(createElement(GroupEditingContextBar, { name: "x", state: { opacity: 0.4, references: true }, busy: false, levels, onOpacity: () => undefined, onReferences: () => undefined, onDone: () => undefined, onCancel: () => undefined }));
+  it("one level: Cancel and Done; more than one: Cancel All and Done All", () => {
+    expect(bar(1)).toMatch(/>Cancel</); expect(bar(1)).toMatch(/>Done</);
+    expect(bar(2)).toMatch(/>Cancel All</); expect(bar(2)).toMatch(/>Done All</);
+    expect(bar(3)).not.toMatch(/>Done</);
+  });
+});
+
+describe("052 Stage B: `all` on the host's finish and cancel commands", () => {
+  it("parses a boolean `all`, drops anything else", async () => {
+    const { parseObjectsInvoke } = await import("@/lib/host/nativeObjects");
+    expect(parseObjectsInvoke("finishGroup", { all: true })).toEqual({ op: "finishGroup", all: true });
+    expect(parseObjectsInvoke("cancelGroup", { all: true })).toEqual({ op: "cancelGroup", all: true });
+    expect(parseObjectsInvoke("finishGroup", {})).toEqual({ op: "finishGroup" });
+    expect(parseObjectsInvoke("cancelGroup", { all: false })).toEqual({ op: "cancelGroup" });
+    expect(parseObjectsInvoke("finishGroup", { all: "yes" })).toBeNull();
+  });
+});
