@@ -20,6 +20,8 @@ export type ObjectsInvoke =
   | { op: "takeOutOfGroup"; groupId: string; partId: string; beforeId: string | null; intoGroupId: string | null }
   /** 052 C7: objects inside one group move to the top level (`to: "top"`), up some levels from their parent (`{up: n}`, 1 = the parent's own parent) or to a named ancestor group, in one Undo step; refused whole, with the reason, when they could not keep their place. */
   | { op: "reparent"; ids: string[]; to: "top" | { up: number } | { ancestor: string }; beforeId?: string }
+  /** 052: Group of the objects named; the new group stands where the first of them stood, refused whole (with the reason) when it cannot be made. */
+  | { op: "group"; ids: string[] }
   /** 052: Ungroup of the closed groups named (the same command as the Combine menu); refused whole with the reason and "Nothing was changed". The selection afterwards is the released parts. */
   | { op: "ungroup"; ids: string[] }
   | { op: "openGroup"; rootId: string; indices: number[] }
@@ -107,6 +109,7 @@ export function parseObjectsInvoke(op: string, args: Record<string, unknown>): O
         : null;
     }
     case "ungroup":
+    case "group":
       return Array.isArray(args.ids) && args.ids.length >= 1 && args.ids.length <= MAX_MOVE_IDS && args.ids.every(isText) ? { op, ids: args.ids as string[] } : null;
     case "openGroup":
       // `rootId`: the group on the workplane (or a part of a group being edited) at the start of the path; `indices`: for a nested group, the position of each next group inside the one before.
@@ -248,4 +251,17 @@ export function publishViewIsolationState(state: { enabled: boolean; paused: boo
 /** The host may have lost its copy (a window re-attached): the next state is sent again. */
 export function resetViewIsolationPublication() {
   lastIsolationKey = null;
+}
+
+const REFUSAL_TITLES = { reparent: "Can\u2019t move", ungroup: "Can\u2019t ungroup", group: "Can\u2019t group" } as const;
+/**
+ * 052: tells a host that presents refusals itself that a Move, Ungroup or Group was refused. True when it did (the caller then shows nothing of its own); false when the host does not take
+ * refusals (the caller shows its status notice, as before).
+ */
+export function reportObjectRefusal(op: keyof typeof REFUSAL_TITLES, message: string): boolean {
+  const bridge = getHostBridge();
+  const documentId = nativeDocumentId();
+  if (!documentId || !message || !bridge?.supportsObjectRefusals()) return false;
+  void bridge.sendUi("objects.refused", { documentId, op, title: REFUSAL_TITLES[op], message });
+  return true;
 }

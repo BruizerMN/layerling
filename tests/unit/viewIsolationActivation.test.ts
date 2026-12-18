@@ -28,6 +28,7 @@ const OPS: Record<string, Record<string, unknown>> = {
   takeOutOfGroup: { groupId: "g", partId: "p", beforeId: null, intoGroupId: null },
   reparent: { ids: ["p"], to: { up: 1 } },
   ungroup: { ids: ["g"] },
+  group: { ids: ["a", "b"] },
   openGroup: { rootId: "g", indices: [] },
   finishGroup: {},
   finishToLevel: { groupId: "g" },
@@ -99,5 +100,42 @@ describe("the toggle's request and the state report cross a real bridge (objects
     const bridge = createHostBridge(env, { editorVersion: "1.165.2", editorBuild: "abc123def", capabilities: [DOCUMENT_CAPABILITY, SAVE_CAPABILITY, UI_CAPABILITY] });
     await bridge.connect();
     expect(await bridge.sendUi("objects.isolation", { documentId: DOC, enabled: true, paused: false, shown: null })).toMatchObject({ ok: false });
+  });
+});
+
+describe("the refusal sheet event (objects.refusals.v1)", () => {
+  const withCapabilities = (granted: string[]) => {
+    const posts: HostRequest[] = [];
+    const hello = fx("hello.ui.ok.response.json");
+    (hello.payload as { capabilities: string[] }).capabilities = granted;
+    const env: HostEnvironment = {
+      bootstrap: fx("bootstrap.json", v3Dir),
+      post: async (request) => {
+        posts.push(request);
+        if (request.type === "hello") return { ...hello, id: request.id };
+        if (request.type === "ready") return { ...fx("../v1/ready.ok.response.json", v3Dir), id: request.id };
+        return { ...fx("ui.state.ok.response.json"), id: request.id, type: `${request.type}.ok` };
+      },
+      installReceiver: () => () => undefined,
+      log: () => undefined,
+    };
+    const bridge = createHostBridge(env, { editorVersion: "1.165.2", editorBuild: "abc123def", capabilities: [DOCUMENT_CAPABILITY, SAVE_CAPABILITY, UI_CAPABILITY, "objects.v1", "objects.refusals.v1"] });
+    return { bridge, posts };
+  };
+  it("a host that grants it receives objects.refused with the page's own text", async () => {
+    const h = withCapabilities([DOCUMENT_CAPABILITY, SAVE_CAPABILITY, UI_CAPABILITY, "objects.v1", "objects.refusals.v1"]);
+    await h.bridge.connect();
+    expect(h.bridge.supportsObjectRefusals()).toBe(true);
+    h.posts.length = 0;
+    expect(await h.bridge.sendUi("objects.refused", { documentId: DOC, op: "ungroup", title: "Can\u2019t ungroup", message: "“Body” has an edge treatment. Nothing was changed." })).toMatchObject({ ok: true });
+    expect(h.posts[0]).toMatchObject({ type: "objects.refused", payload: { op: "ungroup", message: "“Body” has an edge treatment. Nothing was changed." } });
+  });
+  it("a host that does not grant it gets nothing: the send is refused cleanly and the page falls back to its notice", async () => {
+    const h = withCapabilities([DOCUMENT_CAPABILITY, SAVE_CAPABILITY, UI_CAPABILITY, "objects.v1"]);
+    await h.bridge.connect();
+    expect(h.bridge.supportsObjectRefusals()).toBe(false);
+    h.posts.length = 0;
+    expect(await h.bridge.sendUi("objects.refused", { documentId: DOC, op: "reparent", title: "t", message: "m" })).toMatchObject({ ok: false });
+    expect(h.posts).toHaveLength(0);
   });
 });

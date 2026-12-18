@@ -484,3 +484,60 @@ describe("052 the blue Context Bar: Cancel All | Done All | Done", () => {
     expect(state().historyIndex).toBe(index);
   });
 });
+
+describe("052 refusal sheet event and the group op", () => {
+  const refusals = () => app.posts.filter((post) => post.type === "objects.refused").map((post) => post.payload as { op: string; title: string; message: string });
+  const plainGroup = (id: string, parts: WorkplaneShape[], patch: Partial<WorkplaneShape> = {}) => ({ ...groupedShape(parts)!, id, name: id, ...patch }) as WorkplaneShape;
+  async function openWith(shapes: WorkplaneShape[]) {
+    app = await App.open(shapes);
+    app.send("ribbon.native", { enabled: true });
+    app.inspectorShown();
+    await app.settle(600);
+    app.select();
+    await app.settle(200);
+  }
+  it("a refused Ungroup is reported once, with the page's own text, and changes nothing", async () => {
+    const g = plainGroup("G", [box("a"), box("b", { x: 40 })], { edgeTreatments: [{ kind: "fillet", amount: 1 }] } as Partial<WorkplaneShape>);
+    await openWith([g]);
+    const before = state().shapes;
+    objects("ungroup", { ids: ["G"] });
+    await app.settle(1500);
+    expect(refusals()).toHaveLength(1);
+    expect(refusals()[0].op).toBe("ungroup");
+    expect(refusals()[0].message).toMatch(/Nothing was changed\.$/);
+    expect(state().shapes).toBe(before);
+  });
+  it("a refused Move is reported with op reparent; a Move that works reports nothing", async () => {
+    await design();
+    objects("reparent", { ids: ["no-such-object"], to: "top" });
+    await app.settle(800);
+    expect(refusals().map((r) => r.op)).toEqual(["reparent"]);
+    const partId = byName("B").groupedShapes!.find((child) => child.groupedShapes?.length)!.groupedShapes![0].id;
+    objects("reparent", { ids: [partId], to: "top" });
+    await app.settle(GEOMETRY);
+    expect(refusals()).toHaveLength(1);
+  });
+  it("the group op: the new group stands where the first named object stood; a locked object refuses (op group)", async () => {
+    await openWith([box("a"), box("b", { x: 40 }), box("c", { x: 80 }), box("L", { x: 120, locked: true })]);
+    objects("group", { ids: ["b", "c"] });
+    await app.settle(GEOMETRY);
+    expect(state().shapes.map((shape) => (shape.groupedShapes?.length ? "G" : shape.name))).toEqual(["a", "G", "L"]);
+    const before = state().shapes;
+    objects("group", { ids: ["a", "L"] });
+    await app.settle(1500);
+    expect(refusals().map((r) => r.op)).toEqual(["group"]);
+    expect(refusals()[0].message).toMatch(/Nothing was changed\.$/);
+    expect(state().shapes).toBe(before);
+  });
+  it("the group op needs two objects, and inside a session only members of the level being edited", async () => {
+    await design();
+    objects("group", { ids: [byName("X").id] });
+    await app.settle(800);
+    expect(refusals().map((r) => r.op)).toEqual(["group"]);
+    await open("B");
+    objects("group", { ids: [byName("X").id, byName("Y1").id] });
+    await app.settle(800);
+    expect(refusals().map((r) => r.op)).toEqual(["group", "group"]);
+    expect(refusals()[1].message).toContain("not in the group being edited");
+  });
+});

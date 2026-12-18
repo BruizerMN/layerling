@@ -207,7 +207,7 @@ import { snapGridStep } from "@/lib/workplaneSettings";
 import { nativeDocumentId } from "@/lib/host/nativeUi";
 import type { HostEvent } from "@/lib/host/hostProtocol";
 import type { DeferredWrite, UpdateOutcome as InspectorUpdateOutcome } from "@/lib/inspector/engine";
-import { nativeObjectsWatching, onNativeObjectsInvoke, onNativeObjectsWatch, publishObjectFocus, publishObjectRows, publishObjectSelection, publishViewIsolationState, resetViewIsolationPublication } from "@/lib/host/nativeObjects";
+import { nativeObjectsWatching, onNativeObjectsInvoke, onNativeObjectsWatch, publishObjectFocus, publishObjectRows, publishObjectSelection, publishViewIsolationState, reportObjectRefusal, resetViewIsolationPublication } from "@/lib/host/nativeObjects";
 import { nestedFocusCard, replaceNestedShape, resolveNestedFocus, type NestedFocusPath } from "@/lib/objectsFocus";
 import { buildObjectRows, objectRowName } from "@/lib/objectsSnapshot";
 import { replaceAtFirst } from "@/lib/openGroupParts";
@@ -3961,6 +3961,13 @@ export function LayerlingEditor({
   const noticeRef = useRef(notice);
   // Build 0142: why the last commit was refused (the Inspector bridge reports it); the notice itself cannot be read synchronously.
   const lastCommitRefusalRef = useRef("");
+  /** 052: while a Move, Ungroup or Group the person asked for runs synchronously, the op its refusals are reported for (see `showRefusal`). */
+  const refusalOpRef = useRef<"reparent" | "ungroup" | "group" | null>(null);
+  /** A refusal of a Move, Ungroup or Group: the host's own sheet when it presents them (and then nothing else), otherwise the status notice. */
+  const showRefusal = useCallback((op: "reparent" | "ungroup" | "group" | null, message: string, sticky?: boolean) => {
+    if (op && reportObjectRefusal(op, message)) return;
+    setNotice(message, sticky);
+  }, []);
   const updateProjectInteractionActiveRef = useRef<(active: boolean) => void>(() => undefined);
   /** Build 0150: set exactly while a native Inspector drag holds the interaction; calling it ends that drag where it is (its work becomes its own history step). Null otherwise, so nothing changes without one. */
   const inspectorDragRef = useRef<(() => void) | null>(null);
@@ -6197,7 +6204,7 @@ export function LayerlingEditor({
     const refuse = (message: string, sticky?: boolean): "refused" => {
       if (message) {
         lastCommitRefusalRef.current = message;
-        setNotice(message, sticky);
+        showRefusal(refusalOpRef.current, message, sticky);
       }
       return "refused";
     };
@@ -6237,7 +6244,7 @@ export function LayerlingEditor({
       return refuse(review.reason === "shapeLock" ? t("status.shapeLockHeld", { name: displayShapeName(review.shape) }) : t("status.objectLocked"));
     }
     return { shapes: current, plan };
-  }, [amendmentHolds, nativeDocument, setNotice]);
+  }, [amendmentHolds, nativeDocument, setNotice, showRefusal]);
 
   /**
    * THE command boundary (L1-4). A command hands in no scene of its own: it is given the document as it is NOW and returns
@@ -13128,20 +13135,24 @@ export function LayerlingEditor({
   const selectedNow = useCallback((ids: readonly string[] = selectedIdsRef.current) => shapesRef.current.filter((shape) => ids.includes(shape.id)), []);
 
   const groupSelected = useCallback(async (given?: unknown) => {
-    // Called from buttons and shortcuts, and from `objects.invoke group` with the ids it names.
+    // Called from buttons and shortcuts, and from `objects.invoke group` with the ids it names (then a refusal goes to the host's sheet when it presents them).
+    const groupOp = Array.isArray(given) ? ("group" as const) : null;
+    const refuseGroup = (message: string) => showRefusal(groupOp, groupOp ? `${message} Nothing was changed.` : message);
     const first = selectedNow(Array.isArray(given) ? (given as string[]) : undefined);
+    // While a group is being edited only its members can be grouped (the same context the ribbon Group works in).
+    if (groupOp && openGroupsRef.current.length && (given as string[]).some((id) => !openGroupsRef.current.at(-1)!.childIds.includes(id))) { refuseGroup("These objects are not in the group being edited."); return; }
     // A locked part says why it stays out of a group, and the way round it, in place of the bare "Object locked".
     if (first.some((shape) => shape.locked)) {
-      setNotice(t("status.groupLocked"));
+      refuseGroup(t("status.groupLocked"));
       return;
     }
     if (first.length < 2) {
-      setNotice(t("status.selectTwoToGroup"));
+      refuseGroup(t("status.selectTwoToGroup"));
       return;
     }
 
     if (first.some((shape) => isNonSolidShape(shape))) {
-      setNotice(t("status.rulerNotSolid"));
+      refuseGroup(t("status.rulerNotSolid"));
       return;
     }
 
@@ -13153,11 +13164,11 @@ export function LayerlingEditor({
     const startedContext = contextActivation();
     const place = await chooseMergeGroup(mergeSources, true, "Group");
     if (!place.proceed) { if (place.notice) setNotice(place.notice); return; }
-    if (contextChanged(startedContext)) { setNotice(t("status.contextChanged"), true); return; }
+    if (contextChanged(startedContext)) { refuseGroup(t("status.contextChanged")); return; }
     // The question may have been open a while: the operands are read again NOW (an edit accepted since is in them), and must still be there.
     const operands = selectedNow(operandIds);
     if (operands.length !== operandIds.length) {
-      setNotice(t("status.groupChanged"));
+      refuseGroup(t("status.groupChanged"));
       return;
     }
     const selectionPivot = activeRotationPivot;
@@ -13178,7 +13189,7 @@ export function LayerlingEditor({
         }));
         return;
       }
-      setNotice(result.failureNotice);
+      refuseGroup(result.failureNotice);
       return;
     }
     const editableGroup = withSelectionPivot(canonicalizeShape({ ...group, groupOperation: "group", ...(groupShouldShowPartColours(operands) ? { multicolor: true } : {}) }), selectionPivot);
@@ -14508,12 +14519,13 @@ export function LayerlingEditor({
    * strict reconstruction and verified in the world; one Undo step, or a refusal that names the object and changes nothing. Closed groups only: an open session has its own rules (C8).
    */
   type ReparentJob = { ids: string[]; to: ReparentTarget; beforeId?: string };
-  const reparentJobs = useCallback(async (jobs: readonly ReparentJob[], options: { message?: string; ungroupOf?: readonly string[]; selectMoved?: boolean } = {}): Promise<OpenGroupOutcome> => {
+  const reparentJobs = useCallback(async (jobs: readonly ReparentJob[], options: { message?: string; ungroupOf?: readonly string[]; selectMoved?: boolean; op?: "reparent" | "ungroup" } = {}): Promise<OpenGroupOutcome> => {
+    const failStep = (message: string): OpenGroupOutcome => { showRefusal(options.op ?? null, message); return { ok: false, message }; };
     const refused = groupPartsStepRefused();
-    if (refused) return refuseOpenGroupStep(refused);
+    if (refused) return failStep(refused);
     const snapshot = shapesRef.current;
     const roots = jobs.map((job) => reparentRoot(snapshot, job.ids));
-    if (roots.some((id) => !id)) return refuseOpenGroupStep("That object is not inside a group.");
+    if (roots.some((id) => !id)) return failStep("That object is not inside a group.");
     const rootShapes = [...new Set(roots as string[])].map((id) => snapshot.find((shape) => shape.id === id)!);
     const ticket = takeAsyncTicket("reparent", rootShapes.map((base) => ({ base, use: "rebuild" as const })));
     const asked = documentStore.state.selectedIds;
@@ -14525,12 +14537,12 @@ export function LayerlingEditor({
       const plans: Extract<Awaited<ReturnType<typeof planReparent>>, { ok: true }>[] = [];
       for (const job of jobs) {
         const plan = await planReparent(working, job.ids, job.to, (original, parts, opened) => rebuildGroupFromParts(original, parts, true, opened), job.beforeId);
-        if (!plan.ok) return refuseOpenGroupStep(plan.message);
+        if (!plan.ok) return failStep(plan.message);
         plans.push(plan);
         working = plan.shapes;
       }
       const stale = ticketRefusalNow(ticket);
-      if (stale) return refuseOpenGroupStep(stale);
+      if (stale) return failStep(stale);
       const moved = plans.flatMap((plan) => plan.moved);
       const wasHidden = new Set(snapshot.filter((shape) => shape.hidden).map((shape) => shape.id));
       const toTop = jobs.every((job) => "to" in job.to);
@@ -14557,14 +14569,14 @@ export function LayerlingEditor({
           : { kind: options.ungroupOf ? "ungroup" : "regroup", from: [plan.rootId], to: [...plan.moved] }) as Replacement),
         options.selectMoved ? undefined : asked,
         options.selectMoved ? moved : undefined);
-      if (held) return refuseOpenGroupStep(held);
+      if (held) return failStep(held);
       return { ok: true, message, partIds: moved, ...(lastRoot.rootAfter ? { groupId: lastRoot.rootAfter } : {}) };
     } finally {
       openGroupBusyRef.current = false;
       setOpenGroupBusy(false);
     }
-  }, [commitGroupPartsStep, groupPartsStepRefused, rebuildGroupFromParts, refuseOpenGroupStep, placeDerived, takeAsyncTicket, ticketRefusalNow]);
-  const reparentObjects = useCallback((ids: string[], to: ReparentTarget, beforeId?: string): Promise<OpenGroupOutcome> => reparentJobs([{ ids, to, beforeId }]), [reparentJobs]);
+  }, [commitGroupPartsStep, groupPartsStepRefused, rebuildGroupFromParts, showRefusal, placeDerived, takeAsyncTicket, ticketRefusalNow]);
+  const reparentObjects = useCallback((ids: string[], to: ReparentTarget, beforeId?: string): Promise<OpenGroupOutcome> => reparentJobs([{ ids, to, beforeId }], { op: "reparent" }), [reparentJobs]);
 
   /**
    * 052 C8: objects of the level being edited go to an open level around it or to the top level, inside the session. Nothing about the shapes changes (the parts of an open group are loose objects):
@@ -14573,23 +14585,24 @@ export function LayerlingEditor({
    * empty and goes (as Done of an empty context removes it) and the context becomes the level around it, or the session ends when there is none.
    */
   const moveInSession = useCallback(async (ids: string[], to: ReparentTarget, beforeId?: string): Promise<OpenGroupOutcome> => {
+    const failMove = (message: string): OpenGroupOutcome => { showRefusal("reparent", message); return { ok: false, message }; };
     const levels = openGroupsRef.current;
-    if (!nativeDocument || !levels.length) return refuseOpenGroupStep(t("group.noneOpen"));
-    if (openGroupBusyRef.current) return refuseOpenGroupStep(t("group.busy"));
+    if (!nativeDocument || !levels.length) return failMove(t("group.noneOpen"));
+    if (openGroupBusyRef.current) return failMove(t("group.busy"));
     const inner = levels.length - 1;
     const present = new Set(shapesRef.current.map((shape) => shape.id));
     const wanted = [...new Set(ids)];
-    if (!wanted.length || wanted.some((id) => !present.has(id) || !levels[inner].childIds.includes(id))) return refuseOpenGroupStep("These objects are not in the group being edited.");
+    if (!wanted.length || wanted.some((id) => !present.has(id) || !levels[inner].childIds.includes(id))) return failMove("These objects are not in the group being edited.");
     let destination: number;
     if ("to" in to) destination = -1;
     else if ("up" in to) destination = Math.max(-1, inner - to.up);
     else {
       destination = levels.findIndex((level) => level.original.id === to.ancestor);
-      if (destination < 0 || destination >= inner) return refuseOpenGroupStep("That group is not open around the one being edited.");
+      if (destination < 0 || destination >= inner) return failMove("That group is not open around the one being edited.");
     }
-    if (!("to" in to) && "up" in to && (!Number.isInteger(to.up) || to.up < 1)) return refuseOpenGroupStep("The objects are already in that group.");
+    if (!("to" in to) && "up" in to && (!Number.isInteger(to.up) || to.up < 1)) return failMove("The objects are already in that group.");
     const held = shapesRef.current.find((shape) => wanted.includes(shape.id) && shape.locked);
-    if (held) return refuseOpenGroupStep(t("status.objectLocked"));
+    if (held) return failMove(t("status.objectLocked"));
     const moving = new Set(wanted);
     let next: OpenGroupLevel[] = levels.map((level, index) => {
       if (index > destination) {
@@ -14616,8 +14629,8 @@ export function LayerlingEditor({
     try {
       // The dry run: complete every level in memory exactly as Done All would.
       const outcome = await finishChain(shapesRef.current, dry, 0, (original, parts, opened) => rebuildGroupFromParts(original, parts, true, opened));
-      if (openGroupsRef.current !== levels) return refuseOpenGroupStep(t("status.groupChanged"));
-      if (!outcome.ok) return refuseOpenGroupStep(outcome.message);
+      if (openGroupsRef.current !== levels) return failMove(t("status.groupChanged"));
+      if (!outcome.ok) return failMove(outcome.message);
       const noun = wanted.length === 1 ? "object" : `${wanted.length} objects`;
       const message = destination < 0 ? `Moved ${noun} to the top level.` : `Moved ${noun} to “${displayShapeName(levels[destination].original)}”.`;
       sessionEditedRef.current = true;
@@ -14636,7 +14649,7 @@ export function LayerlingEditor({
       openGroupBusyRef.current = false;
       setOpenGroupBusy(false);
     }
-  }, [editTransition, nativeDocument, rebuildGroupFromParts, refuseOpenGroupStep]);
+  }, [editTransition, nativeDocument, rebuildGroupFromParts, showRefusal]);
 
   /**
    * One part dragged out of an expanded group in the object list (Discussion #1338) lies loose again where it was,
@@ -14995,12 +15008,12 @@ export function LayerlingEditor({
           return walk(shapesRef.current);
         });
         const groups = found.filter((shape): shape is WorkplaneShape => Boolean(shape?.groupedShapes?.length));
-        if (onlyIds.length !== nested.length || found.length !== groups.length) { refuseOpenGroupStep("Ungroup works on groups, and on one kind of place at a time. Nothing was changed."); return; }
+        if (onlyIds.length !== nested.length || found.length !== groups.length) { showRefusal("ungroup", "Ungroup works on groups, and on one kind of place at a time. Nothing was changed."); return; }
         const held = groups.find((group) => groupHeld(group));
-        if (held) { refuseOpenGroupStep(`“${displayShapeName(held)}” is locked. Unlock it first. Nothing was changed.`); return; }
-        if (groups.some((group) => group.edgeTreatments?.length || wasGroupBeforeEdgeTreatments(group))) { refuseOpenGroupStep("A group has an edge treatment that Ungroup would lose. Remove the treatment first. Nothing was changed."); return; }
-        if (!groups.every((group) => reparentable(shapesRef.current, group.groupedShapes!.map((child) => child.id)))) { refuseOpenGroupStep("These parts cannot be told apart from others in the design (shared ids). Nothing was changed."); return; }
-        void reparentJobs(groups.map((group) => ({ ids: group.groupedShapes!.map((child) => child.id), to: { up: 1 } })), { message: groups.length === 1 ? t("status.ungroupedOne") : t("status.ungroupedMany", { count: groups.length }), selectMoved: false });
+        if (held) { showRefusal("ungroup", `“${displayShapeName(held)}” is locked. Unlock it first. Nothing was changed.`); return; }
+        if (groups.some((group) => group.edgeTreatments?.length || wasGroupBeforeEdgeTreatments(group))) { showRefusal("ungroup", "A group has an edge treatment that Ungroup would lose. Remove the treatment first. Nothing was changed."); return; }
+        if (!groups.every((group) => reparentable(shapesRef.current, group.groupedShapes!.map((child) => child.id)))) { showRefusal("ungroup", "These parts cannot be told apart from others in the design (shared ids). Nothing was changed."); return; }
+        void reparentJobs(groups.map((group) => ({ ids: group.groupedShapes!.map((child) => child.id), to: { up: 1 } })), { message: groups.length === 1 ? t("status.ungroupedOne") : t("status.ungroupedMany", { count: groups.length }), selectMoved: false, op: "ungroup" });
         return;
       }
     }
@@ -15014,10 +15027,13 @@ export function LayerlingEditor({
           message: groups.length === 1 ? t("status.ungroupedOne") : t("status.ungroupedMany", { count: groups.length }),
           ungroupOf: groups.map((group) => group.id),
           selectMoved: true,
+          op: "ungroup",
         });
         return;
       }
     }
+    refusalOpRef.current = "ungroup";
+    try {
     editShapes("ungroup", (current, selected) => {
       const chosen = current.filter((shape) => (onlyIds ?? selected).includes(shape.id));
       // A group of locked shape is not taken apart; a group merely holding such a part is, and the part keeps its lock.
@@ -15054,7 +15070,10 @@ export function LayerlingEditor({
         effects: () => placeDerived(partsByGroup.map(([groupId, parts]) => [groupId, parts.map((part) => part.id)] as const)),
       };
     });
-  }, [editShapes, nativeDocument, placeDerived, reparentJobs]);
+    } finally {
+      refusalOpRef.current = null;
+    }
+  }, [editShapes, nativeDocument, placeDerived, reparentJobs, showRefusal]);
 
   /** Why a wrap failed, in the units the editor shows. */
   const cylinderWrapErrorText = useCallback((error: CylinderWrapError, shape: WorkplaneShape, diameter: number) => {
@@ -22090,6 +22109,8 @@ export function LayerlingEditor({
         })();
       } else if (command.op === "ungroup") {
         ungroupSelected(command.ids);
+      } else if (command.op === "group") {
+        void groupSelected(command.ids);
       } else if (command.op === "reparent") {
         void (openGroupsRef.current.length ? moveInSession : reparentObjects)(command.ids, command.to === "top" ? { to: "top" } : command.to, command.beforeId);
       } else if (command.op === "openGroup") {

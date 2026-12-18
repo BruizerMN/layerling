@@ -51,6 +51,8 @@ export const VISUAL_GROUPS_CAPABILITY = "visualGroups.v1";
  * says whether anyone looks (`objects.watch`) and asks for changes with `objects.invoke`. The editor stays the only source of truth.
  */
 export const OBJECTS_CAPABILITY = "objects.v1";
+/** 052: the host presents a refused Move, Ungroup or Group itself (a document-modal sheet) when it grants this; without it the page shows its status notice as before. */
+export const OBJECT_REFUSALS_CAPABILITY = "objects.refusals.v1";
 /**
  * Native Inspector (additive, needs `ui.v1`; Build 0142, Stage 1a Part II): the host draws the Inspector's rows natively and asks the page to carry out what the person did.
  * Everything about the protocol (message types, fields, ops, statuses) is defined once in `inspector-protocol.v1.json`, which is also the native repository's copy;
@@ -64,7 +66,7 @@ export const INSPECTOR_GESTURE_PHASES: readonly string[] = INSPECTOR_REGISTRY.ge
 export const INSPECTOR_ACK_STATUSES: readonly string[] = INSPECTOR_REGISTRY.ackStatus;
 export const INSPECTOR_MAX_OBJECT_IDS: number = INSPECTOR_REGISTRY.limits.maxObjectIds;
 export const INSPECTOR_MAX_TEXT_LENGTH: number = INSPECTOR_REGISTRY.limits.maxTextLength;
-export const OBJECTS_OPS = ["select", "focus", "rename", "setHidden", "setLocked", "setShapeLocked", "moveObjects", "addToGroup", "takeOutOfGroup", "reparent", "ungroup", "openGroup", "finishGroup", "finishToLevel", "cancelGroup", "cancelGroupConfirmed", "isolation"] as const;
+export const OBJECTS_OPS = ["select", "focus", "rename", "setHidden", "setLocked", "setShapeLocked", "moveObjects", "addToGroup", "takeOutOfGroup", "reparent", "ungroup", "group", "openGroup", "finishGroup", "finishToLevel", "cancelGroup", "cancelGroupConfirmed", "isolation"] as const;
 export const VISUAL_GROUPS_OPS = ["create", "rename", "delete", "toggleGroup", "toggleObject", "removeObject", "select", "assign", "pickResult", "move", "focusGroup", "renameObject", "lockGroup", "toggleObjectLock"] as const;
 /**
  * Insert Layerling files (additive, needs `ui.v1`; Build 0070): the host owns the menu command and the file panel; the editor owns the import. The host sends
@@ -300,6 +302,17 @@ export interface ObjectsIsolationRequest {
   protocol: number;
   payload: { documentId: string; enabled: boolean; paused: boolean; shown: number | null };
 }
+/**
+ * `objects.refusals.v1` (052): a Move (`reparent`), Ungroup or Group that the person asked for was refused. `message` is the page's own text (what was refused and why, ending "Nothing was changed.");
+ * `title` is a short heading. Sent only to a host that granted the capability, and then INSTEAD of the status notice.
+ */
+export interface ObjectsRefusedRequest {
+  id: string;
+  session: string;
+  type: "objects.refused";
+  protocol: number;
+  payload: { documentId: string; op: "reparent" | "ungroup" | "group"; title: string; message: string };
+}
 /** `visualGroups.v1`: what the palette shows (groups with their aggregate eye, members with name and own hidden flag, the selected members). Sent on change only. */
 export interface VisualGroupsStateRequest {
   id: string;
@@ -493,6 +506,7 @@ export type HostRequest =
   | ObjectsSelectionRequest
   | ObjectsFocusRequest
   | ObjectsIsolationRequest
+  | ObjectsRefusedRequest
   | VisualGroupsStateRequest
   | VisualGroupsChooseRequest
   | VisualGroupsPickRequest

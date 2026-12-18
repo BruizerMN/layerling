@@ -9,6 +9,7 @@ import {
   RIBBON_CAPABILITY,
   VISUAL_GROUPS_CAPABILITY,
   OBJECTS_CAPABILITY,
+  OBJECT_REFUSALS_CAPABILITY,
   INSPECTOR_CAPABILITY,
   DESIGN_INSERT_CAPABILITY,
   LINKED_CAPABILITY,
@@ -142,6 +143,8 @@ export interface HostBridge {
   supportsVisualGroups(): boolean;
   /** True once the host granted `objects.v1` (the Objects Sidebar's hierarchy). */
   supportsObjects(): boolean;
+  /** 052: the host presents refused Move, Ungroup and Group itself. */
+  supportsObjectRefusals(): boolean;
   /** True once the host granted `inspector.v1` (the native Inspector). */
   supportsInspector(): boolean;
   /** True once the host granted `designInsert.v1` (File > Import Layerling Files). */
@@ -172,7 +175,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 export type DocumentMessageType = "document.request" | "document.progress" | "document.opened" | "document.failed";
-export type UiMessageType = "ui.state" | "ui.action" | "settings.state" | "menu.show" | "ribbon.state" | "visualGroups.state" | "visualGroups.choose" | "visualGroups.pick" | "objects.tree" | "objects.patch" | "objects.selection" | "objects.focus" | "objects.isolation" | "inspector.context" | "inspector.values" | "inspector.ack" | "inspector.flushed" | "inspector.surface" | "inspector.actAck" | "designInsert.result" | "linked.opened" | "linked.progress" | "linked.result" | "linked.needed" | "linked.packageReferences" | "linked.packageCopied" | "linked.extracted" | "linked.convertRequested";
+export type UiMessageType = "ui.state" | "ui.action" | "settings.state" | "menu.show" | "ribbon.state" | "visualGroups.state" | "visualGroups.choose" | "visualGroups.pick" | "objects.tree" | "objects.patch" | "objects.selection" | "objects.focus" | "objects.isolation" | "objects.refused" | "inspector.context" | "inspector.values" | "inspector.ack" | "inspector.flushed" | "inspector.surface" | "inspector.actAck" | "designInsert.result" | "linked.opened" | "linked.progress" | "linked.result" | "linked.needed" | "linked.packageReferences" | "linked.packageCopied" | "linked.extracted" | "linked.convertRequested";
 export type SaveMessageType = "document.changed" | "document.save.progress" | "document.save.commit" | "document.save.failed";
 
 export function createHostBridge(env: HostEnvironment | null, options: HostBridgeOptions): HostBridge {
@@ -227,6 +230,7 @@ export function createHostBridge(env: HostEnvironment | null, options: HostBridg
   const ribbonGranted = () => uiGranted() && (connection.state === "connected" || connection.state === "ready") && connection.capabilities.includes(RIBBON_CAPABILITY);
   const visualGroupsGranted = () => uiGranted() && (connection.state === "connected" || connection.state === "ready") && connection.capabilities.includes(VISUAL_GROUPS_CAPABILITY);
   const inspectorGranted = () => uiGranted() && (connection.state === "connected" || connection.state === "ready") && connection.capabilities.includes(INSPECTOR_CAPABILITY);
+  const objectRefusalsGranted = () => uiGranted() && (connection.state === "connected" || connection.state === "ready") && connection.capabilities.includes(OBJECT_REFUSALS_CAPABILITY);
   const objectsGranted = () => uiGranted() && (connection.state === "connected" || connection.state === "ready") && connection.capabilities.includes(OBJECTS_CAPABILITY);
   const designInsertGranted = () => uiGranted() && (connection.state === "connected" || connection.state === "ready") && connection.capabilities.includes(DESIGN_INSERT_CAPABILITY);
   const linkedGranted = () => uiGranted() && (connection.state === "connected" || connection.state === "ready") && connection.capabilities.includes(LINKED_CAPABILITY);
@@ -333,7 +337,7 @@ export function createHostBridge(env: HostEnvironment | null, options: HostBridg
       return outcome.kind === "ok" ? { ok: true as const, payload: outcome.payload } : { ok: false as const, failure: outcome.failure };
     },
     async sendUi(type, payload) {
-      if (!uiGranted() || (type === "menu.show" && !menuGranted()) || (type === "ribbon.state" && !ribbonGranted()) || ((type === "visualGroups.state" || type === "visualGroups.choose" || type === "visualGroups.pick") && !visualGroupsGranted()) || ((type === "objects.tree" || type === "objects.patch" || type === "objects.selection" || type === "objects.focus" || type === "objects.isolation") && !objectsGranted()) || ((type === "inspector.context" || type === "inspector.values" || type === "inspector.ack" || type === "inspector.flushed" || type === "inspector.surface" || type === "inspector.actAck") && !inspectorGranted()) || (type === "designInsert.result" && !designInsertGranted()) || (type.startsWith("linked.") && !linkedGranted())) return { ok: false as const, failure: { code: "unsupported-capability" as const, message: "the host did not grant ui support" } };
+      if (!uiGranted() || (type === "menu.show" && !menuGranted()) || (type === "ribbon.state" && !ribbonGranted()) || ((type === "visualGroups.state" || type === "visualGroups.choose" || type === "visualGroups.pick") && !visualGroupsGranted()) || ((type === "objects.tree" || type === "objects.patch" || type === "objects.selection" || type === "objects.focus" || type === "objects.isolation") && !objectsGranted()) || ((type === "inspector.context" || type === "inspector.values" || type === "inspector.ack" || type === "inspector.flushed" || type === "inspector.surface" || type === "inspector.actAck") && !inspectorGranted()) || (type === "objects.refused" && !objectRefusalsGranted()) || (type === "designInsert.result" && !designInsertGranted()) || (type.startsWith("linked.") && !linkedGranted())) return { ok: false as const, failure: { code: "unsupported-capability" as const, message: "the host did not grant ui support" } };
       const request = { id: nextId(), session, type, protocol: negotiated, payload } as HostRequest;
       const outcome = await exchange(request, `${type}.ok`);
       return outcome.kind === "ok" ? { ok: true as const, payload: outcome.payload } : { ok: false as const, failure: outcome.failure };
@@ -343,6 +347,7 @@ export function createHostBridge(env: HostEnvironment | null, options: HostBridg
     supportsRibbon: ribbonGranted,
     supportsVisualGroups: visualGroupsGranted,
     supportsObjects: objectsGranted,
+    supportsObjectRefusals: objectRefusalsGranted,
     supportsInspector: inspectorGranted,
     supportsDesignInsert: designInsertGranted,
     supportsLinked: linkedGranted,
@@ -389,7 +394,7 @@ export function startHostBridge(win?: HostWindow): () => void {
   const bridge = createHostBridge(env, {
     editorVersion: process.env.NEXT_PUBLIC_APP_VERSION ?? "unknown",
     editorBuild: process.env.NEXT_PUBLIC_BUILD_ID ?? "unknown",
-    capabilities: [DOCUMENT_CAPABILITY, SAVE_CAPABILITY, UI_CAPABILITY, UI_MENU_CAPABILITY, RIBBON_CAPABILITY, VISUAL_GROUPS_CAPABILITY, OBJECTS_CAPABILITY, INSPECTOR_CAPABILITY, DESIGN_INSERT_CAPABILITY, LINKED_CAPABILITY],
+    capabilities: [DOCUMENT_CAPABILITY, SAVE_CAPABILITY, UI_CAPABILITY, UI_MENU_CAPABILITY, RIBBON_CAPABILITY, VISUAL_GROUPS_CAPABILITY, OBJECTS_CAPABILITY, OBJECT_REFUSALS_CAPABILITY, INSPECTOR_CAPABILITY, DESIGN_INSERT_CAPABILITY, LINKED_CAPABILITY],
   });
   activeBridge = bridge;
   bridgeListeners.forEach((listener) => listener(bridge));
