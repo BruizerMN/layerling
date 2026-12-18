@@ -5,7 +5,7 @@
 import manifoldModule from "manifold-3d";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App, box } from "./harness";
-import { buildGroupedShapeFromSelection } from "@/lib/editorBooleans";
+import { buildGroupedShapeFromSelection, groupedShape } from "@/lib/editorBooleans";
 import { rememberManifoldRuntime } from "@/lib/manifoldHandle";
 import type { DocumentState } from "@/lib/document/store";
 import type { WorkplaneShape } from "@/types/layerling";
@@ -378,5 +378,53 @@ describe("052 Ungroup audit", () => {
     expect(state().shapes.filter((shape) => shape.name.startsWith("A-")).every((shape) => shape.hidden)).toBe(true);
     expect(state().shapes.filter((shape) => shape.name.startsWith("P-")).every((shape) => !shape.hidden)).toBe(true);
     expect(index).toBeLessThan(state().historyIndex);
+  });
+});
+
+/* 052: the three paths of Ungroup that are not the primitive refuse rather than change geometry or override a lock. */
+describe("052 Ungroup safeguards on the earlier path", () => {
+  const plainGroup = (id: string, parts: WorkplaneShape[], patch: Partial<WorkplaneShape> = {}) => ({ ...groupedShape(parts)!, id, name: id, ...patch }) as WorkplaneShape;
+  async function openWith(shapes: WorkplaneShape[]) {
+    app = await App.open(shapes);
+    app.send("ribbon.native", { enabled: true });
+    app.inspectorShown();
+    await app.settle(600);
+    app.select();
+    await app.settle(200);
+  }
+  const unchangedAfter = async (act: () => void) => {
+    const before = state().shapes, index = state().historyIndex;
+    act();
+    await app.settle(1500);
+    expect(state().shapes).toBe(before);
+    expect(state().historyIndex).toBe(index);
+  };
+  it("an edge-treated group is not taken apart (the treatment would be lost): refused, nothing changes", async () => {
+    const g = plainGroup("G", [box("a"), box("b", { x: 40 })], { edgeTreatments: [{ kind: "fillet", amount: 1 }] } as Partial<WorkplaneShape>);
+    await openWith([g, box("other", { x: 200 })]);
+    await unchangedAfter(() => objects("ungroup", { ids: ["G"] }));
+  });
+  it("a group with Lock Object or Lock Properties is not taken apart: refused, nothing changes, the lock stays", async () => {
+    await openWith([plainGroup("G", [box("a"), box("b", { x: 40 })], { locked: true }), plainGroup("H", [box("c", { x: 100 }), box("d", { x: 140 })], { shapeLocked: true })]);
+    await unchangedAfter(() => objects("ungroup", { ids: ["G"] }));
+    await unchangedAfter(() => objects("ungroup", { ids: ["H"] }));
+    expect(byName("G").locked).toBe(true);
+    expect(byName("H").shapeLocked).toBe(true);
+  });
+  it("a part with its own lock comes out with the lock it had (never overridden)", async () => {
+    const g = plainGroup("G", [box("a"), box("b", { x: 40 })]);
+    const held = { ...g, groupedShapes: g.groupedShapes!.map((child, index) => (index === 0 ? { ...child, shapeLocked: true } : { ...child, locked: true })) } as WorkplaneShape;
+    await openWith([held]);
+    objects("ungroup", { ids: ["G"] });
+    await app.settle(GEOMETRY);
+    expect(state().shapes.find((shape) => shape.name === "a")!.shapeLocked).toBe(true);
+    expect(state().shapes.find((shape) => shape.name === "b")!.locked).toBe(true);
+    expect(state().shapes.some((shape) => shape.id === "G")).toBe(false);
+  });
+  it("objects.invoke group: the new group stands where the first named object stood", async () => {
+    await openWith([box("a"), box("b", { x: 40 }), box("c", { x: 80 })]);
+    objects("group", { ids: ["b", "c"] });
+    await app.settle(GEOMETRY);
+    expect(state().shapes.map((shape) => (shape.groupedShapes?.length ? "G" : shape.name))).toEqual(["a", "G"]);
   });
 });

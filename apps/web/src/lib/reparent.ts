@@ -214,3 +214,38 @@ export function placeAfterGroup<T extends { id: string }>(shapes: readonly T[], 
   if (!loose.length || anchor < 0) return [...shapes];
   return [...rest.slice(0, anchor + 1), ...loose, ...rest.slice(anchor + 1)];
 }
+
+/** The leaves of a group by their place in it (the path of positions), exactly placed, for judging an Ungroup whose parts cannot be told apart by id. */
+function pathLeaves(shape: WorkplaneShape, parent: THREE.Matrix4, stretched: boolean, prefix: string, out: Map<string, Placed>): void {
+  const here = parent.clone().multiply(frameMatrix(shape));
+  const stretchedHere = stretched || resizedAtAll(frameOf(shape).S);
+  (shape.groupedShapes ?? []).forEach((child, index) => {
+    const key = `${prefix}${index}`;
+    if (child.groupedShapes?.length) pathLeaves(child, here, stretchedHere, `${key}/`, out);
+    else out.set(key, { shape: child, corners: localCorners(child).map((corner) => corner.applyMatrix4(here)), stretched: stretchedHere });
+  });
+}
+
+/**
+ * Whether Ungroup of `group` into `parts` (what `restoreGroupedChildren` makes of it, in order) keeps every body where it is, as a refusal text, or null when it does. Used by the paths of Ungroup that do not go
+ * through `planReparent` (inside a session, parts whose ids are not unique): the same exact comparison, by position instead of by id, and the same rule for kinds that do not follow a stretch.
+ */
+export function ungroupProblem(group: WorkplaneShape, parts: readonly WorkplaneShape[]): string | null {
+  const before = new Map<string, Placed>();
+  pathLeaves(group, new THREE.Matrix4(), false, "", before);
+  const after = new Map<string, Placed>();
+  parts.forEach((part, index) => {
+    if (part.groupedShapes?.length) pathLeaves(part, new THREE.Matrix4(), false, `${index}/`, after);
+    else after.set(`${index}`, { shape: part, corners: localCorners(part), stretched: false });
+  });
+  for (const [key, leaf] of before) {
+    const now = after.get(key);
+    if (!now) return `“${displayShapeName(leaf.shape)}” would be lost by Ungroup.`;
+    if (leaf.stretched && !SUPPORTED_KINDS.has(leaf.shape.kind) && leaf.shape.kind !== "star") {
+      return `“${displayShapeName(leaf.shape)}” is a ${leaf.shape.kind.replace(/([A-Z])/g, " $1").toLowerCase()}, whose shape does not follow a stretch, and it is in a group that has been resized.`;
+    }
+    const deviation = leafDeviation(leaf, now);
+    if (!(deviation <= REPARENT_TOLERANCE_MM)) return `“${displayShapeName(leaf.shape)}” would not keep its place and shape (it would move ${Number.isFinite(deviation) ? `${deviation.toFixed(2)} mm` : "and change"}).`;
+  }
+  return null;
+}

@@ -106,6 +106,9 @@ export interface InspectorEnv {
   openGroup?(id: string): void;
   canSeparateParts?(id: string): boolean;
   separateParts?(id: string): void;
+  /** 052: why Ungroup cannot run for this group now (null: it can), and Ungroup itself. */
+  ungroupBlocked?(id: string): string | null;
+  ungroup?(id: string): void;
   /** Build 0147: where X and Y measure from (the Inspector's card preference). */
   setPositionAtEdge?(atEdge: boolean): void;
   /** Build 0147: the Keep Proportions switch (the viewport's proportion lock). */
@@ -702,6 +705,7 @@ export class InspectorEngine {
     for (const { section, config } of generalRows(shape, onUpdate, {
       canOpenGroup: this.env.canOpenGroup?.(id) ?? false, canSeparateParts: this.env.canSeparateParts?.(id) ?? false,
       onOpenGroup: () => this.env.openGroup?.(id), onSeparateParts: () => this.env.separateParts?.(id),
+      ...(this.env.ungroup ? { onUngroup: () => this.env.ungroup?.(id), ungroupBlocked: this.env.ungroupBlocked?.(id) ?? null } : {}),
     })) push(config, section, false);
     if (shape.sketchProfile && this.env.editSketch) push({ type: "action", id: "editSketch", label: t("inspector.editSketch"), onInvoke: () => this.env.editSketch?.(id) } as ActionRowConfig, "general", frozen);
     // Convert to Linked Smart Object…: for a group; greyed, with the reason as its hint, when this one cannot be converted.

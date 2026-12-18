@@ -61,6 +61,9 @@ export interface GeneralRowOptions {
   /** The editor can open this object's group for editing (Edit Group). */
   canOpenGroup?: boolean;
   canSeparateParts?: boolean;
+  /** 052: Ungroup in the Group section (native Inspector only: offered when `onUngroup` is given); `ungroupBlocked` is why it cannot run now, shown as its hint. */
+  onUngroup?: () => void;
+  ungroupBlocked?: string | null;
   /** Run the actions (the editor's own handlers). */
   onOpenGroup?: () => void;
   onSeparateParts?: () => void;
@@ -100,6 +103,7 @@ export function generalRows(shape: WorkplaneShape, onUpdate: ShapeInspectorUpdat
       hint: shape.groupResize === "keepParts" ? t(groupCanKeepParts(shape) ? "inspector.groupResizeKeepPartsHint" : "inspector.groupResizeStretchedHint") : undefined,
       onChange: (value: string) => onUpdate(generalPatch.groupResize(value)) } as ShapePropertyConfig);
   }
+  if (isGroup && options.onUngroup) group({ type: "action", id: "ungroup", label: t("contextMenu.ungroup"), hint: options.ungroupBlocked ?? undefined, disabled: facts.frozen || Boolean(options.ungroupBlocked), onInvoke: () => options.onUngroup?.() });
   group({ type: "action", id: "separateParts", label: t("inspector.separateParts"), disabled: facts.frozen || !options.canSeparateParts || !options.onSeparateParts, onInvoke: () => options.onSeparateParts?.() });
   return rows;
 }

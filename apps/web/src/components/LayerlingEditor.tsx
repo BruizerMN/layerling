@@ -369,7 +369,7 @@ import { roundedAlignedValue } from "@/lib/alignRounding";
 import { buildSketchLoftFromSelection, canSketchLoft } from "@/lib/sketchLoft";
 import { alignBounds, sizeAlignmentState, sizedShapesForSelection } from "@/lib/alignSize";
 import { ALIGN_PLATE_ID, alignPlateShape, distributedShapesForSelection, distributionState, type DistributeProblem, type DistributeResult } from "@/lib/alignDistribute";
-import { placeAfterGroup, planReparent, reparentable, reparentRoot, type ReparentTarget } from "@/lib/reparent";
+import { placeAfterGroup, planReparent, reparentable, reparentRoot, ungroupProblem, type ReparentTarget } from "@/lib/reparent";
 import { cloneAsGroupChild, meshDataToManifoldMesh, shapeToManifoldSolid, withClosedHolesNote, withConnectorsNote, stretchNotice, stretchLengthLabel, type RebuildStretchedGroup, MAX_STRETCH_LENGTH, DEFAULT_STRETCH_LENGTH, unionOverlappingExportMeshes, exportBodiesWithLooseHoles, formatSectionOffset, SECTION_SEEN_FROM_KEYS, visibleExportShapes, multicolorExportSolids, exportFaceColors, colorSeparatedExportMeshes, disposeManifold, canIntersectShapes, buildIntersectionShapeFromSelection, canHullShapes, buildHullShapeFromSelection, groupedShape, quaternionForShape, rotationFromQuaternion, cleanShapePatch, restoreGroupedChildren, restoreGroupedChildrenForEdges } from "@/lib/editorBooleans";
 import { handleViewArrowKey } from "@/lib/viewArrowKeys";
 import { createKeyRepeatBatch } from "@/lib/keyRepeatBatch";
@@ -13127,8 +13127,9 @@ export function LayerlingEditor({
   /** What a structural command works on: the objects selected NOW, read from the document as it is (not as last drawn). */
   const selectedNow = useCallback((ids: readonly string[] = selectedIdsRef.current) => shapesRef.current.filter((shape) => ids.includes(shape.id)), []);
 
-  const groupSelected = useCallback(async () => {
-    const first = selectedNow();
+  const groupSelected = useCallback(async (given?: unknown) => {
+    // Called from buttons and shortcuts, and from `objects.invoke group` with the ids it names.
+    const first = selectedNow(Array.isArray(given) ? (given as string[]) : undefined);
     // A locked part says why it stays out of a group, and the way round it, in place of the bare "Object locked".
     if (first.some((shape) => shape.locked)) {
       setNotice(t("status.groupLocked"));
@@ -14977,12 +14978,15 @@ export function LayerlingEditor({
     openGroupForEditing(selectedShapes[0].id);
   }, [openGroupForEditing, selectedShapes]);
 
-  const ungroupSelected = useCallback(() => {
+  const ungroupSelected = useCallback((given?: unknown) => {
+    // Called from buttons (with their modifiers) and from `objects.invoke ungroup` (with the ids it names).
+    const onlyIds = Array.isArray(given) ? (given as string[]) : undefined;
+    const wantedIds = onlyIds ?? selectedIdsRef.current;
     // 052 C7 (native): a plain group is taken apart by the reparent primitive: its parts stand where the group stood, under the ids they were stored with, each verified in the world; a group
     // with a fillet or chamfer, a locked one or one whose parts' ids are not unique keeps the earlier path.
     // Not while a group is open for editing: there the command works on the objects of the context (the earlier path, inside the session's own rules).
     if (nativeDocument && openGroupsRef.current.length === 0) {
-      const groups = shapesRef.current.filter((shape) => selectedIdsRef.current.includes(shape.id));
+      const groups = shapesRef.current.filter((shape) => wantedIds.includes(shape.id));
       const plain = groups.length > 0 && groups.every((shape) => shape.groupedShapes?.length && !shape.locked && !groupHeld(shape)
         && shape.groupedShapes.every((child) => typeof child.id === "string" && child.id.length > 0)
         && !shape.edgeTreatments?.length && !wasGroupBeforeEdgeTreatments(shape));
@@ -14996,10 +15000,17 @@ export function LayerlingEditor({
       }
     }
     editShapes("ungroup", (current, selected) => {
-      const chosen = current.filter((shape) => selected.includes(shape.id));
+      const chosen = current.filter((shape) => (onlyIds ?? selected).includes(shape.id));
       // A group of locked shape is not taken apart; a group merely holding such a part is, and the part keeps its lock.
-      if (chosen.some((shape) => shape.locked)) return { refused: t("status.objectLocked") };
-      if (chosen.some(groupHeld)) return { refused: t("status.shapeLockRefused") };
+      // 052 (native): every refusal says that nothing was changed; no lock is ever overridden.
+      const nothing = (text: string) => (nativeDocument ? `${text} Nothing was changed.` : text);
+      if (chosen.some((shape) => shape.locked)) return { refused: nothing(t("status.objectLocked")) };
+      if (chosen.some(groupHeld)) return { refused: nothing(t("status.shapeLockRefused")) };
+      // 052 (native): a group with a fillet or chamfer is one mesh with the history of its features; taking it apart would give back the body before them and lose the treatment. Not done: it is refused.
+      if (nativeDocument) {
+        const treated = chosen.find((shape) => shape.edgeTreatments?.length || wasGroupBeforeEdgeTreatments(shape));
+        if (treated) return { refused: `“${displayShapeName(treated)}” has an edge treatment (a fillet or chamfer) that Ungroup would lose. Remove the treatment first. Nothing was changed.` };
+      }
       const groups = chosen.filter((shape) => shape.groupedShapes?.length || wasGroupBeforeEdgeTreatments(shape));
       if (groups.length === 0) return { refused: t("status.selectGroupFirst") };
       const groupIds = new Set(groups.map((shape) => shape.id));
@@ -15007,6 +15018,13 @@ export function LayerlingEditor({
       const tookEdgesBack = groups.some((shape) => !shape.groupedShapes?.length);
       const partsByGroup = groups.map((shape) => [shape.id, restoreGroupedChildren(shape.groupedShapes?.length ? shape : groupBeforeEdgeTreatments(shape)!)] as const);
       const restored = partsByGroup.flatMap(([, parts]) => parts);
+      // 052 (native): the parts must keep every body where it is (the same exact comparison as Move, by position); if not, nothing is done.
+      if (nativeDocument) {
+        for (const group of groups) {
+          const problem = ungroupProblem(group, partsByGroup.find(([id]) => id === group.id)![1]);
+          if (problem) return { refused: `${problem} Ungroup would change the geometry. Nothing was changed.` };
+        }
+      }
       return {
         shapes: [...current.filter((shape) => !groupIds.has(shape.id)), ...restored],
         selectedIds: restored.map((shape) => shape.id),
@@ -21860,7 +21878,7 @@ export function LayerlingEditor({
   // Stage 1b: what the Inspector's whole-panel contexts need (set every render, after the handlers it names exist).
   const surfaceEnvRef = useRef<SurfaceEnv | null>(null);
   // Build 0147: what the object actions of the native Inspector (Edit Group, Separate Parts) need; set every render after the handlers exist.
-  const objectEnvRef = useRef<{ canOpenGroup(id: string): boolean; openGroup(id: string): void; canSeparateParts(id: string): boolean; separateParts(id: string): void; portPresetWithScrewHoles(id: string, patch: Partial<WorkplaneShape>): void; editSketch(id: string): void; setHullKeepHoles(id: string, keepHoles: boolean): void } | null>(null);
+  const objectEnvRef = useRef<{ canOpenGroup(id: string): boolean; openGroup(id: string): void; canSeparateParts(id: string): boolean; separateParts(id: string): void; ungroupBlocked(id: string): string | null; ungroup(id: string): void; portPresetWithScrewHoles(id: string, patch: Partial<WorkplaneShape>): void; editSketch(id: string): void; setHullKeepHoles(id: string, keepHoles: boolean): void } | null>(null);
   // The bridge lives as long as the page is a native document: keyed on THAT, not on the `nativeDocument` object (a new object each time the shell re-renders would stop it and lose what the host asked it to do).
   const hasNativeDocument = Boolean(nativeDocument);
   useEffect(() => {
@@ -21917,6 +21935,8 @@ export function LayerlingEditor({
       openGroup: (id) => objectEnvRef.current?.openGroup(id),
       canSeparateParts: (id) => objectEnvRef.current?.canSeparateParts(id) ?? false,
       separateParts: (id) => objectEnvRef.current?.separateParts(id),
+      ungroupBlocked: (id) => objectEnvRef.current?.ungroupBlocked(id) ?? null,
+      ungroup: (id) => objectEnvRef.current?.ungroup(id),
       rememberColor: (hex) => rememberRecentColor(hex, SOLID_COLORS),
       setProportionLock: (locked) => writeInspectorProportionLock(locked),
       portPresetWithScrewHoles: (id, patch) => objectEnvRef.current?.portPresetWithScrewHoles(id, patch),
@@ -22049,6 +22069,10 @@ export function LayerlingEditor({
           const loose = outcome.ok ? outcome.partIds?.[0] : undefined;
           if (command.intoGroupId && loose) await addShapesToGroup([loose], command.intoGroupId, true);
         })();
+      } else if (command.op === "ungroup") {
+        ungroupSelected(command.ids);
+      } else if (command.op === "group") {
+        void groupSelected(command.ids);
       } else if (command.op === "reparent") {
         void (openGroupsRef.current.length ? moveInSession : reparentObjects)(command.ids, command.to === "top" ? { to: "top" } : command.to, command.beforeId);
       } else if (command.op === "openGroup") {
@@ -22067,7 +22091,7 @@ export function LayerlingEditor({
         requestCancelOpenGroup();
       }
     });
-  }, [nativeDocument, selectShape, openGroupAlongPath, finishOpenGroup, finishAllOpenGroups, requestCancelWholeSession, finishToLevel, cancelWholeSession, cancelOpenGroup, requestCancelOpenGroup, renameShapeById, toggleShapeHiddenById, toggleShapeLockById, toggleShapeLockOfShapeById, updateNestedShape, groupPartsStepRefused, addShapesToGroup, takePartOutOfGroup, reparentObjects, moveInSession, setNotice, editShapes]);
+  }, [nativeDocument, selectShape, openGroupAlongPath, finishOpenGroup, finishAllOpenGroups, requestCancelWholeSession, finishToLevel, cancelWholeSession, cancelOpenGroup, requestCancelOpenGroup, renameShapeById, toggleShapeHiddenById, toggleShapeLockById, toggleShapeLockOfShapeById, updateNestedShape, groupPartsStepRefused, addShapesToGroup, takePartOutOfGroup, reparentObjects, moveInSession, ungroupSelected, groupSelected, setNotice, editShapes]);
 
   // The focused object, resolved against the current shapes (it follows a group that moves, and ends when its path stops existing: it is never redirected to another object).
   const nestedFocusTarget = useMemo(
@@ -22165,6 +22189,18 @@ export function LayerlingEditor({
     separateParts: (id) => {
       if (selectedIdsRef.current.length === 1 && selectedIdsRef.current[0] === id) (selectedIsSingleBundle ? ungroupSelected : separateSelectedParts)();
     },
+    // 052: Ungroup in the Group section. The reason it cannot run is its hint.
+    ungroupBlocked: (id) => {
+      const shape = shapesRef.current.find((entry) => entry.id === id);
+      if (!shape?.groupedShapes?.length && !(shape && wasGroupBeforeEdgeTreatments(shape))) return "This is not a group.";
+      if (openGroupsRef.current.length) return "Finish editing first.";
+      if (historyViewState) return "Close the history view first.";
+      if (shape.locked) return "The group is locked. Unlock it first.";
+      if (shape.shapeLocked) return "The group's properties are locked. Unlock them first.";
+      if (shape.edgeTreatments?.length || wasGroupBeforeEdgeTreatments(shape)) return "It has an edge treatment that Ungroup would lose. Remove the treatment first.";
+      return null;
+    },
+    ungroup: (id) => { ungroupSelected([id]); },
     editSketch: (id) => {
       if (selectedIdsRef.current.length === 1 && selectedIdsRef.current[0] === id && !historyViewState) beginSketchEdit();
     },
