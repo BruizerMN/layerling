@@ -8,6 +8,12 @@ import type { WorkplaneShape } from "@/types/layerling";
  * colours), a hole and a hidden shape have no single colour: they are neither a reference nor a match. Colours are compared as the stored hex text (case folded), nothing fuzzier.
  */
 export function singleColourOf(shape: WorkplaneShape): string | null {
+  // A Linked Smart Object shows its source's colours unless the person switched that off (`multicolor === false`: the instance's own colour): one body colour, or several bodies that agree, is one colour.
+  if (shape.kind === "linked" && shape.linked && shape.multicolor !== false) {
+    if (shape.hole || shape.hidden) return null;
+    const colours = new Set(shape.linked.version.bodies.filter((body) => body.vertexCount > 0).map((body) => body.color.toLowerCase()));
+    return colours.size === 1 ? [...colours][0] : null;
+  }
   const colours = new Set(contributedColours(shape));
   return colours.size === 1 ? [...colours][0] : null;
 }

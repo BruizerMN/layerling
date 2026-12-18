@@ -18,6 +18,17 @@ describe("singleColourOf", () => {
   });
 });
 
+describe("a Linked Smart Object counts by its bodies' colours", () => {
+  const linked = (colours: string[], more: Record<string, unknown> = {}) =>
+    shape("l", "#808080", { kind: "linked", linked: { link: "x", scale: 1, version: { bodies: colours.map((color) => ({ color, vertexCount: 3 })) } }, ...more } as never);
+  it("one colour, or several bodies that agree, is that colour; two colours is Multicolour; the instance colour counts when Multicolour is switched off", () => {
+    expect(singleColourOf(linked(["#AA0000"]))).toBe("#aa0000");
+    expect(singleColourOf(linked(["#aa0000", "#aa0000"]))).toBe("#aa0000");
+    expect(singleColourOf(linked(["#aa0000", "#0000aa"]))).toBeNull();
+    expect(singleColourOf(linked(["#aa0000", "#0000aa"], { multicolor: false, color: "#00aa00" }))).toBe("#00aa00");
+  });
+});
+
 describe("pickSameColour", () => {
   const pool = [shape("a", "#aa0000"), shape("b", "#aa0000"), shape("c", "#aa0000", { locked: true }), shape("d", "#0000aa"), group("m", "#aa0000", [shape("p", "#aa0000"), shape("q", "#0000aa")], true)];
   it("keeps the selection first, then the matches in document order; locked only when asked", () => {
