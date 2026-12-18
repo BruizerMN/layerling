@@ -200,3 +200,17 @@ export function reparentRoot(shapes: readonly WorkplaneShape[], ids: readonly st
 export function reparentable(shapes: readonly WorkplaneShape[], ids: readonly string[]): boolean {
   return "chain" in locate(shapes, ids);
 }
+
+/**
+ * Objects released to the top level during a Group Editing session stand in the list wherever the session left them; when the session's outermost group is back, they belong right after it
+ * (in their own order), as they do when they are moved out of a closed group. The same list when the group is not there or nothing was released.
+ */
+export function placeAfterGroup<T extends { id: string }>(shapes: readonly T[], groupId: string, released: readonly string[]): T[] {
+  if (!released.length) return [...shapes];
+  const wanted = new Set(released);
+  const loose = shapes.filter((shape) => wanted.has(shape.id));
+  const rest = shapes.filter((shape) => !wanted.has(shape.id));
+  const anchor = rest.findIndex((shape) => shape.id === groupId);
+  if (!loose.length || anchor < 0) return [...shapes];
+  return [...rest.slice(0, anchor + 1), ...loose, ...rest.slice(anchor + 1)];
+}

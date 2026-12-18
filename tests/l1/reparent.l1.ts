@@ -222,7 +222,9 @@ describe("052 C8: moving objects while a group is being edited", () => {
     expect((await sessionLevels()).every((level) => !level.partIds.includes(mover))).toBe(true);
     objects("finishGroup", { all: true });
     await app.settle(GEOMETRY);
-    expect(state().shapes.map((shape) => shape.id)).toContain(mover);
+    const ids = state().shapes.map((shape) => shape.id);
+    expect(ids).toContain(mover);
+    expect(ids.indexOf(mover)).toBe(ids.indexOf(byName("B").id) + 1);
     expect(JSON.stringify(byName("B"))).not.toContain(mover);
   });
   it("Cancel of the inner level takes the moved object back into it, and the level around forgets it", async () => {

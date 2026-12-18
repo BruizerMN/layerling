@@ -369,7 +369,7 @@ import { roundedAlignedValue } from "@/lib/alignRounding";
 import { buildSketchLoftFromSelection, canSketchLoft } from "@/lib/sketchLoft";
 import { alignBounds, sizeAlignmentState, sizedShapesForSelection } from "@/lib/alignSize";
 import { ALIGN_PLATE_ID, alignPlateShape, distributedShapesForSelection, distributionState, type DistributeProblem, type DistributeResult } from "@/lib/alignDistribute";
-import { planReparent, reparentable, reparentRoot, type ReparentTarget } from "@/lib/reparent";
+import { placeAfterGroup, planReparent, reparentable, reparentRoot, type ReparentTarget } from "@/lib/reparent";
 import { cloneAsGroupChild, meshDataToManifoldMesh, shapeToManifoldSolid, withClosedHolesNote, withConnectorsNote, stretchNotice, stretchLengthLabel, type RebuildStretchedGroup, MAX_STRETCH_LENGTH, DEFAULT_STRETCH_LENGTH, unionOverlappingExportMeshes, exportBodiesWithLooseHoles, formatSectionOffset, SECTION_SEEN_FROM_KEYS, visibleExportShapes, multicolorExportSolids, exportFaceColors, colorSeparatedExportMeshes, disposeManifold, canIntersectShapes, buildIntersectionShapeFromSelection, canHullShapes, buildHullShapeFromSelection, groupedShape, quaternionForShape, rotationFromQuaternion, cleanShapePatch, restoreGroupedChildren, restoreGroupedChildrenForEdges } from "@/lib/editorBooleans";
 import { handleViewArrowKey } from "@/lib/viewArrowKeys";
 import { createKeyRepeatBatch } from "@/lib/keyRepeatBatch";
@@ -14290,7 +14290,7 @@ export function LayerlingEditor({
       // L1-6b: through the transition boundary, composed from the document as it is now. Build 0123: the outermost level closed: the whole session is ONE step
       // of the document (`endSession`, in the same transaction).
       const outcome = editTransition("done", (current) => ({
-        shapes: nativeDocument ? replaceAtFirst(current as WorkplaneShape[], partIds, [regrouped]) : [...current.filter((shape) => !partIds.has(shape.id)), regrouped],
+        shapes: nativeDocument ? (outer.length === 0 && session.movedOut?.length ? placeAfterGroup(replaceAtFirst(current as WorkplaneShape[], partIds, [regrouped]), regrouped.id, session.movedOut) : replaceAtFirst(current as WorkplaneShape[], partIds, [regrouped])) : [...current.filter((shape) => !partIds.has(shape.id)), regrouped],
         from: current.filter((shape) => partIds.has(shape.id)).map((shape) => shape.id),
         to: [regrouped.id],
         levels: outer,
@@ -14343,7 +14343,7 @@ export function LayerlingEditor({
       const transition = editTransition("done", (current) => {
         const byId = new Map(current.map((shape) => [shape.id, shape]));
         return {
-          shapes: written.shapes.map((shape) => byId.get(shape.id) ?? shape),
+          shapes: ((list) => (written.open.length === 0 && levels[0].movedOut?.length ? placeAfterGroup(list, levels[0].original.id, levels[0].movedOut) : list))(written.shapes.map((shape) => byId.get(shape.id) ?? shape)),
           from: current.filter((shape) => completedParts.has(shape.id)).map((shape) => shape.id),
           to: written.result ? [written.result.id] : [],
           levels: written.open,
