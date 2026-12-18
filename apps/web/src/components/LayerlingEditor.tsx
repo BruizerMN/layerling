@@ -145,7 +145,7 @@ import { normalizePrintCheckOptions, printCheckFloating, printCheckSmallContacts
 import { scaleShapesByPercent, worldBoxOfShapes } from "@/lib/scaleByPercent";
 import { MODEL_SCALE_RATIO_MAX, MODEL_SCALE_RATIO_MIN, modelScalePercent, type ModelScaleAxis } from "@/lib/modelScale";
 import { isSameSize, resizedCopy, SAME_SIZE, shapeSize, sizeFactorsBetween, type ShapeSize, type SizeFactors } from "@/lib/duplicateResize";
-import { canToggleGroupColors, colorForParts, groupShowsPartColors } from "@/lib/groupColors";
+import { canToggleGroupColors, colorForParts, groupShouldShowPartColours, groupShowsPartColors } from "@/lib/groupColors";
 import { disposeBoundsTree } from "three-mesh-bvh";
 import { DEFAULT_SHELL_SHELF_HEIGHT, clampShellShelfHeight, clampShellShelfWidth } from "@/lib/shellShelfLimits";
 import { clampShellStackHeight } from "@/lib/shellStackLimits";
@@ -13181,7 +13181,7 @@ export function LayerlingEditor({
       setNotice(result.failureNotice);
       return;
     }
-    const editableGroup = withSelectionPivot(canonicalizeShape({ ...group, groupOperation: "group" }), selectionPivot);
+    const editableGroup = withSelectionPivot(canonicalizeShape({ ...group, groupOperation: "group", ...(groupShouldShowPartColours(operands) ? { multicolor: true } : {}) }), selectionPivot);
     editWithTicket(groupTicket, (current) => ({
       // 052 C7 (native): the group stands where its first part stood in the list, not at the end of it.
       shapes: nativeDocument ? replaceAtFirst(current as WorkplaneShape[], taken, [editableGroup]) : [...current.filter((shape) => !taken.has(shape.id)), editableGroup],
@@ -18126,7 +18126,7 @@ export function LayerlingEditor({
           }
           throw new Error(result.failureNotice);
         }
-        const editableGroup = canonicalizeShape({ ...result.group, groupOperation: "group" });
+        const editableGroup = canonicalizeShape({ ...result.group, groupOperation: "group", ...(groupShouldShowPartColours(groupable) ? { multicolor: true } : {}) });
         mcpCommit([...currentShapes().filter((shape) => !ids.has(shape.id)), editableGroup], editableGroup.id, result.mergeWarning ?? withClosedHolesNote(t("status.mcpGrouped", { count: groupable.length }), result.closedHoles), { replaces: [{ kind: "group", from: [...ids], to: [editableGroup.id] }] });
         placeMergeResultRef.current(mergeSources, editableGroup.id, place.groupId);
         const closedHoles = result.closedHoles ? { closedHoles: result.closedHoles } : {};

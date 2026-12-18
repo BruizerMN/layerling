@@ -45,3 +45,22 @@ export function canToggleGroupColors(shape: WorkplaneShape): boolean {
 export function colorForParts(shape: WorkplaneShape, color: string | undefined): string | undefined {
   return shape.groupedShapes?.length && shape.groupOperation !== "hull" && shape.groupOperation !== "loft" ? undefined : color;
 }
+
+/**
+ * The colours a shape contributes to a group it is put into, holes and hidden parts left out: a group that shows its parts' colours contributes theirs (at any depth), anything else
+ * contributes its own colour.
+ */
+export function contributedColours(shape: WorkplaneShape): string[] {
+  if (shape.hole || shape.hidden) return [];
+  if (shape.groupedShapes?.length && groupShowsPartColors(shape)) return shape.groupedShapes.flatMap(contributedColours);
+  return shape.color ? [shape.color.toLowerCase()] : [];
+}
+
+/**
+ * Whether a group made of these operands should start with Multicolor on (052): their solids are not all one colour. Holes do not take part (a hole is drawn grey and says nothing about
+ * colour), a group that shows its parts' colours counts with theirs, a group the person switched Multicolor off for counts as one body in its own colour. The switch stays the person's:
+ * this only sets the start of a NEW group, and a later change of it, or a later Group of something else, never touches it.
+ */
+export function groupShouldShowPartColours(operands: readonly WorkplaneShape[]): boolean {
+  return new Set(operands.flatMap(contributedColours)).size >= 2;
+}
