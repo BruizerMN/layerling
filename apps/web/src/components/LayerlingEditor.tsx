@@ -14496,12 +14496,79 @@ export function LayerlingEditor({
   }, [commitGroupPartsStep, groupPartsStepRefused, rebuildGroupFromParts, refuseOpenGroupStep, inSelectionOrder, chooseMergeGroup, updateVisualGroups, takeAsyncTicket, ticketRefusalNow, mergedRebuild]);
 
   /**
+   * 052 C7: objects inside one group go to the top level, up some levels or to a named ancestor (`planReparent`): the chain opened in memory, the objects moved, the chain completed with Done's own
+   * strict reconstruction and verified in the world; one Undo step, or a refusal that names the object and changes nothing. Closed groups only: an open session has its own rules (C8).
+   */
+  type ReparentJob = { ids: string[]; to: ReparentTarget; beforeId?: string };
+  const reparentJobs = useCallback(async (jobs: readonly ReparentJob[], options: { message?: string; ungroupOf?: readonly string[]; selectMoved?: boolean } = {}): Promise<OpenGroupOutcome> => {
+    const refused = groupPartsStepRefused();
+    if (refused) return refuseOpenGroupStep(refused);
+    const snapshot = shapesRef.current;
+    const roots = jobs.map((job) => reparentRoot(snapshot, job.ids));
+    if (roots.some((id) => !id)) return refuseOpenGroupStep("That object is not inside a group.");
+    const rootShapes = [...new Set(roots as string[])].map((id) => snapshot.find((shape) => shape.id === id)!);
+    const ticket = takeAsyncTicket("reparent", rootShapes.map((base) => ({ base, use: "rebuild" as const })));
+    const asked = documentStore.state.selectedIds;
+    openGroupBusyRef.current = true;
+    setOpenGroupBusy(true);
+    try {
+      // Each job is planned on the document the jobs before it made (a group emptied by the first is gone for the second).
+      let working = snapshot as WorkplaneShape[];
+      const plans: Extract<Awaited<ReturnType<typeof planReparent>>, { ok: true }>[] = [];
+      for (const job of jobs) {
+        const plan = await planReparent(working, job.ids, job.to, (original, parts, opened) => rebuildGroupFromParts(original, parts, true, opened), job.beforeId);
+        if (!plan.ok) return refuseOpenGroupStep(plan.message);
+        plans.push(plan);
+        working = plan.shapes;
+      }
+      const stale = ticketRefusalNow(ticket);
+      if (stale) return refuseOpenGroupStep(stale);
+      const moved = plans.flatMap((plan) => plan.moved);
+      const wasHidden = new Set(snapshot.filter((shape) => shape.hidden).map((shape) => shape.id));
+      const toTop = jobs.every((job) => "to" in job.to);
+      const noun = moved.length === 1 ? "object" : `${moved.length} objects`;
+      const message = options.message ?? (toTop ? `Moved ${noun} to the top level.` : `Moved ${noun} up.`);
+      const lastRoot = plans.at(-1)!;
+      const blocks = plans.map((plan, index) => ({ plan, wanted: new Set(plan.moved), hide: wasHidden.has(plan.rootId) && Boolean(options.ungroupOf?.includes(plan.rootId)), index }));
+      placeDerived(plans.map((plan) => [plan.rootId, "to" in jobs[plans.indexOf(plan)].to ? [...plan.moved] : []] as const));
+      const held = commitGroupPartsStep(
+        (current) => blocks.reduce((list, { plan, wanted, hide, index }) => {
+          const block = plan.shapes.filter((shape) => shape.id === plan.rootId || wanted.has(shape.id)).map((shape) => (hide && wanted.has(shape.id) ? { ...shape, hidden: true } : shape));
+          const placed = replaceAtFirst(list, [plan.rootId, ...plan.moved], block);
+          // A named place in the list (a drop between rows): the objects stand in front of that row.
+          const before = jobs[index].beforeId;
+          return before && "to" in jobs[index].to && !wanted.has(before) && placed.some((shape) => shape.id === before)
+            ? plan.moved.reduce((acc, id) => moveShapeBefore(acc, id, before) as WorkplaneShape[], placed)
+            : placed;
+        }, current as WorkplaneShape[]),
+        toTop ? moved[0] : (lastRoot.rootAfter ?? moved[0]),
+        message,
+        false,
+        plans.map((plan, index) => (plan.rootAfter
+          ? { kind: "regroup", from: [], to: "to" in jobs[index].to ? [plan.rootId, ...plan.moved] : [plan.rootId] }
+          : { kind: options.ungroupOf ? "ungroup" : "regroup", from: [plan.rootId], to: [...plan.moved] }) as Replacement),
+        options.selectMoved ? undefined : asked,
+        options.selectMoved ? moved : undefined);
+      if (held) return refuseOpenGroupStep(held);
+      return { ok: true, message, partIds: moved, ...(lastRoot.rootAfter ? { groupId: lastRoot.rootAfter } : {}) };
+    } finally {
+      openGroupBusyRef.current = false;
+      setOpenGroupBusy(false);
+    }
+  }, [commitGroupPartsStep, groupPartsStepRefused, rebuildGroupFromParts, refuseOpenGroupStep, placeDerived, takeAsyncTicket, ticketRefusalNow]);
+  const reparentObjects = useCallback((ids: string[], to: ReparentTarget, beforeId?: string): Promise<OpenGroupOutcome> => reparentJobs([{ ids, to, beforeId }]), [reparentJobs]);
+
+  /**
    * One part dragged out of an expanded group in the object list (Discussion #1338) lies loose again where it was,
    * in front of `beforeId` (null: last); the group is built again without it. A group left with one part is that part.
    */
   const takePartOutOfGroup = useCallback(async (groupId: string, partId: string, beforeId: string | null): Promise<OpenGroupOutcome> => {
     const refused = groupPartsStepRefused();
     if (refused) return refuseOpenGroupStep(refused);
+    // 052 C7 (native): the same primitive as Move to Top Level. The part keeps its id and its exact place, the group stays (with one part, or until its last part leaves), the part stands where it was dropped.
+    if (nativeDocument && reparentable(shapesRef.current, [partId]) && reparentRoot(shapesRef.current, [partId]) === groupId) {
+      return reparentJobs([{ ids: [partId], to: { to: "top" }, ...(beforeId ? { beforeId } : {}) }]);
+    }
     const group = shapesRef.current.find((shape) => shape.id === groupId);
     if (!group?.groupedShapes?.length) return refuseOpenGroupStep(t("status.selectGroupFirst"));
     if (groupHeld(group)) return refuseOpenGroupStep(t("status.objectLocked"));
@@ -14545,65 +14612,7 @@ export function LayerlingEditor({
       openGroupBusyRef.current = false;
       setOpenGroupBusy(false);
     }
-  }, [commitGroupPartsStep, groupPartsStepRefused, rebuildGroupFromParts, refuseOpenGroupStep, placeDerived, takeAsyncTicket, ticketRefusalNow, mergedRebuild]);
-
-  /**
-   * 052 C7: objects inside one group go to the top level, up some levels or to a named ancestor (`planReparent`): the chain opened in memory, the objects moved, the chain completed with Done's own
-   * strict reconstruction and verified in the world; one Undo step, or a refusal that names the object and changes nothing. Closed groups only: an open session has its own rules (C8).
-   */
-  type ReparentJob = { ids: string[]; to: ReparentTarget; beforeId?: string };
-  const reparentJobs = useCallback(async (jobs: readonly ReparentJob[], options: { message?: string; ungroupOf?: readonly string[] } = {}): Promise<OpenGroupOutcome> => {
-    const refused = groupPartsStepRefused();
-    if (refused) return refuseOpenGroupStep(refused);
-    const snapshot = shapesRef.current;
-    const roots = jobs.map((job) => reparentRoot(snapshot, job.ids));
-    if (roots.some((id) => !id)) return refuseOpenGroupStep("That object is not inside a group.");
-    const rootShapes = [...new Set(roots as string[])].map((id) => snapshot.find((shape) => shape.id === id)!);
-    const ticket = takeAsyncTicket("reparent", rootShapes.map((base) => ({ base, use: "rebuild" as const })));
-    const asked = documentStore.state.selectedIds;
-    openGroupBusyRef.current = true;
-    setOpenGroupBusy(true);
-    try {
-      // Each job is planned on the document the jobs before it made (a group emptied by the first is gone for the second).
-      let working = snapshot as WorkplaneShape[];
-      const plans: Extract<Awaited<ReturnType<typeof planReparent>>, { ok: true }>[] = [];
-      for (const job of jobs) {
-        const plan = await planReparent(working, job.ids, job.to, (original, parts, opened) => rebuildGroupFromParts(original, parts, true, opened), job.beforeId);
-        if (!plan.ok) return refuseOpenGroupStep(plan.message);
-        plans.push(plan);
-        working = plan.shapes;
-      }
-      const stale = ticketRefusalNow(ticket);
-      if (stale) return refuseOpenGroupStep(stale);
-      const moved = plans.flatMap((plan) => plan.moved);
-      const wasHidden = new Set(snapshot.filter((shape) => shape.hidden).map((shape) => shape.id));
-      const toTop = jobs.every((job) => "to" in job.to);
-      const noun = moved.length === 1 ? "object" : `${moved.length} objects`;
-      const message = options.message ?? (toTop ? `Moved ${noun} to the top level.` : `Moved ${noun} up.`);
-      const lastRoot = plans.at(-1)!;
-      const blocks = plans.map((plan, index) => ({ plan, wanted: new Set(plan.moved), hide: wasHidden.has(plan.rootId) && Boolean(options.ungroupOf?.includes(plan.rootId)), index }));
-      placeDerived(plans.map((plan) => [plan.rootId, "to" in jobs[plans.indexOf(plan)].to ? [...plan.moved] : []] as const));
-      const held = commitGroupPartsStep(
-        (current) => blocks.reduce((list, { plan, wanted, hide }) => {
-          const block = plan.shapes.filter((shape) => shape.id === plan.rootId || wanted.has(shape.id)).map((shape) => (hide && wanted.has(shape.id) ? { ...shape, hidden: true } : shape));
-          return replaceAtFirst(list, [plan.rootId, ...plan.moved], block);
-        }, current as WorkplaneShape[]),
-        toTop ? moved[0] : (lastRoot.rootAfter ?? moved[0]),
-        message,
-        false,
-        plans.map((plan, index) => (plan.rootAfter
-          ? { kind: "regroup", from: [], to: "to" in jobs[index].to ? [plan.rootId, ...plan.moved] : [plan.rootId] }
-          : { kind: options.ungroupOf ? "ungroup" : "regroup", from: [plan.rootId], to: [...plan.moved] }) as Replacement),
-        toTop ? undefined : asked,
-        toTop ? moved : undefined);
-      if (held) return refuseOpenGroupStep(held);
-      return { ok: true, message, partIds: moved, ...(lastRoot.rootAfter ? { groupId: lastRoot.rootAfter } : {}) };
-    } finally {
-      openGroupBusyRef.current = false;
-      setOpenGroupBusy(false);
-    }
-  }, [commitGroupPartsStep, groupPartsStepRefused, rebuildGroupFromParts, refuseOpenGroupStep, placeDerived, takeAsyncTicket, ticketRefusalNow]);
-  const reparentObjects = useCallback((ids: string[], to: ReparentTarget, beforeId?: string): Promise<OpenGroupOutcome> => reparentJobs([{ ids, to, beforeId }]), [reparentJobs]);
+  }, [commitGroupPartsStep, groupPartsStepRefused, nativeDocument, rebuildGroupFromParts, refuseOpenGroupStep, reparentJobs, placeDerived, takeAsyncTicket, ticketRefusalNow, mergedRebuild]);
 
   /**
    * A group set to keep its holes and small parts (Discussion #526) is built again from its parts once it has been
@@ -14899,6 +14908,7 @@ export function LayerlingEditor({
         void reparentJobs(groups.map((group) => ({ ids: group.groupedShapes!.map((child) => child.id), to: { to: "top" as const } })), {
           message: groups.length === 1 ? t("status.ungroupedOne") : t("status.ungroupedMany", { count: groups.length }),
           ungroupOf: groups.map((group) => group.id),
+          selectMoved: true,
         });
         return;
       }

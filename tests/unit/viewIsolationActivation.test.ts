@@ -26,6 +26,7 @@ const OPS: Record<string, Record<string, unknown>> = {
   moveObjects: { ids: ["a"], beforeId: null },
   addToGroup: { ids: ["a"], groupId: "g" },
   takeOutOfGroup: { groupId: "g", partId: "p", beforeId: null, intoGroupId: null },
+  reparent: { ids: ["p"], to: { up: 1 } },
   openGroup: { rootId: "g", indices: [] },
   finishGroup: {},
   finishToLevel: { groupId: "g" },

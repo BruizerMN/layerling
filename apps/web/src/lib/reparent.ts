@@ -171,7 +171,8 @@ export async function planReparent(shapes: readonly WorkplaneShape[], ids: reado
     const loose = result.filter((shape) => wanted.has(shape.id));
     const rest = result.filter((shape) => !wanted.has(shape.id));
     const anchor = rest.findIndex((shape) => shape.id === rootId);
-    const at = anchor >= 0 ? anchor + 1 : Math.min(Math.max(0, rootIndexBefore), rest.length);
+    const named = beforeId ? rest.findIndex((shape) => shape.id === beforeId) : -1;
+    const at = named >= 0 ? named : anchor >= 0 ? anchor + 1 : Math.min(Math.max(0, rootIndexBefore), rest.length);
     result = [...rest.slice(0, at), ...loose, ...rest.slice(at)];
   }
 

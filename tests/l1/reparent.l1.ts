@@ -155,4 +155,31 @@ describe("052 C7: reparent through the editor", () => {
     await app.undo();
     expect(state().shapes.map((shape) => shape.id)).toEqual(before);
   });
+  it("drag out (native): the part keeps its id and goes where it was dropped; a two-part group stays a group", async () => {
+    await design();
+    const index = state().historyIndex;
+    const group = byName("A");
+    const [first, second] = group.groupedShapes!.map((child) => child.id);
+    const before = state().shapes.map((shape) => shape.id);
+    objects("takeOutOfGroup", { groupId: group.id, partId: first, beforeId: byName("X").id, intoGroupId: null });
+    await app.settle(GEOMETRY);
+    const after = state().shapes.map((shape) => shape.id);
+    expect(after.indexOf(first)).toBe(after.indexOf(byName("X").id) - 1);
+    expect(byName("A").groupedShapes!.map((child) => child.id)).toEqual([second]);
+    expect(state().historyIndex).toBe(index + 1);
+    await app.undo();
+    expect(state().shapes.map((shape) => shape.id)).toEqual(before);
+  });
+  it("drag out of the last part: the group goes, in the same step", async () => {
+    await design();
+    const group = byName("A");
+    const [first, second] = group.groupedShapes!.map((child) => child.id);
+    objects("takeOutOfGroup", { groupId: group.id, partId: first, beforeId: null, intoGroupId: null });
+    await app.settle(GEOMETRY);
+    objects("takeOutOfGroup", { groupId: group.id, partId: second, beforeId: null, intoGroupId: null });
+    await app.settle(GEOMETRY);
+    const ids = state().shapes.map((shape) => shape.id);
+    expect(ids).not.toContain(group.id);
+    expect(ids).toContain(first); expect(ids).toContain(second);
+  });
 });
