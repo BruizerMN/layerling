@@ -18,6 +18,8 @@ export type ObjectsInvoke =
   | { op: "moveObjects"; ids: string[]; beforeId: string | null }
   | { op: "addToGroup"; ids: string[]; groupId: string }
   | { op: "takeOutOfGroup"; groupId: string; partId: string; beforeId: string | null; intoGroupId: string | null }
+  /** 052 C7: objects inside one group move to the top level (`to: "top"`), up some levels from their parent (`{up: n}`, 1 = the parent's own parent) or to a named ancestor group, in one Undo step; refused whole, with the reason, when they could not keep their place. */
+  | { op: "reparent"; ids: string[]; to: "top" | { up: number } | { ancestor: string }; beforeId?: string }
   | { op: "openGroup"; rootId: string; indices: number[] }
   /** `all`: complete every open level (the whole session, one history step), as the Context Bar's Done; without it, the innermost level only. */
   | { op: "finishGroup"; all?: boolean }
@@ -93,6 +95,15 @@ export function parseObjectsInvoke(op: string, args: Record<string, unknown>): O
       return isText(args.groupId) && isText(args.partId) && (args.beforeId === null || args.beforeId === undefined || isText(args.beforeId)) && (args.intoGroupId === null || args.intoGroupId === undefined || isText(args.intoGroupId))
         ? { op, groupId: args.groupId, partId: args.partId, beforeId: isText(args.beforeId) ? args.beforeId : null, intoGroupId: isText(args.intoGroupId) ? args.intoGroupId : null }
         : null;
+    case "reparent": {
+      const to = args.to === "top" || args.to === null || args.to === undefined ? "top" as const
+        : args.to && typeof args.to === "object" && Number.isInteger((args.to as { up?: unknown }).up) && (args.to as { up: number }).up >= 1 ? { up: (args.to as { up: number }).up }
+        : args.to && typeof args.to === "object" && isText((args.to as { ancestor?: unknown }).ancestor) ? { ancestor: (args.to as { ancestor: string }).ancestor }
+        : null;
+      return Array.isArray(args.ids) && args.ids.length >= 1 && args.ids.length <= MAX_MOVE_IDS && args.ids.every(isText) && to !== null && (args.beforeId === undefined || args.beforeId === null || isText(args.beforeId))
+        ? { op, ids: args.ids as string[], to, ...(isText(args.beforeId) ? { beforeId: args.beforeId } : {}) }
+        : null;
+    }
     case "openGroup":
       // `rootId`: the group on the workplane (or a part of a group being edited) at the start of the path; `indices`: for a nested group, the position of each next group inside the one before.
       return isText(args.rootId) && Array.isArray(args.indices) && args.indices.length <= 64 && args.indices.every((n) => Number.isInteger(n) && (n as number) >= 0)

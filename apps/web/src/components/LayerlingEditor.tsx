@@ -369,6 +369,7 @@ import { roundedAlignedValue } from "@/lib/alignRounding";
 import { buildSketchLoftFromSelection, canSketchLoft } from "@/lib/sketchLoft";
 import { alignBounds, sizeAlignmentState, sizedShapesForSelection } from "@/lib/alignSize";
 import { ALIGN_PLATE_ID, alignPlateShape, distributedShapesForSelection, distributionState, type DistributeProblem, type DistributeResult } from "@/lib/alignDistribute";
+import { planReparent, reparentRoot, type ReparentTarget } from "@/lib/reparent";
 import { cloneAsGroupChild, meshDataToManifoldMesh, shapeToManifoldSolid, withClosedHolesNote, withConnectorsNote, stretchNotice, stretchLengthLabel, type RebuildStretchedGroup, MAX_STRETCH_LENGTH, DEFAULT_STRETCH_LENGTH, unionOverlappingExportMeshes, exportBodiesWithLooseHoles, formatSectionOffset, SECTION_SEEN_FROM_KEYS, visibleExportShapes, multicolorExportSolids, exportFaceColors, colorSeparatedExportMeshes, disposeManifold, canIntersectShapes, buildIntersectionShapeFromSelection, canHullShapes, buildHullShapeFromSelection, groupedShape, quaternionForShape, rotationFromQuaternion, cleanShapePatch, restoreGroupedChildren, restoreGroupedChildrenForEdges } from "@/lib/editorBooleans";
 import { handleViewArrowKey } from "@/lib/viewArrowKeys";
 import { createKeyRepeatBatch } from "@/lib/keyRepeatBatch";
@@ -14547,6 +14548,47 @@ export function LayerlingEditor({
   }, [commitGroupPartsStep, groupPartsStepRefused, rebuildGroupFromParts, refuseOpenGroupStep, placeDerived, takeAsyncTicket, ticketRefusalNow, mergedRebuild]);
 
   /**
+   * 052 C7: objects inside one group go to the top level, up some levels or to a named ancestor (`planReparent`): the chain opened in memory, the objects moved, the chain completed with Done's own
+   * strict reconstruction and verified in the world; one Undo step, or a refusal that names the object and changes nothing. Closed groups only: an open session has its own rules (C8).
+   */
+  const reparentObjects = useCallback(async (ids: string[], to: ReparentTarget, beforeId?: string): Promise<OpenGroupOutcome> => {
+    const refused = groupPartsStepRefused();
+    if (refused) return refuseOpenGroupStep(refused);
+    const snapshot = shapesRef.current;
+    const rootId = reparentRoot(snapshot, ids);
+    const root = rootId ? snapshot.find((shape) => shape.id === rootId) : undefined;
+    if (!root) return refuseOpenGroupStep("That object is not inside a group.");
+    const ticket = takeAsyncTicket("reparent", [{ base: root, use: "rebuild" }]);
+    const asked = documentStore.state.selectedIds;
+    openGroupBusyRef.current = true;
+    setOpenGroupBusy(true);
+    try {
+      const plan = await planReparent(snapshot as WorkplaneShape[], ids, to, (original, parts, opened) => rebuildGroupFromParts(original, parts, true, opened), beforeId);
+      const stale = ticketRefusalNow(ticket);
+      if (stale) return refuseOpenGroupStep(stale);
+      if (!plan.ok) return refuseOpenGroupStep(plan.message);
+      const wanted = new Set(plan.moved);
+      const block = plan.shapes.filter((shape) => shape.id === plan.rootId || wanted.has(shape.id));
+      const toTop = "to" in to;
+      const noun = ids.length === 1 ? "object" : `${ids.length} objects`;
+      const message = toTop ? `Moved ${noun} to the top level.` : `Moved ${noun} up.`;
+      placeDerived([[plan.rootId, toTop ? [...plan.moved] : []]]);
+      const held = commitGroupPartsStep(
+        (current) => replaceAtFirst(current as WorkplaneShape[], [plan.rootId, ...plan.moved], block),
+        toTop ? plan.moved[0] : (plan.rootAfter ?? plan.moved[0]),
+        message,
+        false,
+        [{ kind: "regroup", from: [], to: toTop ? [plan.rootId, ...plan.moved] : [plan.rootId] }],
+        asked);
+      if (held) return refuseOpenGroupStep(held);
+      return { ok: true, message, partIds: plan.moved, ...(plan.rootAfter ? { groupId: plan.rootAfter } : {}) };
+    } finally {
+      openGroupBusyRef.current = false;
+      setOpenGroupBusy(false);
+    }
+  }, [commitGroupPartsStep, groupPartsStepRefused, rebuildGroupFromParts, refuseOpenGroupStep, placeDerived, takeAsyncTicket, ticketRefusalNow]);
+
+  /**
    * A group set to keep its holes and small parts (Discussion #526) is built again from its parts once it has been
    * resized - by the handles, the size fields, Scale in percent or MCP - with each part laid out by its rule
    * (keptPartsForResize) and built as Done builds an opened group. While the handles are dragged it stretches as
@@ -21885,6 +21927,8 @@ export function LayerlingEditor({
           const loose = outcome.ok ? outcome.partIds?.[0] : undefined;
           if (command.intoGroupId && loose) await addShapesToGroup([loose], command.intoGroupId, true);
         })();
+      } else if (command.op === "reparent") {
+        void reparentObjects(command.ids, command.to === "top" ? { to: "top" } : command.to, command.beforeId);
       } else if (command.op === "openGroup") {
         // The explicit "Edit Group" button: opens the group, and the groups around it on the way when it is nested (one Undo step). A refusal says why itself.
         openGroupAlongPath(command.rootId, command.indices, true);
@@ -21901,7 +21945,7 @@ export function LayerlingEditor({
         requestCancelOpenGroup();
       }
     });
-  }, [nativeDocument, selectShape, openGroupAlongPath, finishOpenGroup, finishAllOpenGroups, requestCancelWholeSession, finishToLevel, cancelWholeSession, cancelOpenGroup, requestCancelOpenGroup, renameShapeById, toggleShapeHiddenById, toggleShapeLockById, toggleShapeLockOfShapeById, updateNestedShape, groupPartsStepRefused, addShapesToGroup, takePartOutOfGroup, setNotice, editShapes]);
+  }, [nativeDocument, selectShape, openGroupAlongPath, finishOpenGroup, finishAllOpenGroups, requestCancelWholeSession, finishToLevel, cancelWholeSession, cancelOpenGroup, requestCancelOpenGroup, renameShapeById, toggleShapeHiddenById, toggleShapeLockById, toggleShapeLockOfShapeById, updateNestedShape, groupPartsStepRefused, addShapesToGroup, takePartOutOfGroup, reparentObjects, setNotice, editShapes]);
 
   // The focused object, resolved against the current shapes (it follows a group that moves, and ends when its path stops existing: it is never redirected to another object).
   const nestedFocusTarget = useMemo(

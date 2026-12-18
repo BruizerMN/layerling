@@ -190,3 +190,9 @@ export async function planReparent(shapes: readonly WorkplaneShape[], ids: reado
   }
   return { ok: true, shapes: result, moved: ids.slice(), rootId, rootAfter: rootAfter ? rootAfter.id : null };
 }
+
+/** The top-level group the objects are in (for guarding it while the plan is computed), or null. */
+export function reparentRoot(shapes: readonly WorkplaneShape[], ids: readonly string[]): string | null {
+  const located = locate(shapes, ids);
+  return "chain" in located ? located.chain[0] : null;
+}

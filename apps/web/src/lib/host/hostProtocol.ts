@@ -64,7 +64,7 @@ export const INSPECTOR_GESTURE_PHASES: readonly string[] = INSPECTOR_REGISTRY.ge
 export const INSPECTOR_ACK_STATUSES: readonly string[] = INSPECTOR_REGISTRY.ackStatus;
 export const INSPECTOR_MAX_OBJECT_IDS: number = INSPECTOR_REGISTRY.limits.maxObjectIds;
 export const INSPECTOR_MAX_TEXT_LENGTH: number = INSPECTOR_REGISTRY.limits.maxTextLength;
-export const OBJECTS_OPS = ["select", "focus", "rename", "setHidden", "setLocked", "setShapeLocked", "moveObjects", "addToGroup", "takeOutOfGroup", "openGroup", "finishGroup", "finishToLevel", "cancelGroup", "cancelGroupConfirmed", "isolation"] as const;
+export const OBJECTS_OPS = ["select", "focus", "rename", "setHidden", "setLocked", "setShapeLocked", "moveObjects", "addToGroup", "takeOutOfGroup", "reparent", "openGroup", "finishGroup", "finishToLevel", "cancelGroup", "cancelGroupConfirmed", "isolation"] as const;
 export const VISUAL_GROUPS_OPS = ["create", "rename", "delete", "toggleGroup", "toggleObject", "removeObject", "select", "assign", "pickResult", "move", "focusGroup", "renameObject", "lockGroup", "toggleObjectLock"] as const;
 /**
  * Insert Layerling files (additive, needs `ui.v1`; Build 0070): the host owns the menu command and the file panel; the editor owns the import. The host sends
