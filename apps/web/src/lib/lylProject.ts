@@ -1,3 +1,4 @@
+import { withoutEmptyGroups } from "@/lib/emptyGroups";
 import { EXACT_ANGLES_FEATURE, needsExactAngles, needsPreciseAngles, PRECISE_ANGLES_FEATURE } from "@/lib/exactAngles";
 import { LINKED_FEATURE, PUBLICATION_PATHS, designContentHash, linksIn, readHints, readUpdateMode, versionKey, versionsIn, type LinkHints, type StoredLink, type StoredVersion } from "@/lib/lso/stored";
 import { PUBLISHED_SCHEMA, encodeAppearance, encodeGeometry, readVersion, type PublishedManifest } from "@/lib/lso/publication";
@@ -1214,10 +1215,11 @@ export async function exportLylProject(input: LylProjectExportInput) {
   const hydrated = hydrateEditorHistoryState(input.shapes, input.history, input.historyIndex, "unlimited", normalizeNotes(input.notes), placementWorkplane);
   if (hydrated.entries.length > LYL_LIMITS.states) throw new Error("Project has too many undo states for the project format");
   const exportEntries = hydrated.entries.map((entry) => {
-    const repaired = repairDuplicateGroupedObjectIds(entry.shapes);
+    // 052 D1: a group with nothing in it is not written (it would open as a 20 mm cube).
+    const repaired = withoutEmptyGroups(repairDuplicateGroupedObjectIds(entry.shapes));
     // `hydrated` entries are already canonical and fingerprinted; only a state that
     // needed an ID repair has to be measured again.
-    const idsWereRepaired = repaired.some((shape, index) => shape !== entry.shapes[index]);
+    const idsWereRepaired = repaired.length !== entry.shapes.length || repaired.some((shape, index) => shape !== entry.shapes[index]);
     return idsWereRepaired ? editorHistoryEntry(repaired, entry.selectedIds, normalizeNotes(entry.notes), entry.placementWorkplane) : entry;
   });
   const builder = new LylArchiveBuilder();

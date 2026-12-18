@@ -298,3 +298,20 @@ describe("052 C8: moving objects while a group is being edited", () => {
     expect(state().historyIndex).toBe(index);
   });
 });
+
+describe("052 D1: a childless group is never written (it would open as a cube)", () => {
+  it("a document held in memory with one is saved without it", async () => {
+    await design();
+    app.send("objects.invoke", { op: "select", args: { ids: [], mode: "replace" } });
+    await app.settle(100);
+    const withEmpty = [...state().shapes, { ...byName("X"), id: "phantom", name: "phantom", groupedShapes: [] }] as WorkplaneShape[];
+    const { exportLylProject, importLylProject } = await import("@/lib/lylProject");
+    const { editorHistoryEntry } = await import("@/lib/editorHistory");
+    const { DEFAULT_SNAP_GRID, DEFAULT_WORKPLANE_WORKSPACE } = await import("@/lib/workplaneSettings");
+    const packed: any = await exportLylProject({ identity: "hundchen", writerVersion: "t", fileIdentity: { documentId: "77777777-7777-4777-8777-777777777777", revisionId: "88888888-8888-4888-8888-888888888888", ancestors: [] }, projectId: "p", projectName: "P", createdAt: 1, modifiedAt: 1, shapes: withEmpty, notes: [], history: [editorHistoryEntry(withEmpty, [], [])], historyIndex: 0, assets: [], workspace: DEFAULT_WORKPLANE_WORKSPACE, snapGrid: DEFAULT_SNAP_GRID, placementElevation: 0 } as never);
+    const bytes = packed instanceof Blob ? new Uint8Array(await packed.arrayBuffer()) : new Uint8Array(packed.bytes ?? packed);
+    const back = await importLylProject(bytes, { currentStateOnly: true });
+    expect(back.shapes.map((shape: WorkplaneShape) => shape.id)).not.toContain("phantom");
+    expect(back.shapes.length).toBe(state().shapes.length);
+  });
+});
