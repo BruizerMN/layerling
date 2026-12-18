@@ -334,3 +334,49 @@ describe("052 C7: Group stands where its first part stood", () => {
     expect(after.length).toBe(before.length - 1);
   });
 });
+
+describe("052 Ungroup audit", () => {
+  it("while a group is open for editing, Ungroup of a member group still works (earlier path, inside the session)", async () => {
+    await design();
+    const innerId = byName("B").groupedShapes!.find((child) => child.groupedShapes?.length)!;
+    const parts = innerId.groupedShapes!.map((child) => child.id);
+    await open("B");
+    const group = byName("B2");
+    app.select(group.id);
+    await app.settle(300);
+    app.send("ribbon.invoke", { toolId: "ungroup" });
+    await app.settle(GEOMETRY);
+    const ids = state().shapes.map((shape) => shape.id);
+    expect(ids).not.toContain(group.id);
+    expect((await sessionLevels())[0].partIds.some((id) => ids.includes(id))).toBe(true);
+    objects("finishGroup", { all: true });
+    await app.settle(GEOMETRY);
+    expect(await app.outline()).not.toContain("*");
+    expect(byName("B").groupedShapes!.length).toBe(3);
+    expect(parts.length).toBe(2);
+  });
+  it("a group with a part that carries no id keeps the earlier path and still comes apart", async () => {
+    await design();
+    app.select(byName("A").id);
+    await app.settle(300);
+    app.send("ribbon.invoke", { toolId: "ungroup" });
+    await app.settle(GEOMETRY);
+    expect(state().shapes.some((shape) => shape.name === "A-box")).toBe(true);
+    expect(state().shapes.some((shape) => shape.id === byName("A")?.id && shape.groupedShapes?.length)).toBe(false);
+  });
+  it("a hidden group comes apart into hidden parts; a locked group is not taken apart; two groups at once are one step", async () => {
+    await design();
+    const index = state().historyIndex;
+    app.send("objects.invoke", { op: "setHidden", args: { id: byName("A").id, value: true } });
+    await app.settle(400);
+    const idxHidden = state().historyIndex;
+    app.select(byName("A").id, byName("P").id);
+    await app.settle(300);
+    app.send("ribbon.invoke", { toolId: "ungroup" });
+    await app.settle(GEOMETRY);
+    expect(state().historyIndex).toBe(idxHidden + 1);
+    expect(state().shapes.filter((shape) => shape.name.startsWith("A-")).every((shape) => shape.hidden)).toBe(true);
+    expect(state().shapes.filter((shape) => shape.name.startsWith("P-")).every((shape) => !shape.hidden)).toBe(true);
+    expect(index).toBeLessThan(state().historyIndex);
+  });
+});

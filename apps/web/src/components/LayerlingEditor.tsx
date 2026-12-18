@@ -14979,9 +14979,12 @@ export function LayerlingEditor({
   const ungroupSelected = useCallback(() => {
     // 052 C7 (native): a plain group is taken apart by the reparent primitive: its parts stand where the group stood, under the ids they were stored with, each verified in the world; a group
     // with a fillet or chamfer, a locked one or one whose parts' ids are not unique keeps the earlier path.
-    if (nativeDocument) {
+    // Not while a group is open for editing: there the command works on the objects of the context (the earlier path, inside the session's own rules).
+    if (nativeDocument && openGroupsRef.current.length === 0) {
       const groups = shapesRef.current.filter((shape) => selectedIdsRef.current.includes(shape.id));
-      const plain = groups.length > 0 && groups.every((shape) => shape.groupedShapes?.length && !shape.locked && !groupHeld(shape));
+      const plain = groups.length > 0 && groups.every((shape) => shape.groupedShapes?.length && !shape.locked && !groupHeld(shape)
+        && shape.groupedShapes.every((child) => typeof child.id === "string" && child.id.length > 0)
+        && !shape.edgeTreatments?.length && !wasGroupBeforeEdgeTreatments(shape));
       if (plain && groups.every((group) => reparentable(shapesRef.current, group.groupedShapes!.map((child) => child.id)))) {
         void reparentJobs(groups.map((group) => ({ ids: group.groupedShapes!.map((child) => child.id), to: { to: "top" as const } })), {
           message: groups.length === 1 ? t("status.ungroupedOne") : t("status.ungroupedMany", { count: groups.length }),
