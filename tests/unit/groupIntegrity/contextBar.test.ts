@@ -73,8 +73,8 @@ describe("Context Bar layout and appearance (S, CSS)", () => {
 
 describe("the bar's actions (S)", () => {
   it("Done completes the innermost level, Done All the whole session, Cancel the whole session; the superseded overlay is gone", () => {
-    expect(editor).toContain("onDone={() => void finishOpenGroup()}");
-    expect(editor).toContain("onDoneAll={() => void finishAllOpenGroups()}");
+    expect(editor).toContain("onDone={() => afterReceivedEdits(() => void finishOpenGroup())}");
+    expect(editor).toContain("onDoneAll={() => afterReceivedEdits(() => void finishAllOpenGroups())}");
     expect(editor).toContain("onCancel={requestCancelWholeSession}");
     expect(existsSync(path.join(root, "apps/web/src/components/workplane/SurroundingsOverlay.tsx"))).toBe(false);
     expect(editor).not.toContain("SurroundingsOverlay");
