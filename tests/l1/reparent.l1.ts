@@ -136,4 +136,23 @@ describe("052 C7: reparent through the editor", () => {
     await app.settle(800);
     expect(state().shapes).toBe(before);
   });
+  it("Ungroup (native): the parts stand where the group stood, under the ids they were stored with, in one step", async () => {
+    await design();
+    const index = state().historyIndex;
+    const stored = byName("B").groupedShapes!.map((child) => child.id);
+    const before = state().shapes.map((shape) => shape.id);
+    const at = before.indexOf(byName("B").id);
+    app.select(byName("B").id);
+    await app.settle(300);
+    app.send("ribbon.invoke", { toolId: "ungroup" });
+    await app.settle(GEOMETRY);
+    const after = state().shapes.map((shape) => shape.id);
+    expect(after.slice(at, at + stored.length)).toEqual(stored);
+    expect(after.length).toBe(before.length - 1 + stored.length);
+    expect(after.filter((id) => !stored.includes(id))).toEqual(before.filter((id) => id !== byName("A").id || true).filter((id) => !stored.includes(id) && id !== "B"));
+    expect(state().historyIndex).toBe(index + 1);
+    expect(state().selectedIds).toEqual(stored);
+    await app.undo();
+    expect(state().shapes.map((shape) => shape.id)).toEqual(before);
+  });
 });

@@ -369,7 +369,7 @@ import { roundedAlignedValue } from "@/lib/alignRounding";
 import { buildSketchLoftFromSelection, canSketchLoft } from "@/lib/sketchLoft";
 import { alignBounds, sizeAlignmentState, sizedShapesForSelection } from "@/lib/alignSize";
 import { ALIGN_PLATE_ID, alignPlateShape, distributedShapesForSelection, distributionState, type DistributeProblem, type DistributeResult } from "@/lib/alignDistribute";
-import { planReparent, reparentRoot, type ReparentTarget } from "@/lib/reparent";
+import { planReparent, reparentable, reparentRoot, type ReparentTarget } from "@/lib/reparent";
 import { cloneAsGroupChild, meshDataToManifoldMesh, shapeToManifoldSolid, withClosedHolesNote, withConnectorsNote, stretchNotice, stretchLengthLabel, type RebuildStretchedGroup, MAX_STRETCH_LENGTH, DEFAULT_STRETCH_LENGTH, unionOverlappingExportMeshes, exportBodiesWithLooseHoles, formatSectionOffset, SECTION_SEEN_FROM_KEYS, visibleExportShapes, multicolorExportSolids, exportFaceColors, colorSeparatedExportMeshes, disposeManifold, canIntersectShapes, buildIntersectionShapeFromSelection, canHullShapes, buildHullShapeFromSelection, groupedShape, quaternionForShape, rotationFromQuaternion, cleanShapePatch, restoreGroupedChildren, restoreGroupedChildrenForEdges } from "@/lib/editorBooleans";
 import { handleViewArrowKey } from "@/lib/viewArrowKeys";
 import { createKeyRepeatBatch } from "@/lib/keyRepeatBatch";
@@ -14400,7 +14400,7 @@ export function LayerlingEditor({
    * Commits a part put into or taken out of a group, or says why not: a group holding a part of locked shape keeps
    * its size (#1277), and the commit would refuse it without a word to the caller. `amendNewest` joins the step before.
    */
-  const commitGroupPartsStep = useCallback((compose: (current: readonly WorkplaneShape[]) => WorkplaneShape[], selection: string, message: string, amend: boolean | Amendment = false, replaces: readonly Replacement[] = [], asked?: readonly string[]): string | null => {
+  const commitGroupPartsStep = useCallback((compose: (current: readonly WorkplaneShape[]) => WorkplaneShape[], selection: string, message: string, amend: boolean | Amendment = false, replaces: readonly Replacement[] = [], asked?: readonly string[], selectAll?: readonly string[]): string | null => {
     // L1-6b (P21): the scene is COMPOSED from the document as it is now, inside the boundary (before: a scene the caller composed was handed in, the
     // `commitGroupPartsStep` hand-off); the boundary judges it with the declared replacement. `amend`: true joins the step before in the same synchronous run
     // (a nested open); an Amendment (L1-6a) finishes a step marked before a wait.
@@ -14408,7 +14408,7 @@ export function LayerlingEditor({
       const next = compose(current);
       const held = shapeLockBroken(current as WorkplaneShape[], next.map(canonicalizeShape));
       if (held) return { refused: t("status.shapeLockHeld", { name: displayShapeName(held) }) };
-      return { shapes: next, selectedIds: asked ? selectionAfterWait([selection], asked, documentStore.state.selectedIds, next) : [selection], message, ...(typeof amend === "boolean" ? { amendNewest: amend } : { amends: amend }), replaces, staleMessage: t("status.groupChanged") };
+      return { shapes: next, selectedIds: selectAll ? [...selectAll] : asked ? selectionAfterWait([selection], asked, documentStore.state.selectedIds, next) : [selection], message, ...(typeof amend === "boolean" ? { amendNewest: amend } : { amends: amend }), replaces, staleMessage: t("status.groupChanged") };
     });
     if (outcome === "refused") return lastCommitRefusalRef.current || t("status.groupChanged");
     return shapesRef.current.some((shape) => shape.id === selection) ? null : t("status.groupChanged");
@@ -14551,42 +14551,59 @@ export function LayerlingEditor({
    * 052 C7: objects inside one group go to the top level, up some levels or to a named ancestor (`planReparent`): the chain opened in memory, the objects moved, the chain completed with Done's own
    * strict reconstruction and verified in the world; one Undo step, or a refusal that names the object and changes nothing. Closed groups only: an open session has its own rules (C8).
    */
-  const reparentObjects = useCallback(async (ids: string[], to: ReparentTarget, beforeId?: string): Promise<OpenGroupOutcome> => {
+  type ReparentJob = { ids: string[]; to: ReparentTarget; beforeId?: string };
+  const reparentJobs = useCallback(async (jobs: readonly ReparentJob[], options: { message?: string; ungroupOf?: readonly string[] } = {}): Promise<OpenGroupOutcome> => {
     const refused = groupPartsStepRefused();
     if (refused) return refuseOpenGroupStep(refused);
     const snapshot = shapesRef.current;
-    const rootId = reparentRoot(snapshot, ids);
-    const root = rootId ? snapshot.find((shape) => shape.id === rootId) : undefined;
-    if (!root) return refuseOpenGroupStep("That object is not inside a group.");
-    const ticket = takeAsyncTicket("reparent", [{ base: root, use: "rebuild" }]);
+    const roots = jobs.map((job) => reparentRoot(snapshot, job.ids));
+    if (roots.some((id) => !id)) return refuseOpenGroupStep("That object is not inside a group.");
+    const rootShapes = [...new Set(roots as string[])].map((id) => snapshot.find((shape) => shape.id === id)!);
+    const ticket = takeAsyncTicket("reparent", rootShapes.map((base) => ({ base, use: "rebuild" as const })));
     const asked = documentStore.state.selectedIds;
     openGroupBusyRef.current = true;
     setOpenGroupBusy(true);
     try {
-      const plan = await planReparent(snapshot as WorkplaneShape[], ids, to, (original, parts, opened) => rebuildGroupFromParts(original, parts, true, opened), beforeId);
+      // Each job is planned on the document the jobs before it made (a group emptied by the first is gone for the second).
+      let working = snapshot as WorkplaneShape[];
+      const plans: Extract<Awaited<ReturnType<typeof planReparent>>, { ok: true }>[] = [];
+      for (const job of jobs) {
+        const plan = await planReparent(working, job.ids, job.to, (original, parts, opened) => rebuildGroupFromParts(original, parts, true, opened), job.beforeId);
+        if (!plan.ok) return refuseOpenGroupStep(plan.message);
+        plans.push(plan);
+        working = plan.shapes;
+      }
       const stale = ticketRefusalNow(ticket);
       if (stale) return refuseOpenGroupStep(stale);
-      if (!plan.ok) return refuseOpenGroupStep(plan.message);
-      const wanted = new Set(plan.moved);
-      const block = plan.shapes.filter((shape) => shape.id === plan.rootId || wanted.has(shape.id));
-      const toTop = "to" in to;
-      const noun = ids.length === 1 ? "object" : `${ids.length} objects`;
-      const message = toTop ? `Moved ${noun} to the top level.` : `Moved ${noun} up.`;
-      placeDerived([[plan.rootId, toTop ? [...plan.moved] : []]]);
+      const moved = plans.flatMap((plan) => plan.moved);
+      const wasHidden = new Set(snapshot.filter((shape) => shape.hidden).map((shape) => shape.id));
+      const toTop = jobs.every((job) => "to" in job.to);
+      const noun = moved.length === 1 ? "object" : `${moved.length} objects`;
+      const message = options.message ?? (toTop ? `Moved ${noun} to the top level.` : `Moved ${noun} up.`);
+      const lastRoot = plans.at(-1)!;
+      const blocks = plans.map((plan, index) => ({ plan, wanted: new Set(plan.moved), hide: wasHidden.has(plan.rootId) && Boolean(options.ungroupOf?.includes(plan.rootId)), index }));
+      placeDerived(plans.map((plan) => [plan.rootId, "to" in jobs[plans.indexOf(plan)].to ? [...plan.moved] : []] as const));
       const held = commitGroupPartsStep(
-        (current) => replaceAtFirst(current as WorkplaneShape[], [plan.rootId, ...plan.moved], block),
-        toTop ? plan.moved[0] : (plan.rootAfter ?? plan.moved[0]),
+        (current) => blocks.reduce((list, { plan, wanted, hide }) => {
+          const block = plan.shapes.filter((shape) => shape.id === plan.rootId || wanted.has(shape.id)).map((shape) => (hide && wanted.has(shape.id) ? { ...shape, hidden: true } : shape));
+          return replaceAtFirst(list, [plan.rootId, ...plan.moved], block);
+        }, current as WorkplaneShape[]),
+        toTop ? moved[0] : (lastRoot.rootAfter ?? moved[0]),
         message,
         false,
-        [{ kind: "regroup", from: [], to: toTop ? [plan.rootId, ...plan.moved] : [plan.rootId] }],
-        asked);
+        plans.map((plan, index) => (plan.rootAfter
+          ? { kind: "regroup", from: [], to: "to" in jobs[index].to ? [plan.rootId, ...plan.moved] : [plan.rootId] }
+          : { kind: options.ungroupOf ? "ungroup" : "regroup", from: [plan.rootId], to: [...plan.moved] }) as Replacement),
+        toTop ? undefined : asked,
+        toTop ? moved : undefined);
       if (held) return refuseOpenGroupStep(held);
-      return { ok: true, message, partIds: plan.moved, ...(plan.rootAfter ? { groupId: plan.rootAfter } : {}) };
+      return { ok: true, message, partIds: moved, ...(lastRoot.rootAfter ? { groupId: lastRoot.rootAfter } : {}) };
     } finally {
       openGroupBusyRef.current = false;
       setOpenGroupBusy(false);
     }
   }, [commitGroupPartsStep, groupPartsStepRefused, rebuildGroupFromParts, refuseOpenGroupStep, placeDerived, takeAsyncTicket, ticketRefusalNow]);
+  const reparentObjects = useCallback((ids: string[], to: ReparentTarget, beforeId?: string): Promise<OpenGroupOutcome> => reparentJobs([{ ids, to, beforeId }]), [reparentJobs]);
 
   /**
    * A group set to keep its holes and small parts (Discussion #526) is built again from its parts once it has been
@@ -14873,6 +14890,19 @@ export function LayerlingEditor({
   }, [openGroupForEditing, selectedShapes]);
 
   const ungroupSelected = useCallback(() => {
+    // 052 C7 (native): a plain group is taken apart by the reparent primitive: its parts stand where the group stood, under the ids they were stored with, each verified in the world; a group
+    // with a fillet or chamfer, a locked one or one whose parts' ids are not unique keeps the earlier path.
+    if (nativeDocument) {
+      const groups = shapesRef.current.filter((shape) => selectedIdsRef.current.includes(shape.id));
+      const plain = groups.length > 0 && groups.every((shape) => shape.groupedShapes?.length && !shape.locked && !groupHeld(shape));
+      if (plain && groups.every((group) => reparentable(shapesRef.current, group.groupedShapes!.map((child) => child.id)))) {
+        void reparentJobs(groups.map((group) => ({ ids: group.groupedShapes!.map((child) => child.id), to: { to: "top" as const } })), {
+          message: groups.length === 1 ? t("status.ungroupedOne") : t("status.ungroupedMany", { count: groups.length }),
+          ungroupOf: groups.map((group) => group.id),
+        });
+        return;
+      }
+    }
     editShapes("ungroup", (current, selected) => {
       const chosen = current.filter((shape) => selected.includes(shape.id));
       // A group of locked shape is not taken apart; a group merely holding such a part is, and the part keeps its lock.
@@ -14895,7 +14925,7 @@ export function LayerlingEditor({
         effects: () => placeDerived(partsByGroup.map(([groupId, parts]) => [groupId, parts.map((part) => part.id)] as const)),
       };
     });
-  }, [editShapes, placeDerived]);
+  }, [editShapes, nativeDocument, placeDerived, reparentJobs]);
 
   /** Why a wrap failed, in the units the editor shows. */
   const cylinderWrapErrorText = useCallback((error: CylinderWrapError, shape: WorkplaneShape, diameter: number) => {

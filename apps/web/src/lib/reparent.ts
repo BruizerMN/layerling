@@ -134,9 +134,7 @@ export async function planReparent(shapes: readonly WorkplaneShape[], ids: reado
   }
   const moving = ids.map((id) => current.find((shape) => shape.id === id));
   if (moving.some((shape) => !shape)) return refuse("ambiguous", "An object kept for a group could not be told apart from another with the same id.");
-  const movers = moving as WorkplaneShape[];
-  const held = movers.find((shape) => groupHeld(shape));
-  if (held) return refuse("locked", `“${displayShapeName(held)}” is locked. Unlock it to move it.`);
+  // A part with Lock Properties of its own may leave or enter a group: the lock stays with it (only a group's own lock stops its parts from being taken out or put in).
   const wanted = new Set(ids);
 
   // What was in the tree, where, before (exact).
@@ -195,4 +193,9 @@ export async function planReparent(shapes: readonly WorkplaneShape[], ids: reado
 export function reparentRoot(shapes: readonly WorkplaneShape[], ids: readonly string[]): string | null {
   const located = locate(shapes, ids);
   return "chain" in located ? located.chain[0] : null;
+}
+
+/** Whether every id is stored in exactly one place inside a group (so a request for it cannot mean two objects). */
+export function reparentable(shapes: readonly WorkplaneShape[], ids: readonly string[]): boolean {
+  return "chain" in locate(shapes, ids);
 }
