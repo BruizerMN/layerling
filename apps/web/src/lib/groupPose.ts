@@ -41,7 +41,7 @@ export function groupHasPose(group: WorkplaneShape): boolean {
   const [sx, sy, sz] = frameOf(group).S;
   return turned || mirrored || [sx, sy, sz].some((s) => Math.abs(s - 1) > EPSILON);
 }
-const resizedAtAll = (S: readonly number[]) => S.some((s) => Math.abs(s - 1) > EPSILON);
+export const resizedAtAll = (S: readonly number[]) => S.some((s) => Math.abs(s - 1) > EPSILON);
 const resizedUnevenly = (S: readonly number[]) => Math.max(...S) - Math.min(...S) > EPSILON * Math.max(...S);
 
 type PartTurn = Partial<Pick<WorkplaneShape, "rotation" | "rotationX" | "rotationZ">>;
@@ -115,7 +115,7 @@ export function unposePart(group: WorkplaneShape, world: WorkplaneShape, keep?: 
 
 /** What the group builders have been verified to carry through an un-posed rebuild (docs/BUILD-0127-SUPPORTED-SET-AND-MESSAGES.md section 6). */
 const SUPPORTED_OPERATIONS = new Set<string | undefined>([undefined, "group", "bundle", "hull", "intersection"]);
-const SUPPORTED_KINDS = new Set(["box", "cylinder", "ellipse", "sphere", "cone", "mesh"]);
+export const SUPPORTED_KINDS = new Set(["box", "cylinder", "ellipse", "sphere", "cone", "mesh"]);
 const KIND_LABELS: Record<string, string> = { roundedBox: "rounded box", halfSphere: "half sphere", roundRoof: "round roof", curvedCone: "curved cone", bentTube: "bent tube", screwBoss: "screw boss", snapFit: "snap fit", doubleCountersink: "double countersink", finishingWasher: "finishing washer" };
 const kindLabel = (kind: string) => KIND_LABELS[kind] ?? kind.replace(/([A-Z])/g, " $1").toLowerCase();
 
