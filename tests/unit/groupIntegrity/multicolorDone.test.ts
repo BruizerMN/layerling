@@ -138,8 +138,11 @@ describe("Multicolor on constituent groups survives Done (production strict reco
 
 describe("wiring", () => {
   const src = (f: string) => readFileSync(path.resolve(__dirname, "../../../apps/web/src/lib", f), "utf8");
-  it("only the native strict reconstruction keeps nested groups; the Group command and the browser Done keep the upstream behaviour (#418)", () => {
-    expect(src("groupReconstruction.ts")).toContain("keepNestedGroups: Boolean(context.strict)");
+  it("every rebuild of a group from its parts, and the Group commands, keep nested groups (052 G3); only builders that pass no option still open a Multicolour group (#418)", () => {
+    expect(src("groupReconstruction.ts")).toContain("keepNestedGroups: true");
+    expect(src("groupReconstruction.ts")).not.toContain("keepNestedGroups: Boolean(context.strict)");
     expect(src("editorBooleans.ts")).toContain("options.keepNestedGroups ? selected : withMulticolorGroupsOpened(selected)");
+    const editor = readFileSync(path.resolve(__dirname, "../../../apps/web/src/components/LayerlingEditor.tsx"), "utf8");
+    expect(editor.match(/geometryAbortRef\.current\?\.signal, \{ keepNestedGroups: true \}\)/g)?.length).toBeGreaterThanOrEqual(2);   // Group and MCP group_objects
   });
 });
