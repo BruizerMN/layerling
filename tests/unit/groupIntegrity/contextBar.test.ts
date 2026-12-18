@@ -79,6 +79,16 @@ describe("the bar's actions (S)", () => {
     expect(existsSync(path.join(root, "apps/web/src/components/workplane/SurroundingsOverlay.tsx"))).toBe(false);
     expect(editor).not.toContain("SurroundingsOverlay");
   });
+  it("Done and Done All wait (bounded) for received Inspector edits; Cancel and Cancel All never do (052)", () => {
+    expect(editor).toContain("onDone={() => afterReceivedEdits(() => void finishOpenGroup())}");
+    expect(editor).toContain("onDoneAll={() => afterReceivedEdits(() => void finishAllOpenGroups())}");
+    expect(editor).toContain("onCancel={requestCancelWholeSession}");                       // not wrapped: a pending edit is discarded with the session
+    const helper = editor.slice(editor.indexOf("const afterReceivedEdits = (work: () => void) => {"), editor.indexOf("const orderedActionsRef = useRef("));
+    expect(helper).toContain("if (!mustTakeATurn()) { work(); return; }");                  // nothing owed: no wait
+    expect(helper).toContain("window.setTimeout(start, INSPECTOR_WAIT_MS)");                // the bound
+    expect(helper).toContain("if (!now.length || now[0].original.id !== askedAt[0]?.original.id) return;");   // a Cancel that came first wins
+    expect(editor).toContain("const INSPECTOR_WAIT_MS = 3000;");
+  });
   it("whole-session Cancel asks the native confirmation only if the session changed something, and a confirmation answers the right question", () => {
     const req = editor.slice(editor.indexOf("const requestCancelWholeSession = useCallback"), editor.indexOf("/** Why a part cannot go into or out of a group"));
     expect(req).toContain("sessionEditedRef.current");

@@ -1410,6 +1410,8 @@ function rebuiltParametricShape(shape: WorkplaneShape, patch: Partial<WorkplaneS
 }
 
 /** Build 0142: `commitShapes` selection argument meaning "keep the selection as it is right now". */
+/** How long Done and Done All wait for Inspector edits already received (the host's flush barrier allows the same). */
+export const INSPECTOR_WAIT_MS = 3000;
 const KEEP_SELECTION = Symbol("keepSelection");
 
 /** The selection after selecting `id` (one id, several, or none) in `mode`, from `current`. */
@@ -21864,6 +21866,26 @@ export function LayerlingEditor({
   // What the 3D view and the tool panels change by a button, a menu entry or a typed box does not come through the command gate either. With nothing waiting
   // it runs at once, as before; otherwise it takes its turn, and calls the handler of that moment.
   const mustTakeATurn = useCallback(() => Boolean(nativeDocument) && commandOrder.mustWait && !commandOrder.inTurn && !projectInteractionActiveRef.current, [commandOrder, nativeDocument]);
+  /**
+   * 052: Done and Done All of the page's Context Bar wait for the Inspector edits the page has RECEIVED and not yet applied (an edit committed from a native field when focus left it), so an edit
+   * typed before the click is part of the session when it ends instead of being answered `gone` and lost. Nothing owed: it runs at once, no wait and no extra step. The wait is BOUNDED (the
+   * host's own flush allows 3 s): after that the session is finished anyway, never left hanging. It is for Done only: Cancel and Cancel All do not wait, so a pending edit is discarded with
+   * the session exactly as an edit made in it. A turn that is still waiting when the levels it was for are gone (a Cancel came first) does nothing.
+   */
+  const afterReceivedEdits = (work: () => void) => {
+    if (!mustTakeATurn()) { work(); return; }
+    const askedAt = openGroupsRef.current;
+    let started = false;
+    const start = () => {
+      if (started) return;
+      started = true;
+      const now = openGroupsRef.current;
+      if (!now.length || now[0].original.id !== askedAt[0]?.original.id) return;
+      work();
+    };
+    commandOrder.run(true, start);
+    window.setTimeout(start, INSPECTOR_WAIT_MS);
+  };
   const orderedActionsRef = useRef(new Map<string, { action: (...args: unknown[]) => unknown; ordered: (...args: unknown[]) => unknown }>());
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const inOrder = <F extends ((...args: any[]) => unknown) | undefined>(name: string, action: F): F => {
@@ -23821,8 +23843,8 @@ export function LayerlingEditor({
           note={openGroups[openGroups.length - 1].original.edgeTreatments?.length ? t("group.editingEdgeWarning").trim() : undefined}
           onOpacity={(value) => setSurroundings((current) => setSurroundingsOpacity(current, value))}
           onReferences={(value) => setSurroundings((current) => setUseAsReferences(current, value))}
-          onDone={() => void finishOpenGroup()}
-          onDoneAll={() => void finishAllOpenGroups()}
+          onDone={() => afterReceivedEdits(() => void finishOpenGroup())}
+          onDoneAll={() => afterReceivedEdits(() => void finishAllOpenGroups())}
           onCancel={requestCancelWholeSession}
         />
       ) : null}
