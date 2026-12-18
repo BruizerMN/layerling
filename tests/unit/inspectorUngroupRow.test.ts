@@ -19,6 +19,10 @@ describe("Inspector Ungroup row", () => {
     expect((row.config as { disabled?: boolean; hint?: string }).disabled).toBe(true);
     expect((row.config as { hint?: string }).hint).toBe("Finish editing first.");
   });
+  it("reads Unbundle for a bundle", () => {
+    const bundle = { ...group(), groupOperation: "bundle" } as WorkplaneShape;
+    expect((rowOf(bundle, { onUngroup: () => undefined })!.config as { label?: string }).label).toBe("Unbundle");
+  });
   it("is not there for a single object, or when the host offers no Ungroup", () => {
     expect(rowOf(primitive("p", "box"), { onUngroup: () => undefined })).toBeUndefined();
     expect(rowOf(group(), {})).toBeUndefined();

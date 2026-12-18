@@ -421,10 +421,23 @@ describe("052 Ungroup safeguards on the earlier path", () => {
     expect(state().shapes.find((shape) => shape.name === "b")!.locked).toBe(true);
     expect(state().shapes.some((shape) => shape.id === "G")).toBe(false);
   });
-  it("objects.invoke group: the new group stands where the first named object stood", async () => {
-    await openWith([box("a"), box("b", { x: 40 }), box("c", { x: 80 })]);
-    objects("group", { ids: ["b", "c"] });
+});
+
+describe("052 ungroup op on a group inside another group", () => {
+  it("a closed group named by its stored id comes apart into the group around it: one step, ids kept, emptied group gone", async () => {
+    await design();
+    const index = state().historyIndex;
+    const inner = byName("B").groupedShapes!.find((child) => child.groupedShapes?.length)!;
+    const parts = inner.groupedShapes!.map((child) => child.id);
+    const siblings = byName("B").groupedShapes!.map((child) => child.id).filter((id) => id !== inner.id);
+    objects("ungroup", { ids: [inner.id] });
     await app.settle(GEOMETRY);
-    expect(state().shapes.map((shape) => (shape.groupedShapes?.length ? "G" : shape.name))).toEqual(["a", "G"]);
+    expect(state().historyIndex).toBe(index + 1);
+    const after = byName("B").groupedShapes!;
+    expect(after.some((child) => child.id === inner.id)).toBe(false);
+    expect(parts.every((id) => after.some((child) => child.id === id))).toBe(true);
+    expect(siblings.every((id) => after.some((child) => child.id === id))).toBe(true);
+    await app.undo();
+    expect(byName("B").groupedShapes!.some((child) => child.id === inner.id)).toBe(true);
   });
 });

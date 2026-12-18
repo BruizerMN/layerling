@@ -103,7 +103,7 @@ export function generalRows(shape: WorkplaneShape, onUpdate: ShapeInspectorUpdat
       hint: shape.groupResize === "keepParts" ? t(groupCanKeepParts(shape) ? "inspector.groupResizeKeepPartsHint" : "inspector.groupResizeStretchedHint") : undefined,
       onChange: (value: string) => onUpdate(generalPatch.groupResize(value)) } as ShapePropertyConfig);
   }
-  if (isGroup && options.onUngroup) group({ type: "action", id: "ungroup", label: t("contextMenu.ungroup"), hint: options.ungroupBlocked ?? undefined, disabled: facts.frozen || Boolean(options.ungroupBlocked), onInvoke: () => options.onUngroup?.() });
+  if (isGroup && options.onUngroup) group({ type: "action", id: "ungroup", label: shape.groupOperation === "bundle" ? "Unbundle" : t("contextMenu.ungroup"), hint: options.ungroupBlocked ?? undefined, disabled: facts.frozen || Boolean(options.ungroupBlocked), onInvoke: () => options.onUngroup?.() });
   group({ type: "action", id: "separateParts", label: t("inspector.separateParts"), disabled: facts.frozen || !options.canSeparateParts || !options.onSeparateParts, onInvoke: () => options.onSeparateParts?.() });
   return rows;
 }

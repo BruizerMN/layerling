@@ -14985,6 +14985,25 @@ export function LayerlingEditor({
     // 052 C7 (native): a plain group is taken apart by the reparent primitive: its parts stand where the group stood, under the ids they were stored with, each verified in the world; a group
     // with a fillet or chamfer, a locked one or one whose parts' ids are not unique keeps the earlier path.
     // Not while a group is open for editing: there the command works on the objects of the context (the earlier path, inside the session's own rules).
+    // Named groups inside other groups (the sidebar addresses them by id): taken apart by moving their parts up one level, the emptied group going with it.
+    if (nativeDocument && openGroupsRef.current.length === 0 && onlyIds) {
+      const topIds = new Set(shapesRef.current.map((shape) => shape.id));
+      const nested = onlyIds.filter((id) => !topIds.has(id));
+      if (nested.length) {
+        const found = nested.map((id) => {
+          const walk = (list: readonly WorkplaneShape[]): WorkplaneShape | undefined => { for (const shape of list) { for (const child of shape.groupedShapes ?? []) { if (child.id === id) return child; const inner = child.groupedShapes?.length ? walk([child]) : undefined; if (inner) return inner; } } return undefined; };
+          return walk(shapesRef.current);
+        });
+        const groups = found.filter((shape): shape is WorkplaneShape => Boolean(shape?.groupedShapes?.length));
+        if (onlyIds.length !== nested.length || found.length !== groups.length) { refuseOpenGroupStep("Ungroup works on groups, and on one kind of place at a time. Nothing was changed."); return; }
+        const held = groups.find((group) => groupHeld(group));
+        if (held) { refuseOpenGroupStep(`“${displayShapeName(held)}” is locked. Unlock it first. Nothing was changed.`); return; }
+        if (groups.some((group) => group.edgeTreatments?.length || wasGroupBeforeEdgeTreatments(group))) { refuseOpenGroupStep("A group has an edge treatment that Ungroup would lose. Remove the treatment first. Nothing was changed."); return; }
+        if (!groups.every((group) => reparentable(shapesRef.current, group.groupedShapes!.map((child) => child.id)))) { refuseOpenGroupStep("These parts cannot be told apart from others in the design (shared ids). Nothing was changed."); return; }
+        void reparentJobs(groups.map((group) => ({ ids: group.groupedShapes!.map((child) => child.id), to: { up: 1 } })), { message: groups.length === 1 ? t("status.ungroupedOne") : t("status.ungroupedMany", { count: groups.length }), selectMoved: false });
+        return;
+      }
+    }
     if (nativeDocument && openGroupsRef.current.length === 0) {
       const groups = shapesRef.current.filter((shape) => wantedIds.includes(shape.id));
       const plain = groups.length > 0 && groups.every((shape) => shape.groupedShapes?.length && !shape.locked && !groupHeld(shape)
@@ -22071,8 +22090,6 @@ export function LayerlingEditor({
         })();
       } else if (command.op === "ungroup") {
         ungroupSelected(command.ids);
-      } else if (command.op === "group") {
-        void groupSelected(command.ids);
       } else if (command.op === "reparent") {
         void (openGroupsRef.current.length ? moveInSession : reparentObjects)(command.ids, command.to === "top" ? { to: "top" } : command.to, command.beforeId);
       } else if (command.op === "openGroup") {
@@ -22091,7 +22108,7 @@ export function LayerlingEditor({
         requestCancelOpenGroup();
       }
     });
-  }, [nativeDocument, selectShape, openGroupAlongPath, finishOpenGroup, finishAllOpenGroups, requestCancelWholeSession, finishToLevel, cancelWholeSession, cancelOpenGroup, requestCancelOpenGroup, renameShapeById, toggleShapeHiddenById, toggleShapeLockById, toggleShapeLockOfShapeById, updateNestedShape, groupPartsStepRefused, addShapesToGroup, takePartOutOfGroup, reparentObjects, moveInSession, ungroupSelected, groupSelected, setNotice, editShapes]);
+  }, [nativeDocument, selectShape, openGroupAlongPath, finishOpenGroup, finishAllOpenGroups, requestCancelWholeSession, finishToLevel, cancelWholeSession, cancelOpenGroup, requestCancelOpenGroup, renameShapeById, toggleShapeHiddenById, toggleShapeLockById, toggleShapeLockOfShapeById, updateNestedShape, groupPartsStepRefused, addShapesToGroup, takePartOutOfGroup, reparentObjects, moveInSession, ungroupSelected, setNotice, editShapes]);
 
   // The focused object, resolved against the current shapes (it follows a group that moves, and ends when its path stops existing: it is never redirected to another object).
   const nestedFocusTarget = useMemo(
