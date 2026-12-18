@@ -441,3 +441,46 @@ describe("052 ungroup op on a group inside another group", () => {
     expect(byName("B").groupedShapes!.some((child) => child.id === inner.id)).toBe(true);
   });
 });
+
+describe("052 the blue Context Bar: Cancel All | Done All | Done", () => {
+  const bar = () => [...document.querySelectorAll(".group-editing-context-bar button")] as HTMLButtonElement[];
+  const labels = () => bar().map((b) => `${b.textContent}${b.disabled ? " (off)" : ""}`);
+  it("one level: Cancel, Done All disabled, Done", async () => {
+    await design();
+    await open("A");
+    expect(labels()).toEqual(["Cancel", "Done All (off)", "Done"]);
+  });
+  it("two levels: Cancel All, Done All, Done; Done finishes only the inner level, then Done All is off again", async () => {
+    await design();
+    await open("B");
+    await open("B2");
+    expect(labels()).toEqual(["Cancel All", "Done All", "Done"]);
+    bar()[2].click();
+    await app.settle(GEOMETRY);
+    expect((await sessionLevels()).map((level) => level.name)).toEqual(["B"]);
+    expect(labels()).toEqual(["Cancel", "Done All (off)", "Done"]);
+  });
+  it("Done All finishes every level in one step", async () => {
+    await design();
+    const index = state().historyIndex;
+    await open("B");
+    await open("B2");
+    await rename("B2-box", "B2-box1");
+    bar()[1].click();
+    await app.settle(GEOMETRY);
+    expect(await sessionLevels()).toHaveLength(0);
+    expect(state().historyIndex).toBe(index + 1);
+  });
+  it("Cancel All cancels the whole session", async () => {
+    await design();
+    const index = state().historyIndex;
+    await open("B");
+    await open("B2");
+    bar()[0].click();
+    await app.settle(GEOMETRY);
+    if ((await sessionLevels()).length) objects("cancelGroupConfirmed");
+    await app.settle(GEOMETRY);
+    expect(await sessionLevels()).toHaveLength(0);
+    expect(state().historyIndex).toBe(index);
+  });
+});

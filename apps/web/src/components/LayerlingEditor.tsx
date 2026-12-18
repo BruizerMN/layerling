@@ -23800,7 +23800,8 @@ export function LayerlingEditor({
           note={openGroups[openGroups.length - 1].original.edgeTreatments?.length ? t("group.editingEdgeWarning").trim() : undefined}
           onOpacity={(value) => setSurroundings((current) => setSurroundingsOpacity(current, value))}
           onReferences={(value) => setSurroundings((current) => setUseAsReferences(current, value))}
-          onDone={() => void finishAllOpenGroups()}
+          onDone={() => void finishOpenGroup()}
+          onDoneAll={() => void finishAllOpenGroups()}
           onCancel={requestCancelWholeSession}
         />
       ) : null}

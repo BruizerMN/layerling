@@ -20,7 +20,7 @@ const editor = read("apps/web/src/components/LayerlingEditor.tsx");
 const css = read("apps/web/src/app/groupEditingBar.css");
 
 describe("Context Bar markup (P)", () => {
-  const html = renderToString(createElement(GroupEditingContextBar, { name: "Window wall", state: { opacity: 0.4, references: true }, busy: false, onOpacity: () => undefined, onReferences: () => undefined, onDone: () => undefined, onCancel: () => undefined }));
+  const html = renderToString(createElement(GroupEditingContextBar, { name: "Window wall", state: { opacity: 0.4, references: true }, busy: false, onOpacity: () => undefined, onReferences: () => undefined, onDone: () => undefined, onDoneAll: () => undefined, onCancel: () => undefined }));
   it("single row, left to right: Surroundings slider, percentage, references; centred 'Editing Group {name}'; Cancel then Done", () => {
     const at = (needle: string) => html.indexOf(needle);
     expect(at("Surroundings")).toBeGreaterThan(-1);
@@ -29,16 +29,17 @@ describe("Context Bar markup (P)", () => {
     expect(at("Use as references")).toBeLessThan(at("Editing Group"));
     expect(html).toMatch(/Editing Group (<!-- -->)?Window wall/);
     expect(at("Editing Group")).toBeLessThan(at(">Cancel<"));
-    expect(at(">Cancel<")).toBeLessThan(at(">Done<"));                                   // Done is the rightmost control
+    expect(at(">Cancel<")).toBeLessThan(at(">Done All<"));
+    expect(at(">Done All<")).toBeLessThan(at(">Done<"));                                 // Cancel | Done All | Done, Done rightmost
   });
   it("the tooltips say 'entire editing session' (Bill's wording); Done is the visually primary action", () => {
     expect(html).toContain('title="Cancel the entire editing session"');
-    expect(html).toContain('title="Finish the entire editing session"');
+    expect(html).toContain('title="Finish every open level of the editing session"');
     expect(html).toMatch(/class="context-bar-button primary"[^>]*>Done</);
   });
   it("buttons are disabled while a completion is running (no double completion)", () => {
-    const busy = renderToString(createElement(GroupEditingContextBar, { name: "x", state: { opacity: 0, references: true }, busy: true, onOpacity: () => undefined, onReferences: () => undefined, onDone: () => undefined, onCancel: () => undefined }));
-    expect(busy.match(/<button[^>]*disabled/g)?.length).toBe(2);
+    const busy = renderToString(createElement(GroupEditingContextBar, { name: "x", state: { opacity: 0, references: true }, busy: true, onOpacity: () => undefined, onReferences: () => undefined, onDone: () => undefined, onDoneAll: () => undefined, onCancel: () => undefined }));
+    expect(busy.match(/<button[^>]*disabled/g)?.length).toBe(3);
   });
 });
 
@@ -71,8 +72,9 @@ describe("Context Bar layout and appearance (S, CSS)", () => {
 });
 
 describe("the bar's actions (S)", () => {
-  it("Done and Cancel are the WHOLE-session operations; the superseded overlay is gone", () => {
-    expect(editor).toContain("onDone={() => void finishAllOpenGroups()}");
+  it("Done completes the innermost level, Done All the whole session, Cancel the whole session; the superseded overlay is gone", () => {
+    expect(editor).toContain("onDone={() => void finishOpenGroup()}");
+    expect(editor).toContain("onDoneAll={() => void finishAllOpenGroups()}");
     expect(editor).toContain("onCancel={requestCancelWholeSession}");
     expect(existsSync(path.join(root, "apps/web/src/components/workplane/SurroundingsOverlay.tsx"))).toBe(false);
     expect(editor).not.toContain("SurroundingsOverlay");
@@ -153,12 +155,22 @@ describe("Build 0133: the legacy floating Group Editing capsule is retired in th
   });
 });
 
-describe("052 Stage B: the bar's labels follow the depth", () => {
-  const bar = (levels: number) => renderToString(createElement(GroupEditingContextBar, { name: "x", state: { opacity: 0.4, references: true }, busy: false, levels, onOpacity: () => undefined, onReferences: () => undefined, onDone: () => undefined, onCancel: () => undefined }));
-  it("one level: Cancel and Done; more than one: Cancel All and Done All", () => {
-    expect(bar(1)).toMatch(/>Cancel</); expect(bar(1)).toMatch(/>Done</);
-    expect(bar(2)).toMatch(/>Cancel All</); expect(bar(2)).toMatch(/>Done All</);
-    expect(bar(3)).not.toMatch(/>Done</);
+describe("052 the bar's three buttons follow the depth (Bill's spec: Cancel All | Done All | Done)", () => {
+  const calls: string[] = [];
+  const bar = (levels: number) => createElement(GroupEditingContextBar, { name: "x", state: { opacity: 0.4, references: true }, busy: false, levels, onOpacity: () => undefined, onReferences: () => undefined, onDone: () => calls.push("done"), onDoneAll: () => calls.push("doneAll"), onCancel: () => calls.push("cancel") });
+  const buttons = (levels: number) => [...renderToString(bar(levels)).matchAll(/<button([^>]*)>([^<]*)<\/button>/g)].map((m) => ({ label: m[2], disabled: /disabled=""/.test(m[1]), primary: /primary/.test(m[1]) }));
+  it.each([
+    [1, [["Cancel", false, false], ["Done All", true, false], ["Done", false, true]]],
+    [2, [["Cancel All", false, false], ["Done All", false, false], ["Done", false, true]]],
+    [3, [["Cancel All", false, false], ["Done All", false, false], ["Done", false, true]]],
+  ] as const)("%i level(s): labels, enabled state and the primary button", (levels, expected) => {
+    expect(buttons(levels).map((b) => [b.label, b.disabled, b.primary])).toEqual(expected);
+  });
+  it.each([1, 2, 3])("%i level(s): each button sends its own operation", (levels) => {
+    const element = bar(levels) as { props: { onDone: () => void; onDoneAll: () => void; onCancel: () => void } };
+    calls.length = 0;
+    element.props.onCancel(); element.props.onDoneAll(); element.props.onDone();
+    expect(calls).toEqual(["cancel", "doneAll", "done"]);
   });
 });
 
