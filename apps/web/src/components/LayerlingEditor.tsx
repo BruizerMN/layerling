@@ -214,7 +214,7 @@ import { replaceAtFirst } from "@/lib/openGroupParts";
 import { existingGroupId, visualGroupsMenuFits, visualGroupsOutline, visualGroupsPaletteState, type ChooserGroup } from "@/lib/visualGroupsSnapshot";
 import { EMPTY_VISUAL_GROUPS, descendantObjectIds, applyMerge, showOnlyGroupedObjects, setGroupLocked, toggleObjectLocked, findVisualGroup, focusGroupVisibility, moveItemsToGroup, createVisualGroup, deleteVisualGroup, liveObjectIds, membershipMap, mergeDestination, copyPairs, mergePickCandidates, moveObjectsToGroup, placeDerivedObjects, placeReplacementObjects, placementOf, revertMembership, allGroupIds, type HistoryGroupsChange, type MembershipChange, moveVisualGroup, removeObjectsFromGroups, renameVisualGroup, resolveVisualGroups, toggleGroupVisibility, visualGroupsFingerprint, type VisualGroupsRegistry } from "@/lib/visualGroups";
 import { ATTACHMENT_MCP_READ_ACTIONS, attachmentMcpCommand, attachmentMcpList } from "@/lib/projectAttachmentsMcp";
-import { amendCurrentEntry, appendEditorHistorySnapshot, boundedEditorHistoryState, continuesKeyRun, entryRecords, finishesHistoryStep, markHistoryStep, restorationOf, type HistoryRestoration, type HistoryStepMark, type KeyRun, editorHistoryBranch, editorHistoryEntry, editorHistoryForExport, historyStateAt, hydrateEditorHistoryState, groupChangesOfStep, setGroupChangesOfStep, notesForHistoryIndex, projectSceneFingerprint, projectShapesFingerprint, samePlateLayout, withPlateLayout, workplaneForHistoryIndex, type EditorHistoryEntry, type EditorHistoryState, type PlateLayout } from "@/lib/editorHistory";
+import { membershipSignature, stepKey, withMembership, amendCurrentEntry, appendEditorHistorySnapshot, boundedEditorHistoryState, continuesKeyRun, entryRecords, finishesHistoryStep, markHistoryStep, restorationOf, type HistoryRestoration, type HistoryStepMark, type KeyRun, editorHistoryBranch, editorHistoryEntry, editorHistoryForExport, historyStateAt, hydrateEditorHistoryState, groupChangesOfStep, setGroupChangesOfStep, notesForHistoryIndex, projectSceneFingerprint, projectShapesFingerprint, samePlateLayout, withPlateLayout, workplaneForHistoryIndex, type EditorHistoryEntry, type EditorHistoryState, type PlateLayout } from "@/lib/editorHistory";
 import { deleteHistoryEntries, formatHistoryBytes, historyFreedBytes, historyIndexAfterDelete } from "@/lib/historyStepSizes";
 import { snapShapeFootprintToVisibleGrid, visibleGridStep } from "@/lib/gridSnap";
 import { composedShapeRotation, geometryRotationDegreesForShortcut, geometryRotationDelta, rotatedGeometryShapePatch } from "@/lib/geometryRotation";
@@ -3615,7 +3615,7 @@ export function LayerlingEditor({
    * session ends (endGroupSession). See lib/historyFrames.ts and docs/GROUP-EDITING-TRANSACTION-HISTORY.md.
    */
   const groupSessionRef = useRef<GroupEditSession<OpenGroupLevel[]> | null>(null);
-  const openGroupCount = useCallback((entry: EditorHistoryEntry) => openGroupHistoryRef.current.get(entry.fingerprint)?.length ?? 0, []);
+  const openGroupCount = useCallback((entry: EditorHistoryEntry) => openGroupHistoryRef.current.get(stepKey(entry))?.length ?? 0, []);
   // What the arrows of the history view would undo and redo from the state it shows.
   const historyViewSteps = useMemo(
     () => (historyViewState ? historyStepsAround(history, historyViewState.index, openGroupCount) : null),
@@ -5801,8 +5801,8 @@ export function LayerlingEditor({
     // L1-4 (P18): the step records the plate layout it was made with, so that Undo and Redo bring the plates back with the bodies.
     const layout = plateLayoutOf(workspaceSettingsRef.current);
     stampPlateLayout(layout);
-    const entry = withPlateLayout(given, layout);
-    openGroupHistoryRef.current.set(entry.fingerprint, openGroupsRef.current);
+    const entry = withMembership(withPlateLayout(given, layout), membershipSignature(openGroupsRef.current));
+    openGroupHistoryRef.current.set(stepKey(entry), openGroupsRef.current);
     const limit = workspaceSettingsRef.current.historyLimit;
     // Inside a group editing session the step joins the session's history; the history limit can never evict the session's first entry.
     const result = groupSessionRef.current && !(replaceCurrent && historyIndexRef.current === 0)
@@ -5848,7 +5848,7 @@ export function LayerlingEditor({
       const entries = amendCurrentEntry(historyRef.current, index, base, () => editorHistoryEntry(nextShapes, nextSelection, nextNotes, placementWorkplaneRef.current));
       if (!entries) return false;
       const now = entries[index];
-      openGroupHistoryRef.current.set(now.fingerprint, openGroupsRef.current);
+      openGroupHistoryRef.current.set(stepKey(now), openGroupsRef.current);
       const carried = groupChangesOfStep(was);
       if (carried && !groupChangesOfStep(now)) setGroupChangesOfStep(now, carried);
       setHistory(entries);
@@ -8638,7 +8638,7 @@ export function LayerlingEditor({
     restorePlateLayout(plan.plateLayout);
     setHistoryIndex(plan.index);
     setShapes(plan.shapes);
-    setOpenGroupLevels(levels ?? (plan.entry && openGroupHistoryRef.current.get(plan.entry.fingerprint)) ?? (groupSessionRef.current ? openGroupsRef.current : []));
+    setOpenGroupLevels(levels ?? (plan.entry && openGroupHistoryRef.current.get(stepKey(plan.entry))) ?? (groupSessionRef.current ? openGroupsRef.current : []));
     setNotes(plan.notes);
     setSelectedIds(plan.selectedIds);
     setPlacementWorkplane(plan.placementWorkplane);
@@ -13912,7 +13912,7 @@ export function LayerlingEditor({
     const isolationSeed = beginIsolationGroupEditing(viewIsolationRef.current).seed;
     if (isolationSeed) setSurroundings({ opacity: isolationSeed.opacity, references: isolationSeed.references });
     sessionEditedRef.current = false;
-    openGroupHistoryRef.current = new Map([[current.fingerprint, openGroupsRef.current]]);
+    openGroupHistoryRef.current = new Map([[stepKey(current), openGroupsRef.current]]);
     const frame = sessionFrame(current);
     documentStore.pushHistoryFrame(frame.entries, frame.index);
     setHistory(frame.entries);
@@ -13928,7 +13928,7 @@ export function LayerlingEditor({
     // The step that opened the group (and the stash's current entry it started from) are not part of the session history; what the open step did to Visual Groups
     // stays attached to this entry (setGroupChangesOfStep), so ending the session can undo or keep it.
     const frame = sessionFrame(openEntry);
-    openGroupHistoryRef.current = new Map([[openEntry.fingerprint, levels]]);
+    openGroupHistoryRef.current = new Map([[stepKey(openEntry), levels]]);
     setHistory(frame.entries);
     setHistoryIndex(frame.index);
     setHistory(frame.entries);
@@ -13967,7 +13967,7 @@ export function LayerlingEditor({
     const map = session.stashLevels;
     const entry = next.entries[next.index];
     groupSessionRef.current = null;
-    if (mode === "done" && entry) map.set(entry.fingerprint, openGroupsRef.current);
+    if (mode === "done" && entry) map.set(stepKey(entry), openGroupsRef.current);
     openGroupHistoryRef.current = map;
     documentStore.popHistoryFrame();
     setHistory(next.entries);
@@ -13995,7 +13995,7 @@ export function LayerlingEditor({
   /** Levels that end without a history step of their own count for the step the editor is on. */
   const endOpenGroupLevelsWithoutStep = useCallback((levels: OpenGroupLevel[]) => {
     const current = historyRef.current[historyIndexRef.current];
-    if (current) openGroupHistoryRef.current.set(current.fingerprint, levels);
+    if (current) openGroupHistoryRef.current.set(stepKey(current), levels);
     setOpenGroupLevels(levels);
     // Build 0123: the last level is over: the session ends like Done, one entry for what it left.
     if (!levels.length) {
@@ -14105,7 +14105,7 @@ export function LayerlingEditor({
       if (entry) {
         const record: OpenGroupSession = { shapesFingerprint: projectShapesFingerprint(shapesRef.current), notes: notesRef.current, plates: plateLayoutOf(workspaceSettingsRef.current) };
         const withSession = openGroupsRef.current.map((level, position, all) => (position === all.length - 1 ? { ...level, session: record } : level));
-        openGroupHistoryRef.current.set(entry.fingerprint, withSession);
+        openGroupHistoryRef.current.set(stepKey(entry), withSession);
         setOpenGroupLevels(withSession);
         // Build 0123: the session's history starts at this state (Undo inside the session stops here).
         if (beginsSession) rebaseGroupSession(entry);
@@ -16208,7 +16208,7 @@ export function LayerlingEditor({
     }
     const removed = historyRef.current.length - 1;
     const entry = editorHistoryEntry(shapesRef.current, selectedIdsRef.current, notesRef.current, placementWorkplaneRef.current);
-    openGroupHistoryRef.current = new Map([[entry.fingerprint, openGroupsRef.current]]);
+    openGroupHistoryRef.current = new Map([[stepKey(entry), openGroupsRef.current]]);
     setHistory([entry]);
     setHistoryIndex(0);
     setHistory([entry]);
@@ -16240,7 +16240,7 @@ export function LayerlingEditor({
     const freed = historyFreedBytes(before, indices);
     const result = deleteHistoryEntries(before, historyIndexRef.current, indices);
     if (!result) return 0;
-    const kept = new Set(result.entries.map((entry) => entry.fingerprint));
+    const kept = new Set(result.entries.map((entry) => stepKey(entry)));
     openGroupHistoryRef.current.forEach((_levels, fingerprint) => {
       if (!kept.has(fingerprint)) openGroupHistoryRef.current.delete(fingerprint);
     });

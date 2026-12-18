@@ -41,6 +41,12 @@ export type EditorHistoryEntry = {
    * state leaves the plates as they are (as before P18). Not part of the fingerprint, which a saved file is checked against.
    */
   plateLayout?: PlateLayout;
+  /**
+   * Which objects the open Group Editing levels held when this step was made (052 C6): `membershipSignature` of the chain. Session-only and not part of the fingerprint, like `plateLayout`: a part
+   * moved from one level to another changes no shape (the parts of an open group are loose objects), so without this the step would be taken for no step, and two steps with the same shapes but
+   * other members would share one record of the open levels. Absent outside a session; a saved file does not carry it.
+   */
+  membership?: string;
   fingerprint: string;
   estimatedBytes: number;
 };
@@ -64,6 +70,37 @@ export function samePlateLayout(a: PlateLayout | undefined, b: PlateLayout | und
   if (a.plates.length !== b.plates.length || a.plates.some((name, index) => name !== b.plates[index])) return false;
   return a.plates.length <= 1 || a.width === b.width;
 }
+
+/** The members of every open level, as one short string; empty when no group is open. Ids only: no shape is read. */
+export function membershipSignature(levels: readonly { readonly original: { readonly id: string }; readonly childIds: readonly string[] }[]): string {
+  if (!levels.length) return "";
+  let hashA = 0x811c9dc5, hashB = 0x01000193;
+  const mix = (text: string) => {
+    for (let index = 0; index < text.length; index += 1) {
+      const code = text.charCodeAt(index);
+      hashA = Math.imul(hashA ^ code, 0x01000193);
+      hashB = Math.imul(hashB + code, 0x85ebca6b) ^ (hashB >>> 13);
+    }
+  };
+  levels.forEach((level) => { mix(`<${level.original.id}`); [...level.childIds].sort().forEach((id) => mix(`,${id}`)); mix(">"); });
+  return `${levels.length}:${hashA >>> 0}:${hashB >>> 0}`;
+}
+
+/** Whether two steps record the same members for the open levels (`undefined` and "" are both "no group open"). */
+export const sameMembership = (a: string | undefined, b: string | undefined): boolean => (a ?? "") === (b ?? "");
+
+/** `entry` with the members signature `signature` (none when empty), the same entry when it already has exactly that one. */
+export function withMembership(entry: EditorHistoryEntry, signature: string): EditorHistoryEntry {
+  if (sameMembership(entry.membership, signature)) return entry;
+  const { membership: _previous, ...rest } = entry;
+  const next: EditorHistoryEntry = signature ? { ...rest, membership: signature } : rest;
+  const built = builtEntries.get(entry);
+  if (built) builtEntries.set(next, built);
+  return next;
+}
+
+/** What identifies a step in the record of the open levels (`openGroupHistoryRef`): its state and, inside a session, its members. The ONE key; nothing reads that record by fingerprint. */
+export const stepKey = (entry: EditorHistoryEntry): string => (entry.membership ? `${entry.fingerprint}|${entry.membership}` : entry.fingerprint);
 
 /** `entry` with the plate layout `layout`, the same entry when it already has exactly that one. The result is canonical as `entry` was. */
 export function withPlateLayout(entry: EditorHistoryEntry, layout: PlateLayout | undefined): EditorHistoryEntry {
@@ -558,7 +595,7 @@ export function amendCurrentEntry(
   if (!current || !entryRecords(current, base)) return null;
   const made = rebuild(current);
   const timed: EditorHistoryEntry = typeof current.at === "number" ? { ...made, at: current.at } : made;
-  const amended = withPlateLayout(timed, current.plateLayout);
+  const amended = withMembership(withPlateLayout(timed, current.plateLayout), current.membership ?? "");
   return entries.map((entry, at) => (at === index ? amended : entry));
 }
 
@@ -638,7 +675,7 @@ export function appendEditorHistorySnapshot(
 ) {
   const index = Math.min(Math.max(0, requestedIndex), Math.max(0, entries.length - 1));
   const current = entries[index];
-  if (current?.fingerprint === entry.fingerprint && samePlateLayout(current.plateLayout, entry.plateLayout)) {
+  if (current?.fingerprint === entry.fingerprint && samePlateLayout(current.plateLayout, entry.plateLayout) && sameMembership(current.membership, entry.membership)) {
     const selectionChanged = current.selectedIds.join("\0") !== entry.selectedIds.join("\0");
     return {
       entries: selectionChanged ? entries.map((candidate, candidateIndex) => candidateIndex === index ? reselected(candidate, entry.selectedIds) : candidate) : entries,
@@ -652,7 +689,7 @@ export function appendEditorHistorySnapshot(
   const stamped: EditorHistoryEntry = typeof entry.at === "number" && Number.isFinite(entry.at) ? entry : { ...entry, at: now };
   if (replaceCurrent && index > 0 && index === entries.length - 1) {
     const before = entries[index - 1];
-    const nextEntries = before.fingerprint === entry.fingerprint && samePlateLayout(before.plateLayout, entry.plateLayout)
+    const nextEntries = before.fingerprint === entry.fingerprint && samePlateLayout(before.plateLayout, entry.plateLayout) && sameMembership(before.membership, entry.membership)
       ? entries.slice(0, index)
       : [...entries.slice(0, index), stamped];
     return { entries: nextEntries, index: nextEntries.length - 1, changed: true };
