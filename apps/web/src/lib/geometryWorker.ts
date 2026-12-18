@@ -62,6 +62,11 @@ function notifyBusy() {
   busyListeners.forEach((listener) => listener(busy));
 }
 
+/** Whether the worker is working on something right now (what `subscribeGeometryBusy` announces). */
+export function geometryIsBusy(): boolean {
+  return busyWaits > 0 || Array.from(pending.values()).some((entry) => !entry.quiet);
+}
+
 /** Told true while the worker is working on something, false when it is done. */
 export function subscribeGeometryBusy(listener: (busy: boolean) => void) {
   busyListeners.add(listener);

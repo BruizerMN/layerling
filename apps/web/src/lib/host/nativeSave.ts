@@ -24,6 +24,8 @@ export interface NativeSaveApi {
   createPackage(options: { fileName: string | null; signal: AbortSignal; onPhase: (phase: SavePhase) => void; recovery?: boolean; layerling?: boolean; fileIdentity?: FileIdentity; linkHints?: LinkHints }): Promise<NativePackage>;
   /** The host committed the package: its signature is the saved one now. */
   markSaved(signature: string): void;
+  /** 053 (`picture.v1`): the current view as a PNG (the editor's clean renderer; nothing of the document is touched). Throws `NativePictureError`. */
+  capturePicture(options: { transparent: boolean; signal: AbortSignal }): Promise<{ bytes: Uint8Array; width: number; height: number; scale: number }>;
 }
 
 export class NativeSaveError extends Error {
@@ -134,5 +136,13 @@ export async function performNativeSave(bridge: HostBridge, event: SaveEventPayl
     const failure = classifySaveError(error);
     await bridge.sendSave("document.save.failed", { documentId, saveId, code: failure.code, message: failure.message });
     return { ok: false, ...failure };
+  }
+}
+
+export type PictureFailureCode = "not-ready" | "design-changed" | "colours-failed" | "capture-failed" | "upload-failed" | "cancelled" | "unavailable";
+export class NativePictureError extends Error {
+  constructor(readonly code: PictureFailureCode, message: string) {
+    super(message);
+    this.name = "NativePictureError";
   }
 }

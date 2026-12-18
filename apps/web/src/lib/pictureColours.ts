@@ -5,7 +5,7 @@
  */
 export type PictureColours = { pending: number; failed: number };
 
-export type PictureWaitResult = { outcome: "ready" } | { outcome: "cancelled" } | { outcome: "changed" } | { outcome: "failed"; count: number };
+export type PictureWaitResult = { outcome: "ready" } | { outcome: "cancelled" } | { outcome: "changed" } | { outcome: "failed"; count: number } | { outcome: "timeout" };
 
 export async function waitForPictureColours(options: {
   /** The colours of the view as it is now; null where there is no view to ask. */
@@ -15,17 +15,25 @@ export async function waitForPictureColours(options: {
   cancelled: () => boolean;
   progress: (state: { done: number; total: number }) => void;
   pause?: () => Promise<void>;
+  /** 053: Save Picture bounds the wait (the browser export waits as long as it takes) and also waits for the geometry worker to finish what it was asked. */
+  timeoutMs?: number;
+  geometryBusy?: () => boolean;
+  now?: () => number;
 }): Promise<PictureWaitResult> {
+  const now = options.now ?? (() => Date.now());
+  const deadline = options.timeoutMs === undefined ? Infinity : now() + options.timeoutMs;
   const pause = options.pause ?? (() => new Promise<void>((resolve) => setTimeout(resolve, 150)));
   let total = 0;
   for (;;) {
     if (options.cancelled()) return { outcome: "cancelled" };
     if (options.changed()) return { outcome: "changed" };
-    const now = options.colours();
+    const colours = options.colours();
     // Ready or failed is judged with nothing awaited afterwards: the caller takes the picture of exactly what was asked about.
-    if (!now || now.pending === 0) return now && now.failed > 0 ? { outcome: "failed", count: now.failed } : { outcome: "ready" };
-    total = Math.max(total, now.pending);
-    options.progress({ done: total - now.pending, total });
+    const geometryBusy = options.geometryBusy?.() ?? false;
+    if ((!colours || colours.pending === 0) && !geometryBusy) return colours && colours.failed > 0 ? { outcome: "failed", count: colours.failed } : { outcome: "ready" };
+    if (now() >= deadline) return { outcome: "timeout" };
+    total = Math.max(total, colours?.pending ?? 0);
+    options.progress({ done: total - (colours?.pending ?? 0), total });
     await pause();
   }
 }

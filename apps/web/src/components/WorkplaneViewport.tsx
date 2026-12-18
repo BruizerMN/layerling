@@ -562,7 +562,7 @@ declare global {
     layerlingCaptureCanvasAsync?: () => Promise<string>;
     layerlingPictureColours?: () => { pending: number; failed: number };
     layerlingCaptureView?: (face?: LayerlingMcpViewFace) => Promise<string> | string;
-    layerlingCaptureImage?: (options?: { plate?: boolean; transparent?: boolean; scale?: number }) => string;
+    layerlingCaptureImage?: (options?: { plate?: boolean; transparent?: boolean; scale?: number; /** 053: told the size and the scale actually used (the 4096 px cap can lower it). */ report?: (info: { width: number; height: number; scale: number }) => void }) => string;
     /** The section view for MCP: applies what is given, returns the settings it ends on and the plane's range. */
     layerlingSectionView?: (patch: Partial<SectionPlaneSettings> & { center?: boolean; cutFace?: SectionCutFace }) => { settings: SectionPlaneSettings; bounds: { min: number; max: number; center: number }; cutFace: SectionCutFace };
     /** "Hide workplane" in the camera bar for MCP: sets it when given, returns whether the plate is shown. */
@@ -3486,13 +3486,14 @@ export function WorkplaneViewport({
      * Hilfslinien, auf Wunsch ohne Hintergrund. Gezeichnet wird in ein eigenes
      * Bild mit doppelter Aufloesung; der Bildschirm bleibt, wie er ist.
      */
-    window.layerlingCaptureImage = ({ plate = true, transparent = false, scale = 2 } = {}) => {
+    window.layerlingCaptureImage = ({ plate = true, transparent = false, scale = 2, report } = {}) => {
       const canvas = state.renderer.domElement;
       const cssWidth = Math.max(1, canvas.clientWidth);
       const cssHeight = Math.max(1, canvas.clientHeight);
       const factor = Math.max(0.25, Math.min(scale, 4096 / Math.max(cssWidth, cssHeight)));
       const width = Math.round(cssWidth * factor);
       const height = Math.round(cssHeight * factor);
+      report?.({ width, height, scale: factor });
       const target = new THREE.WebGLRenderTarget(width, height, { samples: 4, stencilBuffer: true });
       target.texture.colorSpace = THREE.SRGBColorSpace;
       const helpers: Array<THREE.Object3D | null> = [

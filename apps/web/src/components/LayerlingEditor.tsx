@@ -28,7 +28,7 @@ import { readDesignView, readSavedViews, SAVED_VIEW_KEYS } from "@/lib/designVie
 import { readCornerRulers } from "@/lib/cornerRulerStore";
 import { readTape } from "@/lib/tapeStore";
 import { DocumentRevisionTracker, documentSignature, summarizeShapes, type RevisionState } from "@/lib/host/documentRevision";
-import { NativeSaveError, sha256Hex, uploadPackage, type NativeSaveApi, type NativePackage } from "@/lib/host/nativeSave";
+import { NativePictureError, NativeSaveError, sha256Hex, uploadPackage, type NativeSaveApi, type NativePackage } from "@/lib/host/nativeSave";
 import { handleExtract, type ConversionTicket } from "@/lib/lso/convertHost";
 import { conversionProblem, locateGroup } from "@/lib/lso/convert";
 import type { SavePhase } from "@/lib/host/hostProtocol";
@@ -273,6 +273,8 @@ import { useFileAccept } from "@/lib/fileAccept";
 import { NATIVE_SAVE_UNAVAILABLE } from "@/lib/host/nativeStrings";
 import { exportForLayerling } from "@/lib/layerlingExport";
 import { waitForPictureColours } from "@/lib/pictureColours";
+import { geometryIsBusy } from "@/lib/geometryWorker";
+import { getWorkplaneVisible } from "@/lib/workplaneDisplay";
 import { exportLylProject, LYL_CREATED_WITH_VERSION, LYL_MEDIA_TYPE, lylThumbnailFiles, readLinkedFile } from "@/lib/lylProject";
 import { compileOlderFile } from "@/lib/lso/olderFile";
 import { saveWithLessHistoryIfNeeded } from "@/lib/historyTrim";
@@ -5469,6 +5471,40 @@ export function LayerlingEditor({
         return { bytes, revision, signature, stats, thumbnail: png !== null, waitMs: t1 - t0, snapshotMs: t2 - t1, serializeMs: t3 - t2, ...(own?.omitted ? { publicationOmitted: own.omitted } : {}) };
       },
       markSaved: (signature) => nativeTrackerRef.current?.markSaved(signature),
+      // 053 (`picture.v1`): File > Save Picture. The editor's one clean renderer (no handles, guides or overlays; the plate as the viewport shows it; the current camera), at 2x unless the 4096 px cap lowers it.
+      // It waits (bounded) for the Multicolour colours and the geometry worker, so the picture shows finished work; the document, its history and its dirty state are not touched.
+      capturePicture: async ({ transparent, signal }) => {
+        const capture = window.layerlingCaptureImage;
+        if (!capture) throw new NativePictureError("unavailable", "The 3D view is not showing, so there is nothing to take a picture of.");
+        const asked = shapesRef.current;
+        const replaced = documentStore.replacements;
+        const waited = await waitForPictureColours({
+          colours: () => window.layerlingPictureColours?.() ?? null,
+          changed: () => shapesRef.current !== asked || documentStore.replacements !== replaced,
+          cancelled: () => signal.aborted,
+          progress: () => undefined,
+          timeoutMs: 30_000,
+          geometryBusy: geometryIsBusy,
+        });
+        if (waited.outcome === "cancelled") throw new NativePictureError("cancelled", "The picture was cancelled.");
+        if (waited.outcome === "changed") throw new NativePictureError("design-changed", t("status.imageDesignChanged"));
+        if (waited.outcome === "failed") throw new NativePictureError("colours-failed", t("status.imageColoursFailed", { count: waited.count }));
+        if (waited.outcome === "timeout") throw new NativePictureError("not-ready", "The design is still being finished, so the picture was not taken. Try again in a moment.");
+        let info: { width: number; height: number; scale: number } | null = null;
+        let dataUrl = "";
+        try {
+          dataUrl = window.layerlingCaptureImage?.({ plate: getWorkplaneVisible(), transparent, scale: 2, report: (reported) => { info = reported; } }) ?? "";
+        } catch (error) {
+          throw new NativePictureError("capture-failed", error instanceof Error ? error.message : t("status.imageFailed"));
+        }
+        const comma = dataUrl.indexOf(",");
+        if (!info || !dataUrl.startsWith("data:image/png") || comma < 0) throw new NativePictureError("capture-failed", t("status.imageFailed"));
+        const binary = atob(dataUrl.slice(comma + 1));
+        const bytes = new Uint8Array(binary.length);
+        for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+        const done: { width: number; height: number; scale: number } = info;
+        return { bytes, width: done.width, height: done.height, scale: done.scale };
+      },
     };
     nativeApiRef.current = api;
     return () => {

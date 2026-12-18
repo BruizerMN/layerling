@@ -1,5 +1,6 @@
 "use client";
 
+import { runNativePicture } from "@/lib/host/nativePicture";
 import dynamic from "next/dynamic";
 import { Component, useCallback, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
 import { relieveOverFineCadMeshes } from "@/lib/cadMeshRelief";
@@ -172,6 +173,11 @@ export function NativeDocumentShell() {
       if (event.type === "document.saved") {
         nativeApiRef.current?.markSaved(event.payload.signature);
         if (event.payload.fileName) setDisplayName(event.payload.fileName);
+        return;
+      }
+      if (event.type === "picture.capture") {
+        // 053 (`picture.v1`): File > Save Picture. Beside editing, like a save's upload; nothing of the document changes.
+        void runNativePicture(bridge, event.payload, nativeApiRef.current, new AbortController());
         return;
       }
       if (event.type === "document.save") {

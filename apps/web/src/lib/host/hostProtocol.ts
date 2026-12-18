@@ -55,6 +55,12 @@ export const OBJECTS_CAPABILITY = "objects.v1";
 export const OBJECT_REFUSALS_CAPABILITY = "objects.refusals.v1";
 /** 053: the host tells the page how hot the Mac is (`thermal.state`); the page draws the footer icon from it and asks the host to show its banner again (`ui.action` "thermalBannerShow"). Display only. */
 export const THERMAL_CAPABILITY = "thermal.v1";
+/**
+ * `picture.v1` (053): File > Save Picture. The host asks the page for a PNG of the current view (`picture.capture`: its own `requestId`, whether the background is `transparent`, an upload token like a save's);
+ * the page renders it offscreen with the one clean renderer (no overlays), uploads the bytes to the token's endpoint and answers `picture.captured` (the exact size, the scale actually used, the byte
+ * length and SHA-256 so the host verifies what it received) or `picture.failed`. Nothing of the document changes.
+ */
+export const PICTURE_CAPABILITY = "picture.v1";
 export const THERMAL_STATES = ["nominal", "fair", "serious", "critical"] as const;
 export type ThermalState = (typeof THERMAL_STATES)[number];
 /**
@@ -310,6 +316,20 @@ export interface ObjectsIsolationRequest {
  * `objects.refusals.v1` (052): a Move (`reparent`), Ungroup or Group that the person asked for was refused. `message` is the page's own text (what was refused and why, ending "Nothing was changed.");
  * `title` is a short heading. Sent only to a host that granted the capability, and then INSTEAD of the status notice.
  */
+export interface PictureCapturedRequest {
+  id: string;
+  session: string;
+  type: "picture.captured";
+  protocol: number;
+  payload: { documentId: string; requestId: string; width: number; height: number; scale: number; length: number; sha256: string };
+}
+export interface PictureFailedRequest {
+  id: string;
+  session: string;
+  type: "picture.failed";
+  protocol: number;
+  payload: { documentId: string; requestId: string; code: "not-ready" | "design-changed" | "colours-failed" | "capture-failed" | "upload-failed" | "cancelled" | "unavailable"; message: string };
+}
 export interface ObjectsRefusedRequest {
   id: string;
   session: string;
@@ -511,6 +531,8 @@ export type HostRequest =
   | ObjectsFocusRequest
   | ObjectsIsolationRequest
   | ObjectsRefusedRequest
+  | PictureCapturedRequest
+  | PictureFailedRequest
   | VisualGroupsStateRequest
   | VisualGroupsChooseRequest
   | VisualGroupsPickRequest
@@ -600,6 +622,8 @@ export type HostEvent =
   | { session: string; protocol: number; id: string; type: "menu.highlight"; payload: { documentId: string; menuId: string; key: string | null } }
   /** Prototype (`ribbon.v1`): run this tool, as its ribbon button would. The page checks its own rules first. */
   | { session: string; protocol: number; id: string; type: "ribbon.invoke"; payload: { documentId: string; toolId: string } }
+  /** 053 (`picture.v1`): capture the current view as a PNG and upload it to `uploadToken`'s endpoint; answered by `picture.captured` or `picture.failed`. */
+  | { session: string; protocol: number; id: string; type: "picture.capture"; payload: { documentId: string; requestId: string; transparent: boolean; uploadToken: string } }
   /** 053 (`thermal.v1`): the Mac's thermal state, sent on connect and on every change. An unknown value reads as nominal. */
   | { session: string; protocol: number; id: string; type: "thermal.state"; payload: { state: ThermalState } }
   /** Prototype (`ribbon.v1`): the host's native toolbar is on or off for this document. */
@@ -830,6 +854,11 @@ export function parseHostEvent(value: unknown): HostEvent | { invalid: string } 
   }
   if (value.type === "ribbon.invoke") {
     return isText(documentId) && isText(value.payload.toolId) ? { ...base, type: "ribbon.invoke", payload: { documentId, toolId: value.payload.toolId } } : { invalid: "ribbon.invoke needs documentId and toolId" };
+  }
+  if (value.type === "picture.capture") {
+    return isText(documentId) && isText(value.payload.requestId) && typeof value.payload.transparent === "boolean" && isText(value.payload.uploadToken)
+      ? { ...base, type: "picture.capture", payload: { documentId, requestId: value.payload.requestId, transparent: value.payload.transparent, uploadToken: value.payload.uploadToken } }
+      : { invalid: "picture.capture needs documentId, requestId, transparent and uploadToken" };
   }
   if (value.type === "thermal.state") {
     const state = (THERMAL_STATES as readonly unknown[]).includes(value.payload.state) ? (value.payload.state as ThermalState) : "nominal";
