@@ -13164,7 +13164,7 @@ export function LayerlingEditor({
     // L1-5 part 2 (P19): the operands are CONSUMED (they become the group's parts, copied whole): any change of one during the wait refuses, an edit anywhere
     // else is kept and the group is still made (before: a whole-project fingerprint dropped it). The triangle limit is read. Judged at the final write.
     const groupTicket = takeAsyncTicket("group", operands.map((base) => ({ base, use: "consume" as const })), ["booleanTriangleLimit"]);
-    const result = await buildGroupedShapeOffThread(operands, workspaceSettingsRef.current.booleanTriangleLimit, geometryAbortRef.current?.signal);
+    const result = await buildGroupedShapeOffThread(operands, workspaceSettingsRef.current.booleanTriangleLimit, geometryAbortRef.current?.signal, { keepNestedGroups: true });
     const { group } = result;
     const taken = new Set(operandIds);
     if (!group) {
@@ -18115,7 +18115,7 @@ export function LayerlingEditor({
         const startedContext = contextActivation();
         const sourceFingerprint = projectShapesFingerprint(currentShapes());
         const sourceProjectId = projectInfoRef.current.projectId;
-        const result = await buildGroupedShapeOffThread(groupable, workspaceSettingsRef.current.booleanTriangleLimit, geometryAbortRef.current?.signal);
+        const result = await buildGroupedShapeOffThread(groupable, workspaceSettingsRef.current.booleanTriangleLimit, geometryAbortRef.current?.signal, { keepNestedGroups: true });
         if (projectInfoRef.current.projectId !== sourceProjectId || projectShapesFingerprint(currentShapes()) !== sourceFingerprint || contextChanged(startedContext)) {
           throw new Error("The scene changed while grouping; run the command again");
         }
