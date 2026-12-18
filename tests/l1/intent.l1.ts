@@ -92,7 +92,7 @@ describe("compatible edits are kept, the intended objects are not replaced (L1-V
     app.rename("B", "B2");
     vg("pickResult", { requestId: lastPick().requestId, cancelled: false, groupId: groups.V1 });
     await app.settle(1500);
-    expectViolation("L1-V70", (await chain())[0], "C Bundle(A,B2)", "A B2 C");
+    expectViolation("L1-V70", (await chain())[0], "Bundle(A,B2) C", "A B2 C");
   });
   it("a selection made while the question is open does not retarget the command", async () => {
     const groups = await conflict();
@@ -101,7 +101,7 @@ describe("compatible edits are kept, the intended objects are not replaced (L1-V
     app.select("C");
     vg("pickResult", { requestId: lastPick().requestId, cancelled: false, groupId: groups.V1 });
     await app.settle(2500);
-    expect((await chain())[0]).toBe("C Group(A,B)");
+    expect((await chain())[0]).toBe("Group(A,B) C");
   });
   it("an intended object deleted while the question is open: refused, nothing else changes", async () => {
     const groups = await conflict();
@@ -152,7 +152,7 @@ describe("what the answer still means is kept (P16)", () => {
     await app.settle(300);
     vg("pickResult", { requestId: lastPick().requestId, cancelled: false, groupId: groups.V2 });
     await app.settle(2500);
-    expect((await chain())[0]).toBe("C Group(A,B)");
+    expect((await chain())[0]).toBe("Group(A,B) C");
     expect(await members()).toContain("Renamed");
     expect(await members()).toMatch(/"Renamed",1/);
   });
@@ -185,7 +185,7 @@ describe("what the answer still means is kept (P16)", () => {
     await app.settle(300);
     vg("pickResult", { requestId: lastPick().requestId, cancelled: false, groupId: groups.V1 });
     await app.settle(1500);
-    expect(await scene()).toBe("C Bundle(A,B)");
+    expect(await scene()).toBe("Bundle(A,B) C");
     expect(JSON.stringify((await app.save()).document).toLowerCase()).toContain("#112233");
   });
 });

@@ -146,7 +146,7 @@ describe("A2. Multicolor of a group", () => {
     app.rename("C", "C2");
     key("m", { shift: true });
     await app.settle(900);
-    expect(await chain()).toEqual(["C2 Group*[M]", "C2 Group*", "C Group*", "A B C"]);
+    expect(await chain()).toEqual(["Group*[M] C2", "Group* C2", "Group* C", "A B C"]);
   });
 });
 

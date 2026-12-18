@@ -63,21 +63,21 @@ describe("A. a command works on the document as it is (L1-V08 and its kin)", () 
     app.rename("B", "B2");
     ribbon("group");
     await app.settle(GEOMETRY);
-    expectViolation("L1-V08", await chain(), ["C Group(A,B2)", "A B2 C", "A B C"], ["C Group(A,B)", "A B2 C", "A B C"]);
+    expectViolation("L1-V08", await chain(), ["Group(A,B2) C", "A B2 C", "A B C"], ["Group(A,B) C", "A B2 C", "A B C"]);
   });
   it("Bundle after a rename of a part not yet drawn: the bundle holds the renamed part (L1-V62)", async () => {
     await opened();
     app.rename("B", "B2");
     ribbon("bundle");
     await app.settle(1500);
-    expectViolation("L1-V62", await chain(), ["C Bundle(A,B2)", "A B2 C", "A B C"], ["C Bundle(A,B)", "A B2 C", "A B C"]);
+    expectViolation("L1-V62", await chain(), ["Bundle(A,B2) C", "A B2 C", "A B C"], ["Bundle(A,B) C", "A B2 C", "A B C"]);
   });
   it("Group after a rename of another object: it is kept", async () => {
     await opened();
     app.rename("C", "C2");
     ribbon("group");
     await app.settle(GEOMETRY);
-    expect(await chain()).toEqual(["C2 Group(A,B)", "A B C2", "A B C"]);
+    expect(await chain()).toEqual(["Group(A,B) C2", "A B C2", "A B C"]);
   });
   it("Group after a Delete of another object: it stays deleted", async () => {
     await opened(["C"]);
@@ -93,7 +93,7 @@ describe("A. a command works on the document as it is (L1-V08 and its kin)", () 
     app.rename("C", "C2");
     ribbon("ungroup");
     await app.settle(1500);
-    expectViolation("L1-V65", await chain(), ["C2 A B", "C2 Group(A,B)", "C Group(A,B)", "A B C"], ["C A B", "C2 Group(A,B)", "C Group(A,B)", "A B C"]);
+    expectViolation("L1-V65", await chain(), ["A B C2", "Group(A,B) C2", "Group(A,B) C", "A B C"], ["A B C", "Group(A,B) C2", "Group(A,B) C", "A B C"]);
   });
 });
 
@@ -115,7 +115,7 @@ describe("B. the selection at the moment of the command (L1-V63)", () => {
     app.select("C");
     ribbon("ungroup"); // C is not a group: nothing is ungrouped
     await app.settle(1000);
-    expectViolation("L1-V63", await chain(), ["C Group(A,B)", "A B C"], ["C A B", "C Group(A,B)", "A B C"]);
+    expectViolation("L1-V63", await chain(), ["Group(A,B) C", "A B C"], ["A B C", "Group(A,B) C", "A B C"]);
   });
 });
 
@@ -144,7 +144,7 @@ describe("C. a lock the screen has not drawn (L1-V64)", () => {
     await app.settle(300);
     ribbon("ungroup");
     await app.settle(1000);
-    expect((await chain())[0]).toBe("C Group[L](A,B)");
+    expect((await chain())[0]).toBe("Group[L](A,B) C");
   });
 });
 
@@ -153,7 +153,7 @@ describe("D. Lock Properties and replacement", () => {
     await opened();
     await settled(() => objects("setShapeLocked", { id: "A", value: true }), 500);
     await settled(() => ribbon("group"));
-    expect(await scene()).toBe("C Group(A[P],B)");
+    expect(await scene()).toBe("Group(A[P],B) C");
   });
   it("a group merely holding a part with Lock Properties is taken apart, and the part keeps its lock", async () => {
     await opened();
@@ -162,7 +162,7 @@ describe("D. Lock Properties and replacement", () => {
     app.select((await app.ids()).Group);
     await app.settle(300);
     await settled(() => ribbon("ungroup"), 1500);
-    expect(await scene()).toBe("C A[P] B");
+    expect(await scene()).toBe("A[P] B C");
   });
   it("a group with Lock Properties of its own is not taken apart", async () => {
     await opened();
@@ -173,7 +173,7 @@ describe("D. Lock Properties and replacement", () => {
     await app.settle(300);
     ribbon("ungroup");
     await app.settle(1000);
-    expect((await chain())[0]).toBe("C Group[P](A,B)");
+    expect((await chain())[0]).toBe("Group[P](A,B) C");
   });
 });
 
@@ -227,7 +227,7 @@ describe("I. Visual Groups conflict: the question, and what is true after it", (
     expect(pick?.operation).toBe("Group");
     vg("pickResult", { requestId: pick.requestId, cancelled: false, groupId: groups.V2 });
     await app.settle(GEOMETRY);
-    expect(await scene()).toBe("C Group(A,B)");
+    expect(await scene()).toBe("Group(A,B) C");
     expect(await members()).toBe(JSON.stringify([["V1", 0], ["V2", 1]]));
   });
   it("Cancel stops the merge: nothing changes, no step", async () => {
@@ -245,7 +245,7 @@ describe("I. Visual Groups conflict: the question, and what is true after it", (
     app.rename("B", "B2");
     vg("pickResult", { requestId: lastPick().requestId, cancelled: false, groupId: groups.V1 });
     await app.settle(GEOMETRY);
-    expectViolation("L1-V68", (await chain())[0], "C Group(A,B2)", "C Group(A,B)");
+    expectViolation("L1-V68", (await chain())[0], "Group(A,B2) C", "Group(A,B) C");
   });
   it("a lock accepted while the question is open refuses the group, and the Visual Groups stay as they were (L1-V68)", async () => {
     const groups = await conflict();
@@ -255,7 +255,7 @@ describe("I. Visual Groups conflict: the question, and what is true after it", (
     app.setLocked("B", true);
     vg("pickResult", { requestId: lastPick().requestId, cancelled: false, groupId: groups.V1 });
     await app.settle(GEOMETRY);
-    expectViolation("L1-V68", (await chain())[0], "A B[L] C", "C Group(A,B)");
+    expectViolation("L1-V68", (await chain())[0], "A B[L] C", "Group(A,B) C");
     if (!listed("L1-V68")) expect(await members()).toBe(before);
   });
 });
@@ -271,21 +271,21 @@ describe("J. Add to a group, Take out of a group (the Objects Sidebar's drops)",
     app.rename("C", "C2");
     objects("addToGroup", { ids: ["C"], groupId: group });
     await app.settle(3000);
-    expect(await chain()).toEqual(["Group(A,B,C2)", "C2 Group(A,B)", "C Group(A,B)", "A B C"]);
+    expect(await chain()).toEqual(["Group(A,B,C2)", "Group(A,B) C2", "Group(A,B) C", "A B C"]);
   });
   it("a group with Lock Object takes nothing in", async () => {
     const group = await grouped();
     app.setLocked(group, true);
     objects("addToGroup", { ids: ["C"], groupId: group });
     await app.settle(2500);
-    expect((await chain())[0]).toBe("C Group[L](A,B)");
+    expect((await chain())[0]).toBe("Group[L](A,B) C");
   });
   it("a locked object does not join a group", async () => {
     const group = await grouped();
     app.setLocked("C", true);
     objects("addToGroup", { ids: ["C"], groupId: group });
     await app.settle(2500);
-    expect((await chain())[0]).toBe("C[L] Group(A,B)");
+    expect((await chain())[0]).toBe("Group(A,B) C[L]");
   });
   it("a part taken out lies loose, one step, and Undo and Redo bring it back", async () => {
     await opened(["A", "B", "C"]);
@@ -312,10 +312,10 @@ describe("K. Group Editing and isolation", () => {
     app.select(ids.A, ids.B);
     await app.settle(500);
     await settled(() => ribbon("group"), 3000);
-    expect(await app.outline()).toBe("D Group*(C,Group(A,B))");
+    expect(await app.outline()).toBe("Group*(Group(A,B),C) D");
     objects("finishGroup");
     await app.settle(3500);
-    expect(await scene()).toBe("D Group(Group(A,B),C)");
+    expect(await scene()).toBe("Group(Group(A,B),C) D");
   });
   it("outside the open group nothing is grouped: the outer level is protected, and says so", async () => {
     await opened(["A", "B"], undefined, four());

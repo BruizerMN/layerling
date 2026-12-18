@@ -45,10 +45,10 @@ function tree(saved: Saved): string {
 }
 const xs = async () => Object.fromEntries(stateOf(await app.save()).nodes.filter((n: any) => !n.parentNodeId).map((n: any) => [n.definition.id, n.definition.x]));
 
-/** The independent model: loose objects in document order, then the groups in the order they were made. */
+/** The independent model: the document in list order; a new group stands where its first operand stood (052). */
 type Loose = { id: string; name: string; locked: boolean; x: number };
-function modelTree(loose: Loose[], groups: string[]): string {
-  return [...loose.map((o) => `${o.name}${o.locked ? "[L]" : ""}`), ...groups].join(" ");
+function modelTree(doc: (Loose | string)[]): string {
+  return doc.map((o) => (typeof o === "string" ? o : `${o.name}${o.locked ? "[L]" : ""}`)).join(" ");
 }
 
 describe("L1-5 part 2 randomized: Group against an independent model", () => {
@@ -60,9 +60,9 @@ describe("L1-5 part 2 randomized: Group against an independent model", () => {
     app.inspectorShown();
     await app.settle(500);
     let loose: Loose[] = ids.map((id, i) => ({ id, name: id, locked: false, x: i * 30 }));
-    const groups: string[] = [];
+    let doc: (Loose | string)[] = [...loose];
     const start = await app.save();
-    expect(tree(start)).toBe(modelTree(loose, groups));
+    expect(tree(start)).toBe(modelTree(doc));
     let steps = 0;
     for (let step = 1; step <= STEPS; step += 1) {
       const free = loose.filter((o) => !o.locked);
@@ -85,19 +85,21 @@ describe("L1-5 part 2 randomized: Group against an independent model", () => {
       if (target && event.startsWith("rename")) { target.name = `${target.id}${step}`; app.rename(target.id, target.name); steps += 1; }
       if (target && event.startsWith("move")) { target.x += 5; app.inspector(target.id, "positionX", "setValue", { text: String(target.x) }); steps += 1; }
       if (target && event.startsWith("lock")) { target.locked = true; app.setLocked(target.id, true); steps += 1; }
-      if (target && event.startsWith("delete")) { app.select(target.id); app.command("edit.delete"); loose = loose.filter((o) => o !== target); steps += 1; }
+      if (target && event.startsWith("delete")) { app.select(target.id); app.command("edit.delete"); loose = loose.filter((o) => o !== target); doc = doc.filter((o) => o !== target); steps += 1; }
       await app.settle(400);
       gate.open!();
       gate.wait = null;
       await app.settle(2500);
       // The policy: the group is made exactly when no operand changed or disappeared.
       if (event === "none" || event.endsWith("Other")) {
-        groups.push(`Group(${operands.map((o) => o.name).join(",")})`);
+        const at = doc.findIndex((o) => typeof o !== "string" && operands.includes(o));
+        const rest = doc.filter((o) => typeof o === "string" || !operands.includes(o));
+        doc = [...rest.slice(0, at), `Group(${operands.map((o) => o.name).join(",")})`, ...rest.slice(at)];
         loose = loose.filter((o) => !operands.includes(o));
         steps += 1;
       }
       const label = `seed ${seed} step ${step} ${event} ${target?.id ?? ""} on ${a.id}+${b.id}`;
-      expect(tree(await app.save()), label).toBe(modelTree(loose, groups));
+      expect(tree(await app.save()), label).toBe(modelTree(doc));
       const now = await xs();
       for (const o of loose) expect(now[o.id], `${label}: x of ${o.id}`).toBe(o.x);
     }

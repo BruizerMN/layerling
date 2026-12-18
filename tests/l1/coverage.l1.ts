@@ -72,10 +72,10 @@ describe("group editing", () => {
     await renameByName("A", "A1");
     await objects("finishGroup");
     const chain = await undoTrees();
-    expect(chain[0]).toBe("C Group(A1,B)");
+    expect(chain[0]).toBe("Group(A1,B) C");
     expect(chain.at(-1)).toBe("A B C");
     expect(chain).toContain(grouped);
-    expect(chain).toEqual(["C Group(A1,B)", grouped, "A B C"]);
+    expect(chain).toEqual(["Group(A1,B) C", grouped, "A B C"]);
   });
 
   it("Cancel puts the group back and leaves no step of its own", async () => {
@@ -100,11 +100,11 @@ describe("group editing", () => {
       await app.undo();
       seen.push(await app.outline());
     }
-    expect(seen).toEqual(["C Group*(A1,B1)", "C Group*(A1,B)", "C Group*(A,B)", "C Group*(A,B)", "C Group*(A,B)"]);
+    expect(seen).toEqual(["Group*(A1,B1) C", "Group*(A1,B) C", "Group*(A,B) C", "Group*(A,B) C", "Group*(A,B) C"]);
     await app.redo();
-    expect(await app.outline()).toBe("C Group*(A1,B)");
+    expect(await app.outline()).toBe("Group*(A1,B) C");
     await objects("finishGroup");
-    expect(await current()).toBe("C Group(A1,B)");
+    expect(await current()).toBe("Group(A1,B) C");
   });
 
   it("nested groups: each level finishes into the one around it, and Undo restores the whole frame", async () => {
@@ -120,7 +120,7 @@ describe("group editing", () => {
     await renameByName("A", "A1");
     await objects("finishGroup");
     await objects("finishGroup");
-    expect({ outline, after: await current() }).toEqual({ outline: "Group*(C,Group(A,B))", after: "Group(C,Group(A1,B))" });
+    expect({ outline, after: await current() }).toEqual({ outline: "Group*(Group(A,B),C)", after: "Group(Group(A1,B),C)" });
     expect((await undoTrees())[1]).toBe(nested);
   });
 

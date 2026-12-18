@@ -51,7 +51,10 @@ class Model {
         const ids = new Set(chosen.map((n) => n.id));
         const parts = this.state.filter((n) => ids.has(n.id));
         const group: Node = { id: `g${++this.groups}`, letter: kind === "group" ? "Group" : "Bundle", locked: false, shapeLocked: false, children: parts };
-        this.commit([...this.state.filter((n) => !ids.has(n.id)), group]);
+        // 052: the group stands where its first part stood
+        const at = this.state.findIndex((n) => ids.has(n.id));
+        const rest = this.state.filter((n) => !ids.has(n.id));
+        this.commit([...rest.slice(0, at), group, ...rest.slice(at)]);
         this.selection = [group.id];
       }
     }

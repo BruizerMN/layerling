@@ -13228,7 +13228,8 @@ export function LayerlingEditor({
     const taken = new Set(operandIds);
     const bundle = withSelectionPivot(canonicalizeShape({ ...group, name: "Bundle", groupOperation: "bundle" }), activeRotationPivot);
     editShapes("bundle", (current) => ({
-      shapes: [...current.filter((shape) => !taken.has(shape.id)), bundle],
+      // 052 C7 (native): like Group, the bundle stands where its first part stood in the list.
+      shapes: nativeDocument ? replaceAtFirst(current as WorkplaneShape[], taken, [bundle]) : [...current.filter((shape) => !taken.has(shape.id)), bundle],
       selectedIds: selectionAfterWait([bundle.id], asked, documentStore.state.selectedIds, [...current.filter((shape) => !taken.has(shape.id)), bundle]),
       message: t("status.bundledMany", { count: operandIds.length }),
       replaces: [{ kind: "bundle", from: operandIds, to: [bundle.id] }],

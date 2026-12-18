@@ -79,7 +79,7 @@ describe("Group (ribbon): structure with operands consumed", () => {
     app.rename("C", "C2");
     await app.settle(300);
     await release();
-    expect(await scene()).toBe("C2 Group(A,B)");
+    expect(await scene()).toBe("Group(A,B) C2");
   });
   it("an unrelated move during the wait is kept AND the group is made", async () => {
     await opened(["A", "B"]);
@@ -89,7 +89,7 @@ describe("Group (ribbon): structure with operands consumed", () => {
     app.inspector("C", "positionX", "setValue", { text: "77" });
     await app.settle(400);
     await release();
-    expect(await scene()).toBe("C Group(A,B)");
+    expect(await scene()).toBe("Group(A,B) C");
     expect(await xOf("C")).toBe(77);
   });
   it("an operand renamed during the wait: refused; the rename stands; no group (control: unchanged policy)", async () => {
@@ -158,7 +158,7 @@ describe("Add to group and Take out (Objects Sidebar): the group is REBUILT unde
     app.inspector("C", "positionX", "setValue", { text: "70" });
     await app.settle(400);
     await release(3000);
-    expect(await scene()).toBe("C Group(A,B)");
+    expect(await scene()).toBe("Group(A,B) C");
     expect(await xOf("C")).toBe(70);
   });
   it("an unrelated rename during Take out is kept AND the part comes out", async () => {
@@ -172,7 +172,7 @@ describe("Add to group and Take out (Objects Sidebar): the group is REBUILT unde
     app.rename("D", "D2");
     await app.settle(300);
     await release(3000);
-    expect(await scene()).toBe("D2 Group(A,C) B");
+    expect(await scene()).toBe("Group(A,C) B D2");
   });
 });
 
