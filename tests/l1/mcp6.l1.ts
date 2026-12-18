@@ -93,7 +93,7 @@ describe("the structural commands: the app's own rules (family 5, declared repla
     await opened(three());
     expect((await app.mcp("bundle_objects", { ids: ["A", "B"] })).ok).toBe(true);
     await app.settle(400);
-    expect(await scene()).toBe("Bundle(A,B) C");
+    expect(await scene()).toBe("C Bundle(A,B)");    // the MCP structural commands still append (a decision is recorded for Bill)
     const bundle = defs(await app.save()).find((o) => o.name === "Bundle")!;
     expect((await app.mcp("ungroup_objects", { ids: [bundle.id] })).ok).toBe(true);
     await app.settle(400);
@@ -108,7 +108,7 @@ describe("the structural commands: the app's own rules (family 5, declared repla
     await app.settle(300);
     const answer = await app.mcp("ungroup_objects", { ids: [bundle.id] });
     expect(answer.ok).toBe(false);
-    expect(await scene()).toBe("Bundle[L](A,B) C");
+    expect(await scene()).toBe("C Bundle[L](A,B)");
   });
   it("a refusal is MCP's error result", async () => {
     await opened([box("A", { x: -40, locked: true }), box("B")]);
