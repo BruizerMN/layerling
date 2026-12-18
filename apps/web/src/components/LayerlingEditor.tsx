@@ -283,6 +283,7 @@ import { useDebugStateEnabled } from "@/lib/debugState";
 import { ensureLylFileWritable, forgetLylFile, forgetStlFile, linkedLylFile, linkedStlFile, lylFileAccessSupported, pickLylFileToOpen, pickLylFileToSave, pickStlFileToSave, rememberLylFile, rememberStlFile, writeLylFile, type LylFileHandle } from "@/lib/lylFileAccess";
 import { addFileBackup, allowBackupFolder, fileBackupsOfDesign, listFileBackups, OPEN_FILE_BACKUPS_EVENT, readFileBackupBytes, readFileBackupSettings } from "@/lib/fileBackups";
 import { backupFileBeforeOverwrite, takeEditorBackupReminder } from "@/components/workplane/fileBackupEditor";
+import { isHandPersistent, setHandPersistent } from "@/lib/handTool";
 import { pickSameColour } from "@/lib/sameColour";
 import { nativeSelectedSameColour } from "@/lib/host/nativeStrings";
 import { clipboardShape, displayShapeName, hasOwnShapeName, renamedShapeName, iconTagAsset, qrCodeAsset, makeShapeFromAsset, nameTagAsset, sbcBoardAsset, shapeAssetLabel, toolbarShapeAssets } from "@/lib/shapeCatalog";
@@ -22568,6 +22569,12 @@ export function LayerlingEditor({
       if (event.key === "Escape") {
         // A drag that the work area cancels with this key is all the key does (#440).
         if (projectInteractionActiveRef.current || escapeWasHandled(event)) return;
+        // 053: the Hand is the tool in hand: Escape puts it down, before anything else (the selection stays).
+        if (isHandPersistent()) {
+          event.preventDefault();
+          setHandPersistent(false);
+          return;
+        }
         // Build 0099: with the native Measure popover open, Escape belongs to the measuring tools and the popover (the tools' own handlers cancel an operation; with none active the key is left
         // unhandled and the host dismisses the popover): the editor neither puts other tools down nor clears the selection.
         if (isMeasurePopoverOpen()) return;

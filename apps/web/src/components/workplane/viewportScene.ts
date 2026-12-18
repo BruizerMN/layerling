@@ -5,6 +5,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { attachTrackpadTwist } from "@/lib/trackpadTwist";
 import { cameraButtonsFor, leftButtonCameraAction } from "@/lib/cameraMouseButtons";
+import { handPanPress } from "@/lib/handTool";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import { type AppThemePalette, type ResolvedAppTheme } from "@/lib/appTheme";
 import type { ModelSplitPlane } from "@/lib/modelSplit";
@@ -294,6 +295,8 @@ export function createThreeScene(host: HTMLDivElement): ThreeState {
     }
     // Ctrl or Cmd with the left button moves the view (#654), see leftButtonCameraAction.
     controls.mouseButtons.LEFT = leftButtonCameraAction(event);
+    // 053: with the Hand on, the plain left button pans (the viewport's own press handler stands aside, see handPanPress).
+    if (handPanPress(event)) { controls.mouseButtons.LEFT = THREE.MOUSE.PAN; cameraPointers.set(event.pointerId, event); }
     Object.assign(controls.mouseButtons, cameraButtonsFor(state.mouseScheme));
   };
   const resetLayerlingMouseButtons = (event?: PointerEvent) => {

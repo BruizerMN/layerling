@@ -49,6 +49,7 @@ import { publishUiState, requestHostAction, subscribeNativeUiEvents } from "@/li
 import { buildNativeShapesCatalog, nativeShapeIdFromTool } from "@/lib/host/nativeShapes";
 import { RECENT_SHAPES_EVENT, readRecentShapes } from "@/lib/shapeLibrarySections";
 import { getShapeColors, subscribeToShapeColors } from "@/lib/shapeColors";
+import { isHandPersistent, setHandEnabled, setHandPersistent, useHandPersistent, useHandSpaceKey } from "@/lib/handTool";
 import { nativeRibbonActive, onNativeRibbonInvoke, publishRibbonState, useNativeRibbonActiveSubscribe, type RibbonToolState } from "@/lib/host/nativeRibbon";
 import { commitPendingInspectorEdit } from "@/lib/inspectorPendingEdit";
 
@@ -1702,6 +1703,20 @@ export function SecondaryToolbar({
   const nativeShapes = nativeRibbonOn && toolbarMode === "geometry"
     ? buildNativeShapesCatalog({ shapes: shownShapeAssets, label: (shape) => shapeAssetMenuLabel(shape).replace(/\s+/g, " "), color: (shape) => shapeAssetColor(shape, shapeCustomizations[shape.kind]), colors: getShapeColors(), recent: readRecentShapes() })
     : null;
+  // 053: the Hand (lib/handTool.ts). One more group in both modes: usable in the 3D editor only (sketching has its own view handling), put down by Escape or by choosing another tool.
+  const handOn = useHandPersistent();
+  const handUsable = nativeRibbonOn && toolbarMode === "geometry" && !historyViewActive && !presentationActive;
+  const otherToolActive = nativeGroups.some((group) => group.tools.some((tool) => tool.active));
+  if (nativeRibbonOn) {
+    nativeGroups.push({ id: "hand", label: "Hand", kind: "button", tools: [
+      sketchTool_("hand", "Hand", "hand", () => setHandPersistent(!isHandPersistent()), { enabled: handUsable, active: handOn && handUsable, toggle: true, hint: handUsable ? "Drag to move the view. Hold Space for a temporary Hand." : "The Hand moves the view in the 3D editor.", shortcut: null }),
+    ] });
+  }
+  useEffect(() => { setHandEnabled(handUsable); }, [handUsable]);
+  useEffect(() => { if (otherToolActive) setHandPersistent(false); }, [otherToolActive]);
+  const handAllowedRef = useRef(false);
+  handAllowedRef.current = handUsable && !textFocus;
+  useHandSpaceKey(() => handAllowedRef.current);
   const nativeRibbonState = nativeRibbonOn ? { mode: toolbarMode, groups: nativeGroups.map((group) => ({ ...group, tools: group.tools.map(({ run, ...state }) => state) })), ...(nativeShapes ? { shapes: nativeShapes } : {}) } : null;
   const nativeRibbonKey = JSON.stringify(nativeRibbonState);
   useEffect(() => {
