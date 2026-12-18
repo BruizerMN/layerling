@@ -24,7 +24,7 @@ export type NativeUiState = {
   presentation?: boolean;
   /** Presentation Mode is showing the standby screen (the model is hidden); the host titles its Presentation menu from it. */
   standby?: boolean;
-  edit?: { undo: boolean; redo: boolean; cut: boolean; copy: boolean; paste: boolean; duplicate: boolean; delete: boolean; history: boolean; historyActive: boolean } | null;
+  edit?: { undo: boolean; redo: boolean; cut: boolean; copy: boolean; paste: boolean; duplicate: boolean; delete: boolean; history: boolean; historyActive: boolean; sameColour?: boolean; sameColourLocked?: boolean } | null;
   view?: { groupEditing?: boolean; hiddenCount: number; selectionHidden: boolean; hasSelection: boolean; outlinerOpen: boolean; noteCount: number; notesVisible: boolean; overhangsVisible: boolean; overhangAngle: number } | null;
   /** Build 0095: which View Bar commands the mounted view (3D or Sketch) can run now and which are on; the host's "View Bar" menu validates and checks from it. */
   viewBar?: ViewBarState | null;

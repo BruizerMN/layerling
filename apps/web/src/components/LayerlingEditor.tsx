@@ -283,6 +283,8 @@ import { useDebugStateEnabled } from "@/lib/debugState";
 import { ensureLylFileWritable, forgetLylFile, forgetStlFile, linkedLylFile, linkedStlFile, lylFileAccessSupported, pickLylFileToOpen, pickLylFileToSave, pickStlFileToSave, rememberLylFile, rememberStlFile, writeLylFile, type LylFileHandle } from "@/lib/lylFileAccess";
 import { addFileBackup, allowBackupFolder, fileBackupsOfDesign, listFileBackups, OPEN_FILE_BACKUPS_EVENT, readFileBackupBytes, readFileBackupSettings } from "@/lib/fileBackups";
 import { backupFileBeforeOverwrite, takeEditorBackupReminder } from "@/components/workplane/fileBackupEditor";
+import { pickSameColour } from "@/lib/sameColour";
+import { nativeSelectedSameColour } from "@/lib/host/nativeStrings";
 import { clipboardShape, displayShapeName, hasOwnShapeName, renamedShapeName, iconTagAsset, qrCodeAsset, makeShapeFromAsset, nameTagAsset, sbcBoardAsset, shapeAssetLabel, toolbarShapeAssets } from "@/lib/shapeCatalog";
 import { storeRecentShape } from "@/lib/shapeLibrarySections";
 import { PORT_PRESET_ORDER, PORT_PRESETS, portPresetSize, type PortPreset } from "@/lib/portGeometry";
@@ -4789,6 +4791,18 @@ export function LayerlingEditor({
     setSelectedIds(shapes.filter((shape) => !shape.hidden && !shape.imagePlate && !viewIsolatedAwayRef.current?.has(shape.id)).map((shape) => shape.id));
     setNotice(t("status.selectedAllVisible"));
   }, [shapes]);
+  // Select All Same Colour (053): the colour(s) of what is selected, the shapes Select All reaches (the editing context; no hidden shapes, reference images or shapes isolated away), locked ones only
+  // when asked. View state only: no history entry beyond the selection step Select All makes, no change to the model.
+  const canSelectSameColour = useMemo(() => pickSameColour(selectedShapes, [], false) !== null, [selectedShapes]);
+  const selectSameColour = useCallback((includeLocked: boolean) => {
+    const current = shapesRef.current;
+    const selected = selectedIdsRef.current.flatMap((id) => current.find((shape) => shape.id === id) ?? []);
+    const pool = current.filter((shape) => !shape.hidden && !shape.imagePlate && !viewIsolatedAwayRef.current?.has(shape.id));
+    const pick = pickSameColour(selected, pool, includeLocked);
+    if (!pick) return;
+    setSelectedIds(gateSelectionIds(pick.ids));
+    setNotice(nativeSelectedSameColour(pick.ids.length));
+  }, [gateSelectionIds, setSelectedIds]);
   // Clear the selection (Build 0093): the one operation behind Escape and the native Edit > Deselect All. The selection is view state: no history entry, no change to the model.
   const clearSelection = useCallback(() => {
     setSelectedIds([]);
@@ -23413,6 +23427,8 @@ export function LayerlingEditor({
         onSnap={snapSelected}
         onShowHidden={showHidden}
         onClearSelection={clearSelection}
+        canSelectSameColour={canSelectSameColour}
+        onSelectSameColour={selectSameColour}
         onHideOthers={() => { hideOthers(); }}
         onRepairOpenMeshes={() => { void startRepairOpenMeshes(); }}
         onMeshRepairConfirmed={() => { void confirmedRepairOpenMeshes(); }}

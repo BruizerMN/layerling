@@ -53,7 +53,7 @@ import { nativeRibbonActive, onNativeRibbonInvoke, publishRibbonState, useNative
 import { commitPendingInspectorEdit } from "@/lib/inspectorPendingEdit";
 
 /** Menu commands that change the selection or act on it; a pending Inspector edit is committed before they run. */
-const SELECTION_COMMANDS: ReadonlySet<string> = new Set(["edit.deselectAll", "edit.duplicate", "edit.cut", "edit.delete", "view.hideSelected", "view.hideOthers"]);
+const SELECTION_COMMANDS: ReadonlySet<string> = new Set(["edit.deselectAll", "edit.selectSameColour", "edit.selectSameColourIncludingLocked", "edit.duplicate", "edit.cut", "edit.delete", "view.hideSelected", "view.hideOthers"]);
 import { toggleInspectorVisible, useInspectorVisible } from "@/lib/inspectorDock";
 
 
@@ -417,6 +417,8 @@ export function SecondaryToolbar({
   onSnap,
   onShowHidden,
   onClearSelection,
+  canSelectSameColour,
+  onSelectSameColour,
   onHideOthers,
   onRepairOpenMeshes,
   onMeshRepairConfirmed,
@@ -641,6 +643,9 @@ export function SecondaryToolbar({
   onShowHidden: () => void;
   /** Deselect All (Build 0093, native Edit menu): clears the selection, nothing else. */
   onClearSelection?: () => void;
+  /** 053: the selection stands for at least one single colour (Select All Same Colour is available). */
+  canSelectSameColour?: boolean;
+  onSelectSameColour?: (includeLocked: boolean) => void;
   /** Hide everything but the selection, and select what is not selected (Discussion #1472). */
   onHideOthers: () => void;
   /** Build 0124: Repair Open Meshes (Model menu, command search): a read-only scan, then the confirmation, then one Undo step. */
@@ -1003,14 +1008,14 @@ export function SecondaryToolbar({
       standby: presentationActive && presentationStandby,
       // Edit: the Clipboard and History ribbon groups' commands, for the active mode (a sketch has its own undo, copy, paste, duplicate and delete).
       edit: sketching
-        ? { undo: sketchCanUndo, redo: sketchCanRedo, cut: false, copy: sketchHasSelection, paste: sketchHasClipboard, duplicate: sketchHasSelection, delete: sketchHasSelection, history: false, historyActive: false }
-        : { undo: canUndo, redo: canRedo, cut: canModifySelection, copy: hasSelection, paste: hasClipboard, duplicate: hasSelection, delete: canModifySelection, history: canHistoryView, historyActive: historyViewActive },
+        ? { undo: sketchCanUndo, redo: sketchCanRedo, cut: false, copy: sketchHasSelection, paste: sketchHasClipboard, duplicate: sketchHasSelection, delete: sketchHasSelection, history: false, historyActive: false, sameColour: false, sameColourLocked: false }
+        : { undo: canUndo, redo: canRedo, cut: canModifySelection, copy: hasSelection, paste: hasClipboard, duplicate: hasSelection, delete: canModifySelection, history: canHistoryView, historyActive: historyViewActive, sameColour: Boolean(canSelectSameColour), sameColourLocked: Boolean(canSelectSameColour) },
       // View: the Visibility group's commands (objects only exist in 3D).
       view: sketching ? null : { groupEditing, hiddenCount: hiddenShapeCount, selectionHidden, hasSelection, outlinerOpen, noteCount, notesVisible, overhangsVisible, overhangAngle },
       // File: the File group's commands (3D only, as the ribbon group was).
       file: sketching ? null : { import: !historyViewActive, export: true, attachments: true, insertDesigns: !historyViewActive && !presentationActive },
     });
-  }, [nativeChrome, toolbarMode, historyViewActive, focusMode, ribbonPinned, inspectorVisible, textFocus, presentationActive, presentationStandby, sketchCanUndo, sketchCanRedo, sketchHasSelection, sketchHasClipboard, canUndo, canRedo, canModifySelection, hasSelection, hasClipboard, canHistoryView, hiddenShapeCount, selectionHidden, outlinerOpen, noteCount, notesVisible, overhangsVisible, overhangAngle, editingChain, groupEditing]);
+  }, [nativeChrome, toolbarMode, historyViewActive, focusMode, ribbonPinned, inspectorVisible, textFocus, presentationActive, presentationStandby, sketchCanUndo, sketchCanRedo, sketchHasSelection, sketchHasClipboard, canUndo, canRedo, canModifySelection, canSelectSameColour, hasSelection, hasClipboard, canHistoryView, hiddenShapeCount, selectionHidden, outlinerOpen, noteCount, notesVisible, overhangsVisible, overhangAngle, editingChain, groupEditing]);
   const nativeCommandRef = useRef<(command: string, value?: CommandValue) => void>(() => undefined);
   nativeCommandRef.current = (command, value) => {
     // Build 0099: the host's Measure popover closed (any reason, Presentation Mode too): the page puts every measuring operation down, existing measurements untouched.
@@ -1046,6 +1051,8 @@ export function SecondaryToolbar({
       case "edit.duplicate": toolbarMode === "sketch" ? onSketchDuplicate() : onDuplicate(); break;
       case "edit.delete": toolbarMode === "sketch" ? onSketchDelete() : onDelete(); break;
       case "edit.deselectAll": if (toolbarMode !== "sketch") onClearSelection?.(); break;
+      case "edit.selectSameColour": if (toolbarMode !== "sketch" && canSelectSameColour) onSelectSameColour?.(false); break;
+      case "edit.selectSameColourIncludingLocked": if (toolbarMode !== "sketch" && canSelectSameColour) onSelectSameColour?.(true); break;
       case "view.objectList": onToggleOutliner(); break;
       case "view.hideSelected": onToggleHidden(); break;
       case "view.unhideAll": onShowHidden(); break;
