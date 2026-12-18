@@ -13182,7 +13182,8 @@ export function LayerlingEditor({
     }
     const editableGroup = withSelectionPivot(canonicalizeShape({ ...group, groupOperation: "group" }), selectionPivot);
     editWithTicket(groupTicket, (current) => ({
-      shapes: [...current.filter((shape) => !taken.has(shape.id)), editableGroup],
+      // 052 C7 (native): the group stands where its first part stood in the list, not at the end of it.
+      shapes: nativeDocument ? replaceAtFirst(current as WorkplaneShape[], taken, [editableGroup]) : [...current.filter((shape) => !taken.has(shape.id)), editableGroup],
       selectedIds: [editableGroup.id],
       message: result.openGapEdges ? t("status.cutLeftOpen", { count: result.openGapEdges }) : result.mergeWarning ?? withClosedHolesNote(t("status.groupedMany", { count: operandIds.length }), result.closedHoles),
       replaces: [{ kind: "group", from: operandIds, to: [editableGroup.id] }],

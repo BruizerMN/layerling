@@ -315,3 +315,20 @@ describe("052 D1: a childless group is never written (it would open as a cube)",
     expect(back.shapes.length).toBe(state().shapes.length);
   });
 });
+
+describe("052 C7: Group stands where its first part stood", () => {
+  it("native: the new group takes the first selected object's place in the list", async () => {
+    await design();
+    const before = state().shapes.map((shape) => shape.id);
+    const x = byName("X").id, y = byName("Y1").id;
+    app.select(x, y);
+    await app.settle(300);
+    app.send("ribbon.invoke", { toolId: "group" });
+    await app.settle(GEOMETRY);
+    const after = state().shapes;
+    const group = after.find((shape) => shape.groupedShapes?.length && !before.includes(shape.id))!;
+    expect(group).toBeTruthy();
+    expect(after.indexOf(group)).toBe(before.indexOf(x));
+    expect(after.length).toBe(before.length - 1);
+  });
+});
