@@ -8609,7 +8609,7 @@ export function LayerlingEditor({
    * Reading the system clipboard takes a moment. The copies are added to the document as it is when they arrive, which
    * only ever ADDS to it; a change of editing context meanwhile refuses the paste.
    */
-  const pasteShape = useCallback(async (systemText?: string) => {
+  const pasteShape = useCallback(async (systemText?: string, options: { inPlace?: boolean } = {}) => {
     // L1-5 (P17, P18): adding only does not establish correctness. The ticket holds the DOCUMENT (the same store, not replaced, reverted or reopened in its
     // place while the clipboard was read) and the editing CONTEXT (not closed, or closed and opened again); it has no operand: nothing in the document is read.
     const pasteTicket = takeAsyncTicket("paste", []);
@@ -8639,8 +8639,9 @@ export function LayerlingEditor({
       const copies = sourceClipboard.map((shape) => cloneWorkplaneShapeTreeWithFreshIds(shape, "paste"));
       // With "Paste in the middle and drop" the parts come together to the middle of the workplane and stand on it,
       // wherever the other program had them (#876); else each is moved a little from where it was.
-      const centering = workspaceSettingsRef.current.pasteCentered ? pasteCenteringShift(copies, placementWorkplaneRef.current) : null;
-      const pasted = centering
+      // 0.5.4 Paste in Place: exactly where they were (no nudge, no centring); everything else as Paste.
+      const centering = !options.inPlace && workspaceSettingsRef.current.pasteCentered ? pasteCenteringShift(copies, placementWorkplaneRef.current) : null;
+      const pasted = options.inPlace ? copies : centering
         ? copies.map((shape) => ({
           ...shape,
           x: cleanNearZero(shape.x + centering.x),
@@ -23467,6 +23468,7 @@ export function LayerlingEditor({
         rotationPivotActive={pivotPickMode || Boolean(activeRotationPivot)}
         onSplit={toggleSplitMode}
         onPaste={() => void pasteShape()}
+        onPasteInPlace={() => void pasteShape(undefined, { inPlace: true })}
         onRedo={redo}
         onSnap={snapSelected}
         onShowHidden={showHidden}

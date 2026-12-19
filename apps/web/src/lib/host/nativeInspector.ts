@@ -1,3 +1,5 @@
+import { copyPositionText, positionPatch } from "@/lib/inspector/positionClipboard";
+import { POSITION_REFUSALS, parsePositionText } from "@/lib/positionText";
 import { InspectorEngine, type InspectorEnv, type InvokeAck, type InvokeRequest, type RowDescriptor } from "@/lib/inspector/engine";
 import type { HostEvent, InspectorActPayload, InspectorInvokePayload } from "@/lib/host/hostProtocol";
 import { emptyModel, gearFitChanges, gearKeepChanges, canMakeGroup, multiModel, nestedModel, projectModel, selectionState, surfaceKindFor, type InspectorTab, type SurfaceKind } from "@/lib/inspector/surface";
@@ -316,21 +318,39 @@ export class NativeInspector {
       const lent = addressed ? this.env.selectFor?.(named) : null;
       const giveBack = lent ? await lent : null;
       if (lent && !giveBack) return;
-      let result: { status: "applied" | "unchanged" | "refused" | "gone" | "unsupported"; message?: string };
+      let result: { status: "applied" | "unchanged" | "refused" | "gone" | "unsupported"; message?: string; text?: string };
       try {
         result = this.runAct(payload);
       } catch (error) {
         result = { status: "refused", message: error instanceof Error ? error.message : "failed" };
       }
       giveBack?.();
-      this.send("inspector.actAck", { opId: payload.opId, seq: payload.seq, status: result.status, ...(result.message ? { message: result.message } : {}) });
+      this.send("inspector.actAck", { opId: payload.opId, seq: payload.seq, status: result.status, ...(result.message ? { message: result.message } : {}), ...(result.text !== undefined ? { text: result.text } : {}) });
       this.notify();
       // The editor's handlers work from the last render: let it render before the next queued act runs, so two quick acts never start from the same stale base.
       if (result.status === "applied") await new Promise<void>((resolve) => this.env.setTimeout(resolve, 0));
     });
   }
 
-  private runAct(payload: InspectorActPayload): { status: "applied" | "unchanged" | "refused" | "gone" | "unsupported"; message?: string } {
+  private runPositionAct(payload: InspectorActPayload, args: Record<string, unknown>): { status: "applied" | "unchanged" | "refused" | "gone" | "unsupported"; message?: string; text?: string } {
+    const current = this.env.getSelectedIds();
+    const named = payload.objectIds ?? [];
+    if (current.length !== 1 || (named.length > 0 && !(named.length === 1 && named[0] === current[0]))) return { status: "gone", message: "the selection changed" };
+    const shape = this.env.getShapes().find((entry) => entry.id === current[0]);
+    if (!shape) return { status: "gone" };
+    if (getToolBlocked()) return { status: "refused", message: "a tool is active" };
+    const workspace = this.env.getWorkspace();
+    const atEdge = this.env.getPositionAtEdge();
+    if (payload.action === "position.copy") return { status: "applied", text: copyPositionText(shape, workspace, atEdge) };
+    const parsed = typeof args.text === "string" ? parsePositionText(args.text) : ({ ok: false, reason: "not-a-position" } as const);
+    if (!parsed.ok) return { status: "refused", message: POSITION_REFUSALS[parsed.reason] };
+    const patch = positionPatch(shape, workspace, atEdge, parsed.position);
+    const outcome = this.env.updateShape(shape.id, patch);
+    if (outcome.status === "refused") return { status: "refused", message: outcome.message ?? "That object cannot be moved" };
+    return { status: outcome.status === "unchanged" ? "unchanged" : "applied" };
+  }
+
+  private runAct(payload: InspectorActPayload): { status: "applied" | "unchanged" | "refused" | "gone" | "unsupported"; message?: string; text?: string } {
     const surface = this.surface;
     if (!surface) return { status: "unsupported" };
     const args = payload.args ?? {};
@@ -381,6 +401,8 @@ export class NativeInspector {
       default:
         break;
     }
+    // 0.5.4: Copy Position / Paste Position, for the ONE selected object the host showed.
+    if (payload.action === "position.copy" || payload.action === "position.paste") return this.runPositionAct(payload, args);
     // multi.*: only for the selection the host showed.
     const current = this.env.getSelectedIds();
     const named = payload.objectIds ?? [];

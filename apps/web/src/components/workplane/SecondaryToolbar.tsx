@@ -414,6 +414,7 @@ export function SecondaryToolbar({
   scalePercentActive,
   onSplit,
   onPaste,
+  onPasteInPlace,
   onRedo,
   onSnap,
   onShowHidden,
@@ -639,6 +640,8 @@ export function SecondaryToolbar({
   scalePercentActive: boolean;
   onSplit: () => void;
   onPaste: () => void;
+  /** 0.5.4: Paste in Place (the Edit menu): the copies at their original stored position. */
+  onPasteInPlace?: () => void;
   onRedo: () => void;
   onSnap: () => void;
   onShowHidden: () => void;
@@ -1051,6 +1054,7 @@ export function SecondaryToolbar({
       case "edit.cut": if (toolbarMode !== "sketch") onCut?.(); break;
       case "edit.copy": toolbarMode === "sketch" ? onSketchCopy() : onCopy(); break;
       case "edit.paste": toolbarMode === "sketch" ? onSketchPaste() : onPaste(); break;
+      case "edit.pasteInPlace": if (toolbarMode !== "sketch") onPasteInPlace?.(); break;
       case "edit.duplicate": toolbarMode === "sketch" ? onSketchDuplicate() : onDuplicate(); break;
       case "edit.delete": toolbarMode === "sketch" ? onSketchDelete() : onDelete(); break;
       case "edit.deselectAll": if (toolbarMode !== "sketch") onClearSelection?.(); break;

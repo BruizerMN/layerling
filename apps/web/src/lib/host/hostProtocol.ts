@@ -109,7 +109,7 @@ import { VIEW_COMMANDS } from "@/lib/viewCommands";
 import INSPECTOR_REGISTRY from "@/lib/host/inspector-protocol.v1.json";
 import { isValueCommand, validateCommandValue, type CommandValue } from "@/lib/commandValues";
 
-export const UI_COMMANDS = ["repair.openMeshes", "meshRepair.confirmed", "mode.geometry", "mode.sketch", "focusMode.toggle", "ribbonPin.toggle", "search", "guide", "whatsNew", "shortcuts", "interactiveHelp", "inspector.toggle", "edit.undo", "edit.redo", "edit.history", "edit.cut", "edit.copy", "edit.paste", "edit.duplicate", "edit.delete", "edit.deselectAll", "edit.selectSameColour", "edit.selectSameColourIncludingLocked", "view.objectList", "view.hideSelected", "view.unhideAll", "view.hideOthers", "view.visualGroupsOnly", "view.notes", "view.overhangs", "file.import", "file.export", "file.attachments", "presentation.enter", "presentation.exit", "presentation.standby", "settings.saveStartView", "settings.resetStartView", "settings.makeFitTest", ...VIEW_COMMANDS] as const;
+export const UI_COMMANDS = ["repair.openMeshes", "meshRepair.confirmed", "mode.geometry", "mode.sketch", "focusMode.toggle", "ribbonPin.toggle", "search", "guide", "whatsNew", "shortcuts", "interactiveHelp", "inspector.toggle", "edit.undo", "edit.redo", "edit.history", "edit.cut", "edit.copy", "edit.paste", "edit.pasteInPlace", "edit.duplicate", "edit.delete", "edit.deselectAll", "edit.selectSameColour", "edit.selectSameColourIncludingLocked", "view.objectList", "view.hideSelected", "view.unhideAll", "view.hideOthers", "view.visualGroupsOnly", "view.notes", "view.overhangs", "file.import", "file.export", "file.attachments", "presentation.enter", "presentation.exit", "presentation.standby", "settings.saveStartView", "settings.resetStartView", "settings.makeFitTest", ...VIEW_COMMANDS] as const;
 export type UiCommand = (typeof UI_COMMANDS)[number];
 /** The first protocol version that carries the document messages. */
 export const DOCUMENT_PROTOCOL_MIN = 2;
@@ -490,7 +490,7 @@ export interface InspectorActAckRequest {
   session: string;
   type: "inspector.actAck";
   protocol: number;
-  payload: { documentId: string; opId: string; seq: number; status: string; message?: string };
+  payload: { documentId: string; opId: string; seq: number; status: string; message?: string; /** 0.5.4: the text of `position.copy` (the position as plain text, in millimetres). */ text?: string };
 }
 export const INSPECTOR_SURFACE_HANDLES = (INSPECTOR_REGISTRY as { surfaceHandles: string[] }).surfaceHandles;
 export const INSPECTOR_SURFACE_ACTIONS = (INSPECTOR_REGISTRY as { surfaceActions: string[] }).surfaceActions;

@@ -290,7 +290,9 @@
     "multi.fitOutline",
     "multi.group",
     "color.keep",
-    "section.toggle"
+    "section.toggle",
+    "position.copy",
+    "position.paste"
   ],
   "sectionNames": [
     "project.general",

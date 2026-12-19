@@ -780,6 +780,10 @@ export class InspectorEngine {
     }
     edgeMode = placement.edgeMode;
     for (const config of placement.position) push(config, "position", locked);
+    // 0.5.4: Copy Position and Paste Position (the host draws them as small buttons on the Position title line, by these ids, and runs them as `inspector.act` position.copy / position.paste).
+    // Copy only reads, so it is available for any single object; Paste Position is a position edit: not for a Lock Object (Lock Properties still moves).
+    push({ type: "action", id: "position.copy", label: "Copy Position", hint: "Copy this object's X, Y and Z as text", onInvoke: () => undefined } as ActionRowConfig, "position", false);
+    push({ type: "action", id: "position.paste", label: "Paste Position", hint: "Move this object to the X, Y and Z on the clipboard", onInvoke: () => undefined } as ActionRowConfig, "position", locked);
     for (const config of placement.rotation) push(config, "rotation", locked);
     for (const config of placement.pivot) push(config, "pivot", locked);
     return out.map((row, at) => ({ row, at })).sort((a, b) => SECTION_ORDER.indexOf(a.row.section) - SECTION_ORDER.indexOf(b.row.section) || a.at - b.at).map((entry) => entry.row);
