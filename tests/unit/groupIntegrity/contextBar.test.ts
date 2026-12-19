@@ -134,7 +134,7 @@ describe("page-side availability of the whole-design commands (S, P)", () => {
     const bar = read("apps/web/src/components/workplane/SecondaryToolbar.tsx");
     expect(bar).toContain("hiddenShapeCount > 0 && !groupEditing,");
     expect(bar).toContain("hasSelection && !groupEditing, onHideOthers");
-    expect(bar).toContain("view: sketching ? null : { groupEditing, hiddenCount: hiddenShapeCount,");
+    expect(bar).toContain("view: sketching ? null : { groupEditing, hasCustomHome, hiddenCount: hiddenShapeCount,");
     expect(editor).toContain("groupEditing={Boolean(contextSelectableIds)}");
     expect(editor).toContain("disabled={Boolean(historyViewState) || Boolean(contextSelectableIds)}");
   });
