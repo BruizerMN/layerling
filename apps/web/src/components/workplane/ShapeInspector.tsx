@@ -1,5 +1,6 @@
 "use client";
 
+import { setRotationFrame, useRotationFrame } from "@/lib/rotationFrame";
 import { useFooterSnapSlot } from "@/lib/footerSnap";
 import { displayY, displayYTurn, insideZ, insideZTurn } from "@/lib/displayAxes";
 import { GuideHelpLink } from "@/components/GuideHelpLink";
@@ -4737,6 +4738,7 @@ export function ShapeInspector({
   // Where X and Y measure from (#973): the middle of the body, or its left and front edges, as the angle ruler's
   // corner does. Z is its bottom either way. Kept in this browser with the cards.
   const [positionAtEdge, setPositionAtEdge] = useInspectorCard("positionAtEdge", false);
+  const rotationFrame = useRotationFrame();
   // Rebuilt on every render, as before: the rows' closures must see this render's onUpdate (and the shape it was made for), never an older one.
   const placement = placementRows(shape, workspace, onUpdate, { positionAtEdge, positionOpen });
   const shownPositionProperties = placement.position;
@@ -5519,6 +5521,15 @@ export function ShapeInspector({
         </button>
         {rotationOpen ? (
           <div className="property-list" id={`rotation-${shape.id}`}>
+            {/* Which axes the rotation arrows in the viewport stand on: a preference of the app, so it stays in reach on a locked body. */}
+            <div className="name-tag-sides position-from" role="radiogroup" aria-label={t("inspector.rotationFrame")}>
+              <span>{t("inspector.rotationFrame")}</span>
+              {(["global", "local"] as const).map((frame) => (
+                <button key={frame} type="button" role="radio" aria-checked={rotationFrame === frame} className={rotationFrame === frame ? "active" : ""} onClick={() => setRotationFrame(frame)}>
+                  {t(frame === "global" ? "inspector.rotationFrameGlobal" : "inspector.rotationFrameLocal")}
+                </button>
+              ))}
+            </div>
             <ShapePropertyRows formulas={shape.formulas} onFormula={noteFormula} properties={rotationProperties} workspace={workspace} disabled={locked} onInteractionActiveChange={onInteractionActiveChange} />
           </div>
         ) : null}

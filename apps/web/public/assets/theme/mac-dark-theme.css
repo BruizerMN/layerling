@@ -4050,6 +4050,12 @@ html[data-theme="dark"]:where([data-palette="mac"]) .align-spread.axis-z {
   --rotate-handle-axis: #2f6fe0;
 }
 
+:where(html[data-theme="dark"][data-palette="mac"]) .rotate-handle-label {
+  color: var(--rotate-handle-ink);
+  background: var(--rotate-handle-halo);
+  border: 1.5px solid var(--rotate-handle-axis);
+}
+
 :where(html[data-theme="dark"][data-palette="mac"]) .rotate-handle-icon svg {
   filter: drop-shadow(0 0 1px var(--rotate-handle-halo)) drop-shadow(0 0 1.5px var(--rotate-handle-halo));
 }

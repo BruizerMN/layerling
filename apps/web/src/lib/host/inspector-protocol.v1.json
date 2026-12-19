@@ -223,7 +223,8 @@
       "table",
       "accept",
       "fontPicker",
-      "samples"
+      "samples",
+      "segmented"
     ]
   },
   "RowState": {

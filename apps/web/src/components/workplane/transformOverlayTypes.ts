@@ -424,7 +424,7 @@ export type TransformOverlayState = {
   guides: Array<{ x1: number; y1: number; x2: number; y2: number }>;
   handles: Array<{ key: string; className: string; kind: TransformHandleKind; x: number; y: number; title: string; angle?: number }>;
   /** arc/heads: the arrow's SVG paths, relative to x/y (see rotateHandleArrow). */
-  rotateHandles: Array<{ key: string; className: string; x: number; y: number; arc: string; heads: string }>;
+  rotateHandles: Array<{ key: string; className: string; /** The axis it turns about, in the frame the arrows stand on: X, Y (towards the back) or Z (up). */ label: "X" | "Y" | "Z"; x: number; y: number; arc: string; heads: string }>;
   /** The X and Y arrows beside the lift arrow (Discussion #1434); angle: where the tip points on the screen, in degrees. */
   slideHandles: Array<{ key: string; className: string; x: number; y: number; angle: number; title: string }>;
   dimensions: Record<string, DimensionMark[]>;

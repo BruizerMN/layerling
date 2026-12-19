@@ -147,6 +147,7 @@ import { useViewportDoubleClick } from "@/components/workplane/useViewportDouble
 import { aimPickRay, firstShapeHit, paintLassoInView, pickImagePoint, pickLayFlatFace, pickMateFace, pickPaintFace, pickFaceCentre, pickRotationPivot, pickShapeAt, pointerRayFor, shapesUnderPointer, rayPointOnRotationPlane, RENDER_LAYER_SHAPES, splitAxisParameter, usePickOnlyPointer, worldTrianglePositions, type LayFlatPick, type PickOnlySelection } from "@/components/workplane/viewportPicking";
 import { fastEdgesGeometry } from "@/lib/fastEdgesGeometry";
 import { RENDER_LAYER_HELPERS, type PointCardOffset, type ThreeState, type MoveDimensionSession, type NoteOverlayState, type TapePoint, type TapeAttachment, type TapeEdgeAttachment, type TapeModel, type TapeOverlayState, type TapeCandidate, type DragItem, quaternionForShape, projectToScreen, syncMoveDimensionWorldLines, tapeShapeDimensions, tapePointWorld, tapeEdgeWorldPoints, tapeSegmentWorldPoints, tapeLengthMoverOf, tapeLengthRefusalText, syncTapeOverlay, tapeSegmentLengths, syncNoteOverlay, NoteOverlay, TapeOverlay, type RulerDimensionOverlayItem, type RulerDimensionOverlayState, syncRulerDimensionOverlay, RulerDimensionOverlay, type CornerRulerInstance, type CornerRulerOverlayState, syncCornerRulerToolOverlay, CornerRulerToolOverlay, syncOriginDimensionWorldLines, shapeCenter, shapeLocalExtents, projectShapeExtent, projectShapesExtent, type OriginDimensionFrame, formatMeasure, findShapeObject, releaseSharedShapeMaterials, disposeChildren, disposeObject } from "@/components/workplane/ViewportOverlays";
+import { getRotationFrame, useRotationFrame } from "@/lib/rotationFrame";
 import { MIN_SHAPE_SIZE, applyDimming, RENDER_LAYER_PREVIEWS, overhangUniforms, setEdgeLineStyle, setStrongHoles, setRulerInchScale, MODIFIER_EDGE_DEPTH_PULL, clamp, selectionFrameForShapes, refreshFrozenObjectMatrix, updateShapeObjectTransform, applySectionClipping, rebuildShapes, rebuildModifierEdges, setModifierEdgeHover, rebuildSelectionHelpers, cadFacePickLayerMesh, syncCadFaceLayer, syncBentTubeSegment, TRANSPARENT_SOLID_OPACITY, createShapeObject, onGroupDisplayReady, partColorDocumentName, pictureColourState } from "./workplane/viewportShapeObjects";
 import { movePivotToDepthUnder, WorkspaceSettings, createThreeScene, rebuildWorkplane, showWorkplanePlates, syncWorkplaneHoverPreview, updateSectionPlaneHelper, syncSplitPlane, type SplitConnectorMarks } from "./workplane/viewportScene";
 import { pointInsideOutline } from "@/lib/screenHull";
@@ -1483,6 +1484,11 @@ function shapeGeometryTouchesScreenRect(state: ThreeState, shapeId: string, rect
     }
   });
   return tested ? touches : null;
+}
+
+/** The frame the rotation arrows stand on and a drag of one turns about: the world's axes (Global) or the body's own (Local). The turn's pivot is not taken from it. */
+function rotationFrameForSelection(shapes: WorkplaneShape[], ids: string[], workplane: PlacementWorkplane, fallback: SelectionFrame) {
+  return getRotationFrame() === "local" ? fallback : selectionFrameForShapes(shapes, ids, workplane, true) ?? fallback;
 }
 
 function rotationAxisVectorForFrame(handleKey: string, frame: SelectionFrame) {
@@ -2905,6 +2911,27 @@ export function WorkplaneViewport({
     }
     applyDimming(state);
   }, [dimmedIds, dimming?.opacity, dimming?.references]);
+
+  // Which axes the rotation arrows stand on is a preference (lib/rotationFrame): a change redraws them, and does nothing else.
+  const rotationFrame = useRotationFrame();
+  useEffect(() => {
+    const state = threeRef.current;
+    if (!state) return;
+    syncTransformOverlay(
+      state,
+      previewShapesForDrag(shapesRef.current, dragRef.current),
+      renderSelectionIds(),
+      transformOverlayRef,
+      setTransformOverlay,
+      workspaceRef.current.accuracy,
+      Boolean(transformRef.current || dragRef.current),
+      false,
+      placementWorkplaneRef.current,
+      resolvedThemeRef.current,
+      workspaceRef.current.dimensionsAlwaysVisible,
+    );
+    state.needsRender = true;
+  }, [rotationFrame]);
 
   useEffect(() => {
     shapesRef.current = shapes;
@@ -4844,7 +4871,7 @@ export function WorkplaneViewport({
       const rect = state?.renderer.domElement.getBoundingClientRect();
       const localClientX = rect ? event.clientX - rect.left : event.clientX;
       const localClientY = rect ? event.clientY - rect.top : event.clientY;
-      const axisVector = rotationAxisVectorForFrame(handleKey, frame);
+      const axisVector = rotationAxisVectorForFrame(handleKey, kind === "rotate" ? rotationFrameForSelection(shapesRef.current, ids, activeWorkplane, frame) : frame);
       const pivot = pivotVector(rotationPivotRef.current) ?? frame.center.clone();
       const rotationCenter = kind === "rotate" ? wheel ?? (state ? projectToScreen(pivot, state) : { x: localClientX, y: localClientY }) : undefined;
       const rotationStartPoint = kind === "rotate" && state ? rayPointOnRotationPlane(state, event.clientX, event.clientY, rotationPlaneCenter, axisVector) : null;
@@ -7569,7 +7596,7 @@ export function WorkplaneViewport({
           : frame.center.clone();
         const localClientX = event.clientX - rect.left;
         const localClientY = event.clientY - rect.top;
-        const axisVector = rotationAxisVectorForFrame(handle.handleKey, frame);
+        const axisVector = rotationAxisVectorForFrame(handle.handleKey, handle.kind === "rotate" ? rotationFrameForSelection(shapesRef.current, selectedIdsRef.current, activeWorkplane, frame) : frame);
         const pivot = pivotVector(rotationPivotRef.current) ?? frame.center.clone();
         const rotationCenter = handle.kind === "rotate" ? wheel ?? projectToScreen(pivot, state) : undefined;
         const rotationStartPoint = handle.kind === "rotate" ? rayPointOnRotationPlane(state, event.clientX, event.clientY, rotationPlaneCenter, axisVector) : null;

@@ -203,6 +203,7 @@ import { readKeptColors, readRecentColors, rememberRecentColor, toggleKeptColor 
 import { SOLID_COLORS } from "@/components/workplane/ShapeInspector";
 import { readInspectorUpdateContext, writeInspectorProportionLock } from "@/lib/inspector/updateContext";
 import { readInspectorCards, writeInspectorCard } from "@/lib/inspectorCards";
+import { getRotationFrame, setRotationFrame } from "@/lib/rotationFrame";
 import { snapGridStep } from "@/lib/workplaneSettings";
 import { nativeDocumentId } from "@/lib/host/nativeUi";
 import type { HostEvent } from "@/lib/host/hostProtocol";
@@ -22102,6 +22103,11 @@ export function LayerlingEditor({
       setHullKeepHoles: (id, keepHoles) => objectEnvRef.current?.setHullKeepHoles(id, keepHoles),
       setPositionAtEdge: (atEdge) => {
         writeInspectorCard(typeof window === "undefined" ? null : window.localStorage, "positionAtEdge", atEdge);
+        nativeInspectorRef.current?.notify();
+      },
+      getRotationFrame,
+      setRotationFrame: (frame) => {
+        setRotationFrame(frame);
         nativeInspectorRef.current?.notify();
       },
     }, {

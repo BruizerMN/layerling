@@ -363,6 +363,7 @@ export function TransformOverlay({
             "--overlay-y": `${handle.y}px`,
           } as CSSProperties}
           title={locked ? t("status.objectLocked") : t("transform.rotateHandle")}
+          aria-label={`${t("transform.rotateHandle")} ${handle.label}`}
           onPointerDown={(event) => {
             if (event.button === 0 && !locked) {
               onBeginTransform("rotate", handle.key, event);
@@ -384,6 +385,8 @@ export function TransformOverlay({
               <path className="rotate-arrow-heads" d={handle.heads} />
             </svg>
           </span>
+          {/* The axis it turns about, in words as well as in colour (0.5.4): the frame is named in the Inspector's Rotation section. */}
+          <span className="rotate-handle-label" aria-hidden="true">{handle.label}</span>
         </button>
       )) : null}
       {/* The X and Y arrows (Discussion #1434) only move the selection; a locked one keeps still and shows none, and the settings can leave them out. */}

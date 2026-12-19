@@ -24,6 +24,7 @@ import { isReferenceImage, referenceImageFacingAxis } from "@/lib/referenceImage
 import { aimPickRay, firstShapeHit, RENDER_LAYER_SHAPES } from "@/components/workplane/viewportPicking";
 import { type ThreeState, type RotationHandleSide, type RotationHandleSides, syncTransformGuideWorldLines, formatMeasure, findShapeObject, disposeChildren } from "@/components/workplane/ViewportOverlays";
 import { MIN_SHAPE_SIZE, RENDER_LAYER_PREVIEWS, clamp, selectionFrameForShapes, shapeResourceId } from "./viewportShapeObjects";
+import { getRotationFrame } from "@/lib/rotationFrame";
 
 /** World-space offset from the height handle to the lift handle, as a fraction of selection height. */
 export const LIFT_HANDLE_HEIGHT_OFFSET_FRACTION = 0.30;
@@ -576,31 +577,39 @@ export function syncTransformOverlay(
     [heightHandleKey]: [heightMark, heightAtHandle],
     [liftHandleKey]: [makeDimensionMark("elevation", liftHandleKey, "elevation", liftLabel, liftAnchor, liftTarget, liftDimensionOutward, project)],
   };
-  const rotationSides = rotationHandleSidesForCamera(state, frame.center, xFootAxis, zFootAxis);
+  // The rotation arrows stand on their own frame: Global, the world's axes round the body (a body turned upright and one built upright get the same arrangement);
+  // Local, the body's own. Every other handle keeps `frame`. For a selection of several, a picked workplane and a body that is not turned the two are the same frame.
+  const turnFrame = getRotationFrame() === "local" ? frame : selectionFrameForShapes(shapes, selectedIds, activeWorkplane, true) ?? frame;
+  const turnX = turnFrame.xAxis.clone().normalize();
+  const turnY = turnFrame.yAxis.clone().normalize();
+  const turnZ = turnFrame.zAxis.clone().normalize();
+  const turnFootprintY = turnFrame === frame ? footprintY : workplaneFootprintY(turnFrame, activeWorkplane);
+  const rotationSides = rotationHandleSidesForCamera(state, turnFrame.center, turnX, turnZ);
   const sidePoint = (side: RotationHandleSide, y: number) => {
     if (side === "right") {
-      return framePoint(frame, frame.max.x, y, 0);
+      return framePoint(turnFrame, turnFrame.max.x, y, 0);
     }
     if (side === "left") {
-      return framePoint(frame, frame.min.x, y, 0);
+      return framePoint(turnFrame, turnFrame.min.x, y, 0);
     }
     if (side === "near") {
-      return framePoint(frame, 0, y, frame.max.z);
+      return framePoint(turnFrame, 0, y, turnFrame.max.z);
     }
-    return framePoint(frame, 0, y, frame.min.z);
+    return framePoint(turnFrame, 0, y, turnFrame.min.z);
   };
-  const rotateLeftSource = project(sidePoint(rotationSides.x, frame.max.y));
-  const rotateRightSource = project(sidePoint(rotationSides.z, frame.max.y));
-  const rotateBottomSource = project(sidePoint(rotationSides.y, footprintY));
+  const turnBottomCenter = turnFrame === frame ? bottomCenterWorld : framePoint(turnFrame, 0, turnFootprintY, 0);
+  const rotateLeftSource = project(sidePoint(rotationSides.x, turnFrame.max.y));
+  const rotateRightSource = project(sidePoint(rotationSides.z, turnFrame.max.y));
+  const rotateBottomSource = project(sidePoint(rotationSides.y, turnFootprintY));
   // With a pivot set, each wheel slides along its face onto the axis through
   // the pivot, so the wheel shows where the selection really turns.
   const customPivot = state.rotationPivot ?? null;
   const onPivotAxis = (faceCenter: THREE.Vector3, axis: THREE.Vector3) => (
     customPivot ? customPivot.clone().addScaledVector(axis, faceCenter.clone().sub(customPivot).dot(axis)) : faceCenter
   );
-  const xFaceCenter = onPivotAxis(sidePoint(rotationSides.x, 0), xFootAxis);
-  const zFaceCenter = onPivotAxis(sidePoint(rotationSides.z, 0), zFootAxis);
-  const yFaceCenter = onPivotAxis(bottomCenterWorld, yFootAxis);
+  const xFaceCenter = onPivotAxis(sidePoint(rotationSides.x, 0), turnX);
+  const zFaceCenter = onPivotAxis(sidePoint(rotationSides.z, 0), turnZ);
+  const yFaceCenter = onPivotAxis(turnBottomCenter, turnY);
   const pivotScreen = customPivot ? project(customPivot) : null;
   const planeRadius = 154;
   const planeWorldStep = Math.max(0.1, cameraDistance * 0.01);
@@ -646,9 +655,9 @@ export function syncTransformOverlay(
     z: makeWorldPoint(zFaceCenter),
   };
   const rotationPlanes: Record<RotationAxis, RotationPlaneView> = {
-    x: makePlaneView(xFaceCenter, zFootAxis, yFootAxis, xFootAxis),
-    y: makePlaneView(yFaceCenter, xFootAxis, zFootAxis, yFootAxis),
-    z: makePlaneView(zFaceCenter, xFootAxis, yFootAxis, zFootAxis),
+    x: makePlaneView(xFaceCenter, turnZ, turnY, turnX),
+    y: makePlaneView(yFaceCenter, turnX, turnZ, turnY),
+    z: makePlaneView(zFaceCenter, turnX, turnY, turnZ),
   };
 
   const handles = [
@@ -671,6 +680,7 @@ export function syncTransformOverlay(
   const rotateArrowHandle = (
     key: string,
     className: string,
+    label: "X" | "Y" | "Z",
     axisVector: THREE.Vector3,
     faceCenter: THREE.Vector3,
     sideWorld: THREE.Vector3,
@@ -703,12 +713,12 @@ export function syncTransformOverlay(
       axisVector,
       (36 / screenPerWorld) * 0.6,
     );
-    return { key, className, x: arrow.x, y: arrow.y, arc: arrow.arc, heads: arrow.heads };
+    return { key, className, label, x: arrow.x, y: arrow.y, arc: arrow.arc, heads: arrow.heads };
   };
   const rotateHandles = rotationChromeVisible ? [
-    rotateLeftSource.visible ? rotateArrowHandle("rotate-left", "screen-left axis-x", xFootAxis, xFaceCenter, sidePoint(rotationSides.x, frame.max.y), yFootAxis) : null,
-    rotateRightSource.visible ? rotateArrowHandle("rotate-right", "screen-right axis-y", zFootAxis, zFaceCenter, sidePoint(rotationSides.z, frame.max.y), yFootAxis) : null,
-    rotateBottomSource.visible ? rotateArrowHandle("rotate-bottom", "screen-bottom axis-z", yFootAxis, yFaceCenter, sidePoint(rotationSides.y, footprintY), xFootAxis) : null,
+    rotateLeftSource.visible ? rotateArrowHandle("rotate-left", "screen-left axis-x", "X", turnX, xFaceCenter, sidePoint(rotationSides.x, turnFrame.max.y), turnY) : null,
+    rotateRightSource.visible ? rotateArrowHandle("rotate-right", "screen-right axis-y", "Y", turnZ, zFaceCenter, sidePoint(rotationSides.z, turnFrame.max.y), turnY) : null,
+    rotateBottomSource.visible ? rotateArrowHandle("rotate-bottom", "screen-bottom axis-z", "Z", turnY, yFaceCenter, sidePoint(rotationSides.y, turnFootprintY), turnX) : null,
   ].filter((handle): handle is NonNullable<typeof handle> => Boolean(handle)) : [];
   // The X and Y arrows (Discussion #1434) stand round the middle of the top, where the lift arrow starts.
   // Each axis is measured against a step across the view: one seen end on gets no arrow.

@@ -1159,6 +1159,8 @@ export function selectionFrameForShapes(
   shapes: WorkplaneShape[],
   selectedIds: string[],
   workplane?: PlacementWorkplane,
+  /** The rotation handles' Global frame: a single shape that is not on a picked workplane is laid out on the world axes, as a selection of several is. Nothing but the rotation arrows asks for it. */
+  worldAxes = false,
 ): SelectionFrame | null {
   const selected = selectedIds.map((id) => shapes.find((shape) => shape.id === id)).filter((shape): shape is WorkplaneShape => Boolean(shape && !shape.hidden));
   if (selected.length === 0) {
@@ -1187,7 +1189,7 @@ export function selectionFrameForShapes(
     && (!singleShape || (alongWorkplane(new THREE.Vector3(0, 1, 0), workplane!.normal) && alongWorkplane(new THREE.Vector3(1, 0, 0), workplane!.xAxis)) || onSideFace);
   const quaternion = useWorkplane
     ? placementWorkplaneQuaternion(workplane!)
-    : singleShape ? quaternionForShape(singleShape) : new THREE.Quaternion();
+    : singleShape && !worldAxes ? quaternionForShape(singleShape) : new THREE.Quaternion();
   const xAxis = useWorkplane
     ? new THREE.Vector3(workplane!.xAxis.x, workplane!.xAxis.y, workplane!.xAxis.z).normalize()
     : new THREE.Vector3(1, 0, 0).applyQuaternion(quaternion).normalize();

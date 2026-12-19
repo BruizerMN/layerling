@@ -9613,6 +9613,29 @@ html[data-theme="dark"] .align-dot.axis-z, html[data-theme="dark"] .align-spread
 .rotate-handle.axis-y { --rotate-handle-axis: #2f9a4b; }
 .rotate-handle.axis-z { --rotate-handle-axis: #2f6fe0; }
 
+/* The letter of the axis a rotate arrow turns about, on a small tag in the middle of it: readable without the colour, and in the light and the dark theme
+   (the ink and halo are the ones the arrow already has). It never takes a click of its own. */
+.rotate-handle-label {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 3px;
+  color: var(--rotate-handle-ink);
+  background: var(--rotate-handle-halo);
+  border: 1.5px solid var(--rotate-handle-axis);
+  border-radius: 4px;
+  font: 700 11px/1 -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  letter-spacing: 0;
+  pointer-events: none;
+  user-select: none;
+}
+
 /* Hovered, the arrow gets heavier. */
 .rotate-handle.rotate-handle:hover .rotate-arrow-arc {
   stroke-width: 3;

@@ -111,6 +111,9 @@ export interface InspectorEnv {
   ungroup?(id: string): void;
   /** Build 0147: where X and Y measure from (the Inspector's card preference). */
   setPositionAtEdge?(atEdge: boolean): void;
+  /** 0.5.4: which axes the viewport's rotation arrows stand on (lib/rotationFrame): the app's preference, read and changed here. */
+  getRotationFrame?(): "global" | "local";
+  setRotationFrame?(frame: "global" | "local"): void;
   /** Build 0147: the Keep Proportions switch (the viewport's proportion lock). */
   setProportionLock?(locked: boolean): void;
   /** Package A: a socket preset that comes with screw holes replaces the port by a group (the editor's own command, for the selected port). */
@@ -170,6 +173,8 @@ export interface RowDescriptor {
   accept?: string[];
   fontPicker?: boolean;
   samples?: Record<string, string>;
+  /** 0.5.4: a select of two or three short choices, drawn by the host as a segmented control (the rotation arrows' frame). */
+  segmented?: boolean;
   /** Package B: an edit of this row is being built; the host shows it as pending. */
   busy?: boolean;
   /** Package A: the number row has a slider, in the field units: its range, step and where the knob is (inside the range even when a larger number was typed). */
@@ -784,6 +789,12 @@ export class InspectorEngine {
     // Copy only reads, so it is available for any single object; Paste Position is a position edit: not for a Lock Object (Lock Properties still moves).
     push({ type: "action", id: "position.copy", label: "Copy Position", hint: "Copy this object's X, Y and Z as text", onInvoke: () => undefined } as ActionRowConfig, "position", false);
     push({ type: "action", id: "position.paste", label: "Paste Position", hint: "Move this object to the X, Y and Z on the clipboard", onInvoke: () => undefined } as ActionRowConfig, "position", locked);
+    if (this.env.getRotationFrame && this.env.setRotationFrame) {
+      // Which axes the viewport's rotation arrows use (0.5.4): a preference of the app, not of the object, so it stays in reach on a locked body, writes no history and does not mark the design as changed.
+      push({ type: "select", id: "rotationFrame", label: t("inspector.rotationFrame"), value: this.env.getRotationFrame(), segmented: true,
+        options: [{ value: "global", label: t("inspector.rotationFrameGlobal") }, { value: "local", label: t("inspector.rotationFrameLocal") }],
+        onChange: (value: string) => { this.env.setRotationFrame?.(value === "local" ? "local" : "global"); box.outcome = { status: "applied" }; } } as ShapePropertyConfig, "rotation", false);
+    }
     for (const config of placement.rotation) push(config, "rotation", locked);
     for (const config of placement.pivot) push(config, "pivot", locked);
     return out.map((row, at) => ({ row, at })).sort((a, b) => SECTION_ORDER.indexOf(a.row.section) - SECTION_ORDER.indexOf(b.row.section) || a.at - b.at).map((entry) => entry.row);
@@ -807,7 +818,7 @@ export class InspectorEngine {
     }
     if (row.type === "select") {
       const select = config as SelectPropertyConfig;
-      return { ...base, ...(picturesOf(config) !== undefined ? { fontPicker: true, samples: Object.fromEntries((config as SelectPropertyConfig).options.map((o) => [o.value, `asset:assets/editor/${picturesOf(config)}/${o.value}.png`])) } : {}), ...(fontSampleOf(config) !== undefined ? { fontPicker: true, ...(this.drafts.get(shape.id)?.[`fonts.${row.id}`] === true ? { samples: fontSamples((config as SelectPropertyConfig).options, fontSampleOf(config)!) } : {}) } : {}), value: select.value, options: select.options.map((option) => ({ value: option.value, label: option.label, ...(option.group ? { group: option.group } : {}) })),
+      return { ...base, ...((config as { segmented?: boolean }).segmented ? { segmented: true } : {}), ...(picturesOf(config) !== undefined ? { fontPicker: true, samples: Object.fromEntries((config as SelectPropertyConfig).options.map((o) => [o.value, `asset:assets/editor/${picturesOf(config)}/${o.value}.png`])) } : {}), ...(fontSampleOf(config) !== undefined ? { fontPicker: true, ...(this.drafts.get(shape.id)?.[`fonts.${row.id}`] === true ? { samples: fontSamples((config as SelectPropertyConfig).options, fontSampleOf(config)!) } : {}) } : {}), value: select.value, options: select.options.map((option) => ({ value: option.value, label: option.label, ...(option.group ? { group: option.group } : {}) })),
         ...(typeof row.defaultValue === "string" ? { defaultValue: row.defaultValue, resettable: row.defaultValue !== select.value && row.enabled } : {}) };
     }
     if (row.type === "text") {
