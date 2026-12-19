@@ -125,7 +125,7 @@ import { boxSnapSpots, measurementMiddle, nearestReferenceOnScreen, type Referen
 import { type PivotPoint } from "@/lib/rotationPivot";
 import { pivotSnapCentre } from "@/lib/pivotSnap";
 import { overhangDownwardLimit } from "@/lib/overhangLimits";
-import { grabbedAngleLabel, rotatedGeometryShapePatch, rotationPatchFromQuaternion as sharedRotationPatchFromQuaternion, signedDegrees, snappedToZeroAfterDrag } from "@/lib/geometryRotation";
+import { grabbedAngleLabel, rotatedGeometryShapePatch, rotationPatchFromQuaternion as sharedRotationPatchFromQuaternion, signedDegrees, snappedToZeroAfterDrag, typedTurnAboutAxis } from "@/lib/geometryRotation";
 import type { CadModifierEdge } from "@/lib/cadModifierTypes";
 import { type CadFacePick } from "@/lib/cadFacePick";
 import { disposeCadFacePickMesh } from "@/lib/cadFacePickMesh";
@@ -1489,6 +1489,12 @@ function shapeGeometryTouchesScreenRect(state: ThreeState, shapeId: string, rect
 /** The frame the rotation arrows stand on and a drag of one turns about: the world's axes (Global) or the body's own (Local). The turn's pivot is not taken from it. */
 function rotationFrameForSelection(shapes: WorkplaneShape[], ids: string[], workplane: PlacementWorkplane, fallback: SelectionFrame) {
   return getRotationFrame() === "local" ? fallback : selectionFrameForShapes(shapes, ids, workplane, true) ?? fallback;
+}
+
+/** The axis a rotate arrow turns about, as a drag of it uses it: the frame the arrows stand on (Global: the world's, Local: the body's own). Null when nothing is selected. */
+function rotationTurnAxis(shapes: WorkplaneShape[], ids: string[], workplane: PlacementWorkplane, handleKey: string) {
+  const own = selectionFrameForShapes(shapes, ids, workplane);
+  return own ? rotationAxisVectorForFrame(handleKey, rotationFrameForSelection(shapes, ids, workplane, own)) : null;
 }
 
 function rotationAxisVectorForFrame(handleKey: string, frame: SelectionFrame) {
@@ -5010,7 +5016,7 @@ export function WorkplaneViewport({
         setRotationReadout({
           x: event.clientX - renderRect.left + 18,
           y: event.clientY - renderRect.top - 18,
-          text: grabbedAngleLabel(rotationValueForAxis(shape, rotationAxis)),
+          text: grabbedAngleLabel(typedTurnAboutAxis(quaternionForShape(shape), axisVector).opening),
           angle: 0,
           // The needle starts on the zero, wherever the arrow was grabbed (#1672).
           pointerAngle: rotationNeedleAngle(0),
@@ -6185,7 +6191,9 @@ export function WorkplaneViewport({
     }
     const axis = rotationAxisForHandle(handleKey);
     const shape = selectedIdsRef.current.length === 1 ? shapesRef.current.find((entry) => entry.id === selectedIdsRef.current[0]) : null;
-    const currentValue = shape ? rotationValueForAxis(shape, axis) : 0;
+    // About the axis the arrow shows, in the frame the arrows stand on, as a drag of it turns (0.5.4).
+    const turnAxis = shape ? rotationTurnAxis(shapesRef.current, selectedIdsRef.current, placementWorkplaneRef.current, handleKey) : null;
+    const currentValue = shape && turnAxis ? typedTurnAboutAxis(quaternionForShape(shape), turnAxis).opening : shape ? rotationValueForAxis(shape, axis) : 0;
     setPinnedMeasureKey(handleKey);
     setActiveRotationWheel(true);
     setRotationWheelAxis(axis);
@@ -6210,8 +6218,15 @@ export function WorkplaneViewport({
       const pivot = pivotVector(rotationPivotRef.current);
       // One change for all bodies, as for a typed size (#259), or each update would start from the shapes as they were.
       onInteractionActiveChange?.(true);
+      const turnAxis = selectedIdsRef.current.length === 1 ? rotationTurnAxis(shapesRef.current, selectedIdsRef.current, placementWorkplaneRef.current, edit.handleKey) : null;
       selectedIdsRef.current.forEach((id) => {
         const shape = shapesRef.current.find((entry) => entry.id === id);
+        if (shape && turnAxis) {
+          // One body: the turn a drag of this arrow would make, typed: about the arrow's axis through the body's pivot (its centre unless it has one of its own).
+          const delta = typedTurnAboutAxis(quaternionForShape(shape), turnAxis).delta(value);
+          onUpdateShape(id, { ...rotatedGeometryShapePatch(shape, delta, pivot), bakeTransform: true });
+          return;
+        }
         const rotationPatch = rotationPatchForAxis(edit.axis, value);
         if (!pivot || !shape) {
           onUpdateShape(id, { ...rotationPatch, bakeTransform: true });
@@ -7685,7 +7700,7 @@ export function WorkplaneViewport({
           setRotationReadout({
             x: event.clientX - rect.left + 18,
             y: event.clientY - rect.top - 18,
-            text: grabbedAngleLabel(rotationValueForAxis(shape, rotationAxis)),
+            text: grabbedAngleLabel(typedTurnAboutAxis(quaternionForShape(shape), axisVector).opening),
             angle: 0,
             // The needle starts on the zero, wherever the arrow was grabbed (#1672).
           pointerAngle: rotationNeedleAngle(0),

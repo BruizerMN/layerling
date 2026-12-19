@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { selectionFrameForShapes } from "@/components/workplane/viewportShapeObjects";
 import { quaternionForShape } from "@/lib/editorBooleans";
 import { meshAabb, meshForShape } from "@/lib/editorMeshCore";
-import { readableEulerDegrees, rotatedGeometryShapePatch, rotationPatchFromQuaternion, snappedToZeroAfterDrag } from "@/lib/geometryRotation";
+import { readableEulerDegrees, rotatedGeometryShapePatch, rotationPatchFromQuaternion, snappedToZeroAfterDrag, typedTurnAboutAxis } from "@/lib/geometryRotation";
 import type { PlacementWorkplane } from "@/lib/placementWorkplane";
 import type { WorkplaneShape } from "@/types/layerling";
 
@@ -134,5 +134,59 @@ describe("what is stored after a drag (documents today's behaviour for both fram
     const s = box({ rotationX: 20, rotation: 30, rotationZ: 40 });
     const next = turnAbout(s, WORLD_X, 12);
     for (const key of ["width", "depth", "height", "size", "kind", "color", "mirrorX"] as const) expect(next[key]).toEqual(s[key]);
+  });
+});
+
+describe("an angle typed for a rotate arrow turns about the arrow's axis, as a drag of it does (0.5.4)", () => {
+  const typed = (shape: WorkplaneShape, axis: THREE.Vector3, degrees: number) => {
+    const turn = typedTurnAboutAxis(quaternionForShape(shape), axis);
+    return { opening: turn.opening, shape: { ...shape, ...rotatedGeometryShapePatch(shape, turn.delta(degrees), null) } as WorkplaneShape };
+  };
+  const sameBody = (a: WorkplaneShape, b: WorkplaneShape) => {
+    const va = verts(a), vb = verts(b);
+    return va.every((p, i) => p.distanceTo(vb[i]) < 0.02);
+  };
+
+  it("a body turned about one axis alone: the box opens at that angle and typing stands the body at the typed angle (as before)", () => {
+    for (const [slot, axis] of [["rotationX", WORLD_X], ["rotation", WORLD_Y], ["rotationZ", WORLD_Z]] as const) {
+      const s = box({ [slot]: 30 } as Partial<WorkplaneShape>);
+      const { opening, shape } = typed(s, axis, 75);
+      expect(opening).toBe(30);
+      expect(sameBody(shape, box({ [slot]: 75 } as Partial<WorkplaneShape>))).toBe(true);
+    }
+  });
+
+  it("an upright body: 0 and the typed angle, in both frames, is the stored angle of that letter", () => {
+    const s = box();
+    expect(typed(s, WORLD_Y, 45).opening).toBe(0);
+    expect(sameBody(typed(s, WORLD_Y, 45).shape, box({ rotation: 45 }))).toBe(true);
+  });
+
+  it("a compound body: the box opens at 0 and the typed angle is a further turn about the arrow's axis, the same body a drag of that many degrees gives", () => {
+    const s = box({ rotationX: 90, rotation: 30 });
+    for (const axis of [WORLD_X, WORLD_Y, WORLD_Z]) {
+      const { opening, shape } = typed(s, axis, 20);
+      expect(opening).toBe(0);
+      expect(sameBody(shape, turnAbout(s, axis, 20))).toBe(true);
+    }
+  });
+
+  it("the Local arrows of a tilted body: the typed angle is about the body's own axis, not about the stored angle's world axis", () => {
+    const s = box({ rotationX: 20, rotation: 30, rotationZ: 40 });
+    const own = ownFrame(s);
+    for (const axis of [own.xAxis, own.yAxis, own.zAxis]) {
+      const { shape } = typed(s, axis, 25);
+      expect(sameBody(shape, turnAbout(s, axis, 25))).toBe(true);
+    }
+    // and it is not what setting the stored X angle would do
+    const slot = { ...s, rotationX: 25 } as WorkplaneShape;
+    expect(sameBody(typed(s, own.xAxis, 25).shape, slot)).toBe(false);
+  });
+
+  it("a negative angle, and a body turned the other way about the axis alone", () => {
+    const s = box({ rotation: 300 });
+    const { opening, shape } = typed(s, WORLD_Y, -10);
+    expect(opening).toBe(300);
+    expect(sameBody(shape, box({ rotation: 350 }))).toBe(true);
   });
 });

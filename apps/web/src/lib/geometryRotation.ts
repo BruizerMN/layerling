@@ -119,6 +119,26 @@ export function snappedToZeroAfterDrag(patch: TurnPatch, start: Partial<TurnPatc
   return { ...patch, [field]: 0 };
 }
 
+/**
+ * An angle typed for a rotate arrow (0.5.4) turns the body about the axis the arrow shows - in the frame the arrows stand on, as a drag of it does - and not about whichever
+ * stored angle carries the arrow's letter, which is that same axis only for a body turned about one axis alone.
+ *
+ * `opening` is what the box opens with: the angle the body already stands at about that axis when it is turned about that axis alone (what the box always showed), otherwise 0.
+ * `delta(typed)` is the turn to give the body (about `axis`, through its pivot): from `opening` to what was typed, so in the first case "stand at 45" and in the other "turn a further 45".
+ */
+export function typedTurnAboutAxis(start: THREE.Quaternion, axis: { x: number; y: number; z: number }) {
+  const n = new THREE.Vector3(axis.x, axis.y, axis.z).normalize();
+  const imaginary = new THREE.Vector3(start.x, start.y, start.z);
+  const sine = imaginary.length();
+  const alone = sine < 1e-9 || imaginary.clone().cross(n).length() <= 1e-9;
+  const standing = alone && sine >= 1e-9 ? signedDegrees(THREE.MathUtils.radToDeg(2 * Math.atan2(imaginary.dot(n), start.w))) : 0;
+  const opening = cleanRotationDegrees(standing);
+  return {
+    opening,
+    delta: (typedDegrees: number) => new THREE.Quaternion().setFromAxisAngle(n, THREE.MathUtils.degToRad(typedDegrees - (alone ? standing : 0))),
+  };
+}
+
 /** The angle a rotate handle shows when it is grabbed: whole degrees, except that a small angle is not called 0. */
 export function grabbedAngleLabel(value: number) {
   const signed = signedDegrees(value);
