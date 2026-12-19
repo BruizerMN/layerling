@@ -18329,3 +18329,13 @@ html[data-theme="dark"] .property-card > button.property-card-header:hover {
 /* 053: the Hand. A plain left drag pans; the cursor says so (grab, grabbing while the button is down). */
 html[data-hand="on"] .three-workplane-host, html[data-hand="on"] .three-workplane-host canvas { cursor: grab; }
 html[data-hand="on"] .three-workplane-host:active, html[data-hand="on"] .three-workplane-host:active canvas { cursor: grabbing; }
+
+/* 053: with the Hand on, NO model interaction exists in the viewport: handles, dimension and measure widgets, notes, the view cube and the scrollbars let every press through to the camera
+   underneath (the canvas pans), whatever is drawn there. The selection is untouched; everything comes back when the Hand ends. */
+html[data-hand="on"] .workplane-plane > :not(.three-workplane-host),
+html[data-hand="on"] .workplane-plane > :not(.three-workplane-host) *,
+html[data-hand="on"] .workplane-stage > .view-cube,
+html[data-hand="on"] .workplane-stage > .view-cube *,
+html[data-hand="on"] .workplane-stage > .view-scrollbar,
+html[data-hand="on"] .workplane-stage .view-scrollbar,
+html[data-hand="on"] .workplane-stage .view-scrollbar * { pointer-events: none !important; }
