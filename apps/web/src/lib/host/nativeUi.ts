@@ -93,7 +93,7 @@ export function publishUiState(incoming: NativeUiState) {
 }
 
 /** Asks the host to open one of its windows. */
-export function requestHostAction(action: "openSettings" | "openDocumentSettings" | "enterPresentation" | "showMeasureTape" | "showMeasureCornerRuler" | "showMeasureProtractor" | "confirmClearMeasurements" | "showSectionView" | "toggleObjectsTab" | "confirmCancelGroupEditing" | "confirmMeshRepair" | "thermalBannerShow", detail: { meshes?: number; objects?: number; source?: "command" | "load"; scanMs?: number } = {}) {
+export function requestHostAction(action: "openSettings" | "openDocumentSettings" | "enterPresentation" | "showMeasureTape" | "showMeasureCornerRuler" | "showMeasureProtractor" | "confirmClearMeasurements" | "showSectionView" | "toggleObjectsTab" | "confirmCancelGroupEditing" | "confirmMeshRepair" | "thermalBannerShow" | "thermalBannerDismiss", detail: { meshes?: number; objects?: number; source?: "command" | "load"; scanMs?: number } = {}) {
   const bridge = getHostBridge();
   if (!documentId || !bridge?.supportsUi()) return false;
   void bridge.sendUi("ui.action", { documentId, action, ...detail });

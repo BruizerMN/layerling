@@ -66,3 +66,40 @@ html[data-presentation="on"] .group-editing-context-bar { display: none; }
 .view-isolation-context-bar .context-bar-centre { gap: 8px; align-items: center; }
 .view-isolation-context-bar .context-bar-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; opacity: 0.85; }
 .view-isolation-context-bar .context-bar-status::before { content: "·"; margin-right: 8px; }
+
+/*
+ * 053: the thermal warning banner (components/workplane/ThermalBanner.tsx), page-drawn like the context bars: it spans the Workspace column (the Inspector's 296 px excluded when it is shown),
+ * sits under the Context Bar when one is shown, and gives the stage room so it never covers the 3D view. Amber for Serious, red for Critical. Stays in Presentation Mode (the host decides).
+ */
+html[data-thermal-banner="on"] { --thermal-banner-height: 28px; }
+html[data-thermal-banner="on"] .workplane-stage {
+  margin-top: calc(var(--context-bar-height, 0px) + var(--thermal-banner-height));
+  height: calc(100vh - var(--editor-toolbar-height) - var(--editor-footer-height) - var(--context-bar-height, 0px) - var(--thermal-banner-height));
+}
+.thermal-banner {
+  --banner-bg: #f5a524; --banner-fg: #1c1200;
+  position: fixed;
+  top: calc(var(--editor-toolbar-height) + var(--context-bar-height, 0px));
+  left: 0;
+  right: 0;
+  height: var(--thermal-banner-height, 28px);
+  z-index: 5;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 10px;
+  background: var(--banner-bg);
+  color: var(--banner-fg);
+  font: 12px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  user-select: none;
+}
+.thermal-banner[data-level="critical"] { --banner-bg: #d93025; --banner-fg: #ffffff; }
+html[data-inspector="on"]:not([data-focus-mode="on"]) .thermal-banner { right: 296px; }
+.thermal-banner-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.thermal-banner-button {
+  flex: 0 0 auto; height: 20px; padding: 0 12px; border-radius: 5px; font: inherit; font-weight: 500; cursor: default;
+  border: 1px solid color-mix(in srgb, var(--banner-fg) 70%, transparent); background: transparent; color: var(--banner-fg);
+}
+.thermal-banner-button:hover { background: color-mix(in srgb, var(--banner-fg) 18%, transparent); }

@@ -61,6 +61,7 @@ export const THERMAL_CAPABILITY = "thermal.v1";
  * length and SHA-256 so the host verifies what it received) or `picture.failed`. Nothing of the document changes.
  */
 export const PICTURE_CAPABILITY = "picture.v1";
+export type ThermalBannerLevel = "serious" | "critical";
 export const THERMAL_STATES = ["nominal", "fair", "serious", "critical"] as const;
 export type ThermalState = (typeof THERMAL_STATES)[number];
 /**
@@ -391,7 +392,7 @@ export interface UiActionRequest {
   session: string;
   type: "ui.action";
   protocol: number;
-  payload: { documentId: string; action: "openSettings" | "openDocumentSettings" | "enterPresentation" | "showMeasureTape" | "showMeasureCornerRuler" | "showMeasureProtractor" | "confirmClearMeasurements" | "showSectionView" | "toggleObjectsTab" | "confirmCancelGroupEditing" | "confirmMeshRepair" | "thermalBannerShow"; /** Build 0124 (`confirmMeshRepair`): what a repair would change. */ meshes?: number; objects?: number; /** Build 0125 (`confirmMeshRepair`): why it is offered (absent = "command"); `scanMs` is a diagnostic only. */ source?: "command" | "load"; scanMs?: number };
+  payload: { documentId: string; action: "openSettings" | "openDocumentSettings" | "enterPresentation" | "showMeasureTape" | "showMeasureCornerRuler" | "showMeasureProtractor" | "confirmClearMeasurements" | "showSectionView" | "toggleObjectsTab" | "confirmCancelGroupEditing" | "confirmMeshRepair" | "thermalBannerShow" | "thermalBannerDismiss"; /** Build 0124 (`confirmMeshRepair`): what a repair would change. */ meshes?: number; objects?: number; /** Build 0125 (`confirmMeshRepair`): why it is offered (absent = "command"); `scanMs` is a diagnostic only. */ source?: "command" | "load"; scanMs?: number };
 }
 /** Build 0003 (`ui.v1`): the document's own settings, for its Document Settings window. Sent only while that window is watching. */
 export interface SettingsStateRequest {
@@ -622,6 +623,8 @@ export type HostEvent =
   | { session: string; protocol: number; id: string; type: "menu.highlight"; payload: { documentId: string; menuId: string; key: string | null } }
   /** Prototype (`ribbon.v1`): run this tool, as its ribbon button would. The page checks its own rules first. */
   | { session: string; protocol: number; id: string; type: "ribbon.invoke"; payload: { documentId: string; toolId: string } }
+  /** 053 (`thermal.v1`): the warning banner the host wants shown now (`level` null: none). The page draws exactly this, in the viewport, and keeps no policy of its own. */
+  | { session: string; protocol: number; id: string; type: "thermal.banner"; payload: { level: ThermalBannerLevel | null; text: string } }
   /** 053 (`picture.v1`): capture the current view as a PNG and upload it to `uploadToken`'s endpoint; answered by `picture.captured` or `picture.failed`. */
   | { session: string; protocol: number; id: string; type: "picture.capture"; payload: { documentId: string; requestId: string; transparent: boolean; uploadToken: string } }
   /** 053 (`thermal.v1`): the Mac's thermal state, sent on connect and on every change. An unknown value reads as nominal. */
@@ -859,6 +862,10 @@ export function parseHostEvent(value: unknown): HostEvent | { invalid: string } 
     return isText(documentId) && isText(value.payload.requestId) && typeof value.payload.transparent === "boolean" && isText(value.payload.uploadToken)
       ? { ...base, type: "picture.capture", payload: { documentId, requestId: value.payload.requestId, transparent: value.payload.transparent, uploadToken: value.payload.uploadToken } }
       : { invalid: "picture.capture needs documentId, requestId, transparent and uploadToken" };
+  }
+  if (value.type === "thermal.banner") {
+    const level = value.payload.level === "serious" || value.payload.level === "critical" ? (value.payload.level as ThermalBannerLevel) : null;
+    return { ...base, type: "thermal.banner", payload: { level, text: level && typeof value.payload.text === "string" ? value.payload.text : "" } };
   }
   if (value.type === "thermal.state") {
     const state = (THERMAL_STATES as readonly unknown[]).includes(value.payload.state) ? (value.payload.state as ThermalState) : "nominal";

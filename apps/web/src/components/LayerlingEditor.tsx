@@ -222,6 +222,7 @@ import { carryShapePivot, heightPatchKeepingBase, pivotAfterJoin, shapePivotFrom
 import { createLocalId } from "@/lib/localIds";
 import { GroupEditingContextBar } from "@/components/workplane/GroupEditingContextBar";
 import { ViewIsolationContextBar } from "@/components/workplane/ViewIsolationContextBar";
+import { ThermalBanner } from "@/components/workplane/ThermalBanner";
 import { afterCommit as isolationAfterCommit, applySidebarFocus, applySidebarSelection, beginGroupEditing as beginIsolationGroupEditing, createViewIsolation, recordHistoryTarget, restoreFromHistory, setEnabled as setIsolationEnabled, setIsolationOpacity, setIsolationReferences, type ViewIsolationState } from "@/lib/viewIsolation";
 import { resolveIsolationView, type IsolationView } from "@/lib/isolationView";
 import { groupDisplayStatus, setPartColorDocumentStore } from "@/components/workplane/viewportShapeObjects";
@@ -23903,6 +23904,7 @@ export function LayerlingEditor({
           onCancel={requestCancelWholeSession}
         />
       ) : null}
+      {nativeDocument ? <ThermalBanner /> : null}
       {viewIsolationBarShown ? (
         <ViewIsolationContextBar
           state={viewIsolation.settings}
