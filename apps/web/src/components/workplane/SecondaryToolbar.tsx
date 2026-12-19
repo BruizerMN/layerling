@@ -49,7 +49,7 @@ import { publishUiState, requestHostAction, subscribeNativeUiEvents } from "@/li
 import { buildNativeShapesCatalog, nativeShapeIdFromTool } from "@/lib/host/nativeShapes";
 import { RECENT_SHAPES_EVENT, readRecentShapes } from "@/lib/shapeLibrarySections";
 import { getShapeColors, subscribeToShapeColors } from "@/lib/shapeColors";
-import { isHandPersistent, setHandEnabled, setHandPersistent, useHandPersistent, useHandSpaceKey } from "@/lib/handTool";
+import { endHandTemporary, isHandPersistent, setHandEnabled, setHandPersistent, useHandPersistent, useHandSpaceKey } from "@/lib/handTool";
 import { nativeRibbonActive, onNativeRibbonInvoke, publishRibbonState, useNativeRibbonActiveSubscribe, type RibbonToolState } from "@/lib/host/nativeRibbon";
 import { commitPendingInspectorEdit } from "@/lib/inspectorPendingEdit";
 
@@ -1019,6 +1019,8 @@ export function SecondaryToolbar({
   }, [nativeChrome, toolbarMode, historyViewActive, focusMode, ribbonPinned, inspectorVisible, textFocus, presentationActive, presentationStandby, sketchCanUndo, sketchCanRedo, sketchHasSelection, sketchHasClipboard, canUndo, canRedo, canModifySelection, canSelectSameColour, hasSelection, hasClipboard, canHistoryView, hiddenShapeCount, selectionHidden, outlinerOpen, noteCount, notesVisible, overhangsVisible, overhangAngle, editingChain, groupEditing]);
   const nativeCommandRef = useRef<(command: string, value?: CommandValue) => void>(() => undefined);
   nativeCommandRef.current = (command, value) => {
+    // 053: a host command (menu, sheet or popover) may have swallowed the Space key up: the temporary Hand ends with it.
+    endHandTemporary();
     // Build 0099: the host's Measure popover closed (any reason, Presentation Mode too): the page puts every measuring operation down, existing measurements untouched.
     if (command === "measure.popoverClosed") { setMeasurePopoverOpen(false); runViewCommand("measure.end"); return; }
     // Build 0103: the host's Section View popover closed (any reason): an armed Section Measure is put down; the CUT stays (dismissing the controls never deactivates it). Detached: Escape is the
@@ -1725,6 +1727,7 @@ export function SecondaryToolbar({
   }, [nativeRibbonKey]);
   const nativeInvokeRef = useRef<(toolId: string) => void>(() => undefined);
   nativeInvokeRef.current = (toolId) => {
+    endHandTemporary();
     // Build 0061: a shape picked in the native Shapes popover goes through the web chooser's own handler (click-to-place, defaults, recently used, undo, special shapes).
     const shapeId = nativeShapeIdFromTool(toolId);
     if (shapeId) {

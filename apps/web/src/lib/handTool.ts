@@ -37,6 +37,8 @@ function setHandTemporary(value: boolean) {
   temporary = value;
   apply();
 }
+/** The Space gesture ends (a host menu command or tool arrived, a sheet or popover may have eaten the key up). The persistent Hand is not touched. */
+export function endHandTemporary() { setHandTemporary(false); }
 /** Whether the Hand may exist at all (a native document in the 3D editor, not Presentation Mode or the history view); turning it off puts both ways down. */
 export function setHandEnabled(value: boolean) {
   if (enabled === value) return;

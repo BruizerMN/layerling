@@ -106,3 +106,65 @@ describe("Space is a temporary Hand", () => {
     expect(isHandActive()).toBe(false);
   });
 });
+
+describe("053: Hand state transitions cannot leave it stuck", () => {
+  it("nothing is on by default, and a Hand left on in one document does not carry to the next (cursor attribute included)", async () => {
+    await open();
+    expect(isHandActive()).toBe(false);
+    expect(document.documentElement.dataset.hand).toBeUndefined();
+    app.send("ribbon.invoke", { toolId: "hand" });
+    await app.settle(300);
+    expect(document.documentElement.dataset.hand).toBe("on");
+    app.close();
+    resetHandTool();
+    await open();
+    expect(document.documentElement.dataset.hand).toBeUndefined();
+    expect(isHandActive()).toBe(false);
+  });
+  it("Space then Esc: the Hand ends with the key up; Space while the persistent Hand toggles: both clear independently", async () => {
+    await open();
+    space("keydown");
+    esc();
+    space("keyup");
+    expect(isHandActive()).toBe(false);
+    app.send("ribbon.invoke", { toolId: "hand" });
+    await app.settle(300);
+    space("keydown");
+    app.send("ribbon.invoke", { toolId: "hand" });
+    await app.settle(300);
+    expect(isHandPersistent()).toBe(false);
+    space("keyup");
+    expect(isHandActive()).toBe(false);
+    expect(document.documentElement.dataset.hand).toBeUndefined();
+  });
+  it("a lost key up is cleared by window blur, by the page being hidden, and by a host command or tool arriving", async () => {
+    await open();
+    space("keydown");
+    window.dispatchEvent(new Event("blur"));
+    expect(isHandActive()).toBe(false);
+    space("keydown");
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    expect(isHandActive()).toBe(false);
+    space("keydown");
+    app.command("edit.deselectAll");
+    await app.settle(300);
+    expect(isHandActive()).toBe(false);
+    space("keydown");
+    app.send("ribbon.invoke", { toolId: "duplicate" });
+    await app.settle(300);
+    expect(isHandActive()).toBe(false);
+  });
+  it("sketch mode puts both ways down", async () => {
+    await open();
+    app.send("ribbon.invoke", { toolId: "hand" });
+    await app.settle(300);
+    app.command("mode.sketch");
+    await app.settle(700);
+    expect(isHandActive()).toBe(false);
+    expect(document.documentElement.dataset.hand).toBeUndefined();
+    space("keydown");
+    expect(isHandActive()).toBe(false);
+  });
+});
