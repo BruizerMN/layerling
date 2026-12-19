@@ -6,7 +6,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { App, box } from "./harness";
 import type { DocumentState } from "@/lib/document/store";
 import type { WorkplaneShape } from "@/types/layerling";
-import { readFileSync } from "node:fs";
+import manifoldModule from "manifold-3d";
+import { beforeAll } from "vitest";
+import { buildGroupedShapeFromSelection } from "@/lib/editorBooleans";
+import { rememberManifoldRuntime } from "@/lib/manifoldHandle";
 
 let app: App;
 afterEach(() => app?.close());
@@ -148,11 +151,19 @@ describe("Copy Position / Paste Position", () => {
 });
 
 describe("Paste in Place inside Group Editing", () => {
+  beforeAll(async () => {
+    App.mcp = true;
+    const runtime = await manifoldModule();
+    runtime.setup();
+    rememberManifoldRuntime(runtime);
+  });
   it("lands at the same DOCUMENT coordinates and joins the open group; Done keeps it", async () => {
-    const bytes = new Uint8Array(readFileSync(`${process.env.HOME}/Documents/HundchenResearch/build-0202/fixtures/13-same-colour.hly`));
-    app = await App.openBytes(bytes);
-    app.send("ribbon.native", { enabled: true });
-    await app.settle(700);
+    // A group built here (no fixture file: this also runs where the Mac's fixture folder does not exist): two parts, group at its own place, so the parts are group-local until it is opened.
+    const built = await buildGroupedShapeFromSelection([
+      box("Frame red", { x: 15, z: 450, color: "#d41721", width: 24, depth: 24, height: 16 } as never),
+      box("Frame blue", { x: 45, z: 450, color: "#0098c7", width: 24, depth: 24, height: 16 } as never),
+    ], 100_000, { keepNestedGroups: true });
+    await open([{ ...built.group!, id: "G", name: "Frame" } as WorkplaneShape]);
     const frame = shapeNamed("Frame")[0];
     app.send("objects.invoke", { op: "openGroup", args: { rootId: frame.id, indices: [] } });
     await app.settle(1500);
