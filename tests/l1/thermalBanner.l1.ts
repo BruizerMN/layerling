@@ -63,7 +63,7 @@ describe("the thermal banner", () => {
     expect(actions("thermalBannerDismiss")).toHaveLength(0);
   });
 
-  it("follows the viewport's width: the Inspector's column is left out when it is shown, and the banner sits under a Context Bar", async () => {
+  it("follows the viewport's width: the Inspector's column is left out when it is shown, and the banner is always topmost and the Context Bar sits below it", async () => {
     await open();
     style = document.createElement("style");
     style.textContent = readFileSync(path.join(__dirname, "../../apps/web/src/app/groupEditingBar.css"), "utf8");
@@ -74,7 +74,20 @@ describe("the thermal banner", () => {
     expect(getComputedStyle(banner()!).right).toBe("0px");
     document.documentElement.dataset.inspector = "on";
     expect(getComputedStyle(banner()!).right).toBe("296px");
-    expect(getComputedStyle(banner()!).top).toContain("--context-bar-height");
     expect(getComputedStyle(banner()!).position).toBe("fixed");
+    // Always the topmost bar: its offset is the toolbar's alone, with or without a Context Bar (entering or leaving Group Editing / Isolation never moves it).
+    expect(getComputedStyle(banner()!).top).toBe("var(--editor-toolbar-height)");
+    document.documentElement.dataset.contextBar = "on";
+    expect(getComputedStyle(banner()!).top).toBe("var(--editor-toolbar-height)");
+    // The Context Bar sits below the banner while it shows, and back up when it does not.
+    const bar = document.createElement("div");
+    bar.className = "group-editing-context-bar";
+    document.body.append(bar);
+    expect(getComputedStyle(bar).top).toContain("--thermal-banner-height");
+    app.send("thermal.banner", { level: null, text: "" });
+    await app.settle(300);
+    expect(getComputedStyle(bar).top).toBe("var(--editor-toolbar-height)");
+    bar.remove();
+    delete document.documentElement.dataset.contextBar;
   });
 });

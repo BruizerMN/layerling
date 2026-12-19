@@ -69,7 +69,7 @@ html[data-presentation="on"] .group-editing-context-bar { display: none; }
 
 /*
  * 053: the thermal warning banner (components/workplane/ThermalBanner.tsx), page-drawn like the context bars: it spans the Workspace column (the Inspector's 296 px excluded when it is shown),
- * sits under the Context Bar when one is shown, and gives the stage room so it never covers the 3D view. Amber for Serious, red for Critical. Stays in Presentation Mode (the host decides).
+ * is always the topmost bar, directly under the toolbar, whatever editing mode is on (the thermal condition is independent of it): a Context Bar moves down by its height while it shows, and gives the stage room so it never covers the 3D view. Amber for Serious, red for Critical. Stays in Presentation Mode (the host decides).
  */
 html[data-thermal-banner="on"] { --thermal-banner-height: 28px; }
 html[data-thermal-banner="on"] .workplane-stage {
@@ -79,7 +79,7 @@ html[data-thermal-banner="on"] .workplane-stage {
 .thermal-banner {
   --banner-bg: #f5a524; --banner-fg: #1c1200;
   position: fixed;
-  top: calc(var(--editor-toolbar-height) + var(--context-bar-height, 0px));
+  top: var(--editor-toolbar-height);
   left: 0;
   right: 0;
   height: var(--thermal-banner-height, 28px);
@@ -103,3 +103,4 @@ html[data-inspector="on"]:not([data-focus-mode="on"]) .thermal-banner { right: 2
   border: 1px solid color-mix(in srgb, var(--banner-fg) 70%, transparent); background: transparent; color: var(--banner-fg);
 }
 .thermal-banner-button:hover { background: color-mix(in srgb, var(--banner-fg) 18%, transparent); }
+html[data-thermal-banner="on"] .group-editing-context-bar { top: calc(var(--editor-toolbar-height) + var(--thermal-banner-height)); }
