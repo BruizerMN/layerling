@@ -6216,9 +6216,9 @@ export function WorkplaneViewport({
     const value = parseMeasurementInput(edit.value);
     if (Number.isFinite(value)) {
       const pivot = pivotVector(rotationPivotRef.current);
+      const turnAxis = selectedIdsRef.current.length === 1 ? rotationTurnAxis(shapesRef.current, selectedIdsRef.current, placementWorkplaneRef.current, edit.handleKey) : null;
       // One change for all bodies, as for a typed size (#259), or each update would start from the shapes as they were.
       onInteractionActiveChange?.(true);
-      const turnAxis = selectedIdsRef.current.length === 1 ? rotationTurnAxis(shapesRef.current, selectedIdsRef.current, placementWorkplaneRef.current, edit.handleKey) : null;
       selectedIdsRef.current.forEach((id) => {
         const shape = shapesRef.current.find((entry) => entry.id === id);
         if (shape && turnAxis) {

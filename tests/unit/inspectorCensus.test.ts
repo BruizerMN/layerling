@@ -136,7 +136,7 @@ async function nativeText(state: State): Promise<string> {
   const editor = new FakeEditor([state.shape], [state.shape.id]);
   Object.assign(editor, {
     canOpenGroup: () => Boolean(state.shape.groupedShapes), openGroup: noop, canSeparateParts: () => Boolean(state.shape.groupedShapes), separateParts: noop,
-    setProportionLock: noop, setPositionAtEdge: noop, editSketch: noop, setHullKeepHoles: noop, card: () => ({ status: "applied" }),
+    setProportionLock: noop, setPositionAtEdge: noop, getRotationFrame: () => "global", setRotationFrame: noop, editSketch: noop, setHullKeepHoles: noop, card: () => ({ status: "applied" }),
     surfaceTools: () => ({ facePicking: false, facesShown: false, pickedFaces: null, regionDrawing: false, drawnRegion: null, onFacePick: noop, onRegionDraw: noop }),
     ...state.env,
   });
