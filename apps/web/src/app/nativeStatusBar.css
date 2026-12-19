@@ -310,7 +310,7 @@ html[data-presentation="on"][data-native-chrome="on"][data-inspector="on"] .work
 
 /* 053: the thermal icon (thermal.v1). The same 20 x 20 box for all four states; only the paint changes. Nominal is subdued, Fair is the footer's normal foreground, Serious amber, Critical red. */
 .native-thermal { flex: 0 0 auto; }
-.native-thermal[data-thermal="nominal"] { color: var(--muted-strong, #8a8a8a); opacity: 0.6; }
+.native-thermal[data-thermal="nominal"] { color: inherit; opacity: 0.55; }
 .native-thermal[data-thermal="fair"] { color: inherit; }
 .native-thermal[data-thermal="serious"] { color: #b36b00; }
 .native-thermal[data-thermal="critical"] { color: #d93025; }
