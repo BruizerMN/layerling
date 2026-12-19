@@ -95,6 +95,34 @@ export function writeSavedViews(projectId: string | null | undefined, views: Sav
 }
 
 /**
+ * 0.5.4 Custom Home View: the view THIS design's Home goes back to, when the person set one ("Set as Home View"). Kept per design like the saved views (beside it in a saved file as
+ * `editor.homeView`, in memory under the transient id in a native document), and a real change to the document (it is part of what a save writes), never in the undo history.
+ * Projection-neutral like the start view: Home keeps the projection the person has.
+ */
+const HOME_VIEW_STORAGE_PREFIX = "layerling.homeView.";
+
+export function readHomeView(projectId: string | null | undefined): DesignView | null {
+  if (!projectId) return null;
+  try {
+    const stored = projectStorage(projectId).getItem(HOME_VIEW_STORAGE_PREFIX + projectId);
+    return stored ? normalizeDesignView(JSON.parse(stored)) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeHomeView(projectId: string | null | undefined, view: DesignView | null) {
+  if (!projectId) return;
+  try {
+    const kept = normalizeDesignView(view);
+    if (kept) projectStorage(projectId).setItem(HOME_VIEW_STORAGE_PREFIX + projectId, JSON.stringify(kept));
+    else projectStorage(projectId).removeItem(HOME_VIEW_STORAGE_PREFIX + projectId);
+  } catch {
+    // Without storage the design simply has no home view of its own.
+  }
+}
+
+/**
  * The view a new design opens in and Home goes back to, when the user chose one (#853). It is kept
  * per browser, like whether the editor starts in perspective, so the projection is not part of it:
  * the view is kept as the normal camera would see it.

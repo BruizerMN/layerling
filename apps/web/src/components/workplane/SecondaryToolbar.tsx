@@ -45,6 +45,7 @@ import type { ShapeAsset, SketchOperation, WorkplaneWorkspaceSettings } from "@/
 import { TopPanel } from "./TopActionPanel";
 import { useToolbarCollapse } from "./useToolbarCollapse";
 import { createHoverOpener, type HoverOpener } from "@/lib/hoverOpen";
+import { subscribeDesignHome, hasDesignHome } from "@/lib/designHome";
 import { publishUiState, requestHostAction, subscribeNativeUiEvents } from "@/lib/host/nativeUi";
 import { buildNativeShapesCatalog, nativeShapeIdFromTool } from "@/lib/host/nativeShapes";
 import { RECENT_SHAPES_EVENT, readRecentShapes } from "@/lib/shapeLibrarySections";
@@ -415,6 +416,7 @@ export function SecondaryToolbar({
   onSplit,
   onPaste,
   onPasteInPlace,
+  onPasteToLocation,
   onRedo,
   onSnap,
   onShowHidden,
@@ -642,6 +644,8 @@ export function SecondaryToolbar({
   onPaste: () => void;
   /** 0.5.4: Paste in Place (the Edit menu): the copies at their original stored position. */
   onPasteInPlace?: () => void;
+  /** 0.5.4: Paste to Location… (the Edit menu): asks the page for the sheet's figures; the host's sheet answers with `paste.location`. */
+  onPasteToLocation?: () => void;
   onRedo: () => void;
   onSnap: () => void;
   onShowHidden: () => void;
@@ -997,6 +1001,7 @@ export function SecondaryToolbar({
       for (const name of events) document.removeEventListener(name, later, true);
     };
   }, [nativeChrome]);
+  const hasCustomHome = useSyncExternalStore(subscribeDesignHome, hasDesignHome, () => false);
   useEffect(() => {
     if (!nativeChrome) return;
     const sketching = toolbarMode === "sketch";
@@ -1015,11 +1020,11 @@ export function SecondaryToolbar({
         ? { undo: sketchCanUndo, redo: sketchCanRedo, cut: false, copy: sketchHasSelection, paste: sketchHasClipboard, duplicate: sketchHasSelection, delete: sketchHasSelection, history: false, historyActive: false, sameColour: false, sameColourLocked: false }
         : { undo: canUndo, redo: canRedo, cut: canModifySelection, copy: hasSelection, paste: hasClipboard, duplicate: hasSelection, delete: canModifySelection, history: canHistoryView, historyActive: historyViewActive, sameColour: Boolean(canSelectSameColour), sameColourLocked: Boolean(canSelectSameColour) },
       // View: the Visibility group's commands (objects only exist in 3D).
-      view: sketching ? null : { groupEditing, hiddenCount: hiddenShapeCount, selectionHidden, hasSelection, outlinerOpen, noteCount, notesVisible, overhangsVisible, overhangAngle },
+      view: sketching ? null : { groupEditing, hasCustomHome, hiddenCount: hiddenShapeCount, selectionHidden, hasSelection, outlinerOpen, noteCount, notesVisible, overhangsVisible, overhangAngle },
       // File: the File group's commands (3D only, as the ribbon group was).
       file: sketching ? null : { import: !historyViewActive, export: true, attachments: true, insertDesigns: !historyViewActive && !presentationActive },
     });
-  }, [nativeChrome, toolbarMode, historyViewActive, focusMode, ribbonPinned, inspectorVisible, textFocus, presentationActive, presentationStandby, sketchCanUndo, sketchCanRedo, sketchHasSelection, sketchHasClipboard, canUndo, canRedo, canModifySelection, canSelectSameColour, hasSelection, hasClipboard, canHistoryView, hiddenShapeCount, selectionHidden, outlinerOpen, noteCount, notesVisible, overhangsVisible, overhangAngle, editingChain, groupEditing]);
+  }, [nativeChrome, toolbarMode, historyViewActive, focusMode, ribbonPinned, inspectorVisible, textFocus, presentationActive, presentationStandby, sketchCanUndo, sketchCanRedo, sketchHasSelection, sketchHasClipboard, canUndo, canRedo, canModifySelection, canSelectSameColour, hasSelection, hasClipboard, canHistoryView, hasCustomHome, hiddenShapeCount, selectionHidden, outlinerOpen, noteCount, notesVisible, overhangsVisible, overhangAngle, editingChain, groupEditing]);
   const nativeCommandRef = useRef<(command: string, value?: CommandValue) => void>(() => undefined);
   nativeCommandRef.current = (command, value) => {
     // 053: a host command (menu, sheet or popover) may have swallowed the Space key up: the temporary Hand ends with it.
@@ -1055,6 +1060,9 @@ export function SecondaryToolbar({
       case "edit.copy": toolbarMode === "sketch" ? onSketchCopy() : onCopy(); break;
       case "edit.paste": toolbarMode === "sketch" ? onSketchPaste() : onPaste(); break;
       case "edit.pasteInPlace": if (toolbarMode !== "sketch") onPasteInPlace?.(); break;
+      case "edit.pasteToLocation": if (toolbarMode !== "sketch") onPasteToLocation?.(); break;
+      case "view.setHome": if (toolbarMode !== "sketch") window.layerlingHomeView?.({ set: true }); break;
+      case "view.resetHome": if (toolbarMode !== "sketch") window.layerlingHomeView?.({ reset: true }); break;
       case "edit.duplicate": toolbarMode === "sketch" ? onSketchDuplicate() : onDuplicate(); break;
       case "edit.delete": toolbarMode === "sketch" ? onSketchDelete() : onDelete(); break;
       case "edit.deselectAll": if (toolbarMode !== "sketch") onClearSelection?.(); break;

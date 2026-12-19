@@ -13,7 +13,7 @@ import { DEFAULT_SNAP_GRID, DEFAULT_WORKPLANE_WORKSPACE, readWorkspaceDefault } 
 import { seedStartCornerRuler, writeCornerRulers } from "@/lib/cornerRulerStore";
 import { readAppPrefs, type AppPrefs } from "@/lib/appPrefs";
 import { effectiveWorkspace } from "@/lib/settingsScope";
-import { writeDesignView, writeSavedViews } from "@/lib/designView";
+import { writeDesignView, writeHomeView, writeSavedViews } from "@/lib/designView";
 import { writeTape } from "@/lib/tapeStore";
 import type { GridSize, ProjectAsset, ProjectAttachment, WorkplaneNote, WorkplaneShape, WorkplaneWorkspaceSettings } from "@/types/layerling";
 
@@ -183,6 +183,7 @@ async function openFileDocument(
   // Per-document editor state: in memory under the transient id (transientProject.ts).
   writeDesignView(runtimeProjectId, restored.view ?? null);
   writeSavedViews(runtimeProjectId, restored.savedViews ?? null);
+  writeHomeView(runtimeProjectId, restored.homeView ?? null);
   writeCornerRulers(runtimeProjectId, restored.cornerRulers ?? null);
   writeTape(runtimeProjectId, restored.tapeMeasurements ?? null);
 

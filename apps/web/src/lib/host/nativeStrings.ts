@@ -14,3 +14,7 @@ export const NATIVE_THERMAL_LABELS = {
   serious: "Thermal state: Serious. Your Mac is hot and may be slowing Hundchen Layers down.",
   critical: "Thermal state: Critical. Your Mac is very hot and Hundchen Layers may be much slower.",
 } as const;
+
+/** 0.5.4: the notices after Set as Home View / Reset Home View (native chrome, English like the rest of this file). */
+export const NATIVE_HOME_VIEW_SET = "Home View set for this design";
+export const NATIVE_HOME_VIEW_RESET = "Home View reset";

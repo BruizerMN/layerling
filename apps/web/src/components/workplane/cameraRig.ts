@@ -1,3 +1,4 @@
+import { homeViewFor } from "@/lib/designHome";
 import * as THREE from "three";
 import type { ThreeState } from "@/components/workplane/ViewportOverlays";
 import { orthographicFramingZoom, perspectiveFramingDistance } from "@/lib/cameraFraming";
@@ -101,7 +102,7 @@ export function startViewOf(state: CameraRig): DesignView {
 export function resetCamera(state: CameraRig) {
   state.cameraTurn = null;
   state.focusReach = null;
-  const start = readStartView();
+  const start = homeViewFor();
   const home = start ? new THREE.Vector3().fromArray(start.position) : CAMERA_HOME;
   const target = start ? new THREE.Vector3().fromArray(start.target) : CAMERA_TARGET;
   if (start) state.camera.up.fromArray(start.up);

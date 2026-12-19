@@ -109,7 +109,7 @@ import { VIEW_COMMANDS } from "@/lib/viewCommands";
 import INSPECTOR_REGISTRY from "@/lib/host/inspector-protocol.v1.json";
 import { isValueCommand, validateCommandValue, type CommandValue } from "@/lib/commandValues";
 
-export const UI_COMMANDS = ["repair.openMeshes", "meshRepair.confirmed", "mode.geometry", "mode.sketch", "focusMode.toggle", "ribbonPin.toggle", "search", "guide", "whatsNew", "shortcuts", "interactiveHelp", "inspector.toggle", "edit.undo", "edit.redo", "edit.history", "edit.cut", "edit.copy", "edit.paste", "edit.pasteInPlace", "edit.duplicate", "edit.delete", "edit.deselectAll", "edit.selectSameColour", "edit.selectSameColourIncludingLocked", "view.objectList", "view.hideSelected", "view.unhideAll", "view.hideOthers", "view.visualGroupsOnly", "view.notes", "view.overhangs", "file.import", "file.export", "file.attachments", "presentation.enter", "presentation.exit", "presentation.standby", "settings.saveStartView", "settings.resetStartView", "settings.makeFitTest", ...VIEW_COMMANDS] as const;
+export const UI_COMMANDS = ["repair.openMeshes", "meshRepair.confirmed", "mode.geometry", "mode.sketch", "focusMode.toggle", "ribbonPin.toggle", "search", "guide", "whatsNew", "shortcuts", "interactiveHelp", "inspector.toggle", "edit.undo", "edit.redo", "edit.history", "edit.cut", "edit.copy", "edit.paste", "edit.pasteInPlace", "edit.pasteToLocation", "view.setHome", "view.resetHome", "edit.duplicate", "edit.delete", "edit.deselectAll", "edit.selectSameColour", "edit.selectSameColourIncludingLocked", "view.objectList", "view.hideSelected", "view.unhideAll", "view.hideOthers", "view.visualGroupsOnly", "view.notes", "view.overhangs", "file.import", "file.export", "file.attachments", "presentation.enter", "presentation.exit", "presentation.standby", "settings.saveStartView", "settings.resetStartView", "settings.makeFitTest", ...VIEW_COMMANDS] as const;
 export type UiCommand = (typeof UI_COMMANDS)[number];
 /** The first protocol version that carries the document messages. */
 export const DOCUMENT_PROTOCOL_MIN = 2;
@@ -392,7 +392,7 @@ export interface UiActionRequest {
   session: string;
   type: "ui.action";
   protocol: number;
-  payload: { documentId: string; action: "openSettings" | "openDocumentSettings" | "enterPresentation" | "showMeasureTape" | "showMeasureCornerRuler" | "showMeasureProtractor" | "confirmClearMeasurements" | "showSectionView" | "toggleObjectsTab" | "confirmCancelGroupEditing" | "confirmMeshRepair" | "thermalBannerShow" | "thermalBannerDismiss"; /** Build 0124 (`confirmMeshRepair`): what a repair would change. */ meshes?: number; objects?: number; /** Build 0125 (`confirmMeshRepair`): why it is offered (absent = "command"); `scanMs` is a diagnostic only. */ source?: "command" | "load"; scanMs?: number };
+  payload: { documentId: string; action: "openSettings" | "openDocumentSettings" | "enterPresentation" | "showMeasureTape" | "showMeasureCornerRuler" | "showMeasureProtractor" | "confirmClearMeasurements" | "showSectionView" | "toggleObjectsTab" | "confirmCancelGroupEditing" | "confirmMeshRepair" | "thermalBannerShow" | "thermalBannerDismiss" | "pasteToLocationPrompt" | "pasteToLocationRefused"; /** 0.5.4 (`pasteToLocationPrompt`): the sheet's fields as the Inspector shows them (document units), how many objects, and the convention (`from`); (`pasteToLocationRefused`): why the typed fields were not used. */ fields?: { x: string; y: string; z: string }; count?: number; from?: "centre" | "edge"; message?: string; /** Build 0124 (`confirmMeshRepair`): what a repair would change. */ meshes?: number; objects?: number; /** Build 0125 (`confirmMeshRepair`): why it is offered (absent = "command"); `scanMs` is a diagnostic only. */ source?: "command" | "load"; scanMs?: number };
 }
 /** Build 0003 (`ui.v1`): the document's own settings, for its Document Settings window. Sent only while that window is watching. */
 export interface SettingsStateRequest {
@@ -623,6 +623,8 @@ export type HostEvent =
   | { session: string; protocol: number; id: string; type: "menu.highlight"; payload: { documentId: string; menuId: string; key: string | null } }
   /** Prototype (`ribbon.v1`): run this tool, as its ribbon button would. The page checks its own rules first. */
   | { session: string; protocol: number; id: string; type: "ribbon.invoke"; payload: { documentId: string; toolId: string } }
+  /** 0.5.4 (`ui.v1`): the Paste to Location sheet was confirmed: the three fields exactly as typed (text; the page reads them with the Inspector's own number entry). */
+  | { session: string; protocol: number; id: string; type: "paste.location"; payload: { documentId: string; x: string; y: string; z: string } }
   /** 053 (`thermal.v1`): the warning banner the host wants shown now (`level` null: none). The page draws exactly this, in the viewport, and keeps no policy of its own. */
   | { session: string; protocol: number; id: string; type: "thermal.banner"; payload: { level: ThermalBannerLevel | null; text: string } }
   /** 053 (`picture.v1`): capture the current view as a PNG and upload it to `uploadToken`'s endpoint; answered by `picture.captured` or `picture.failed`. */
@@ -862,6 +864,12 @@ export function parseHostEvent(value: unknown): HostEvent | { invalid: string } 
     return isText(documentId) && isText(value.payload.requestId) && typeof value.payload.transparent === "boolean" && isText(value.payload.uploadToken)
       ? { ...base, type: "picture.capture", payload: { documentId, requestId: value.payload.requestId, transparent: value.payload.transparent, uploadToken: value.payload.uploadToken } }
       : { invalid: "picture.capture needs documentId, requestId, transparent and uploadToken" };
+  }
+  if (value.type === "paste.location") {
+    const field = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 64;
+    return isText(documentId) && field(value.payload.x) && field(value.payload.y) && field(value.payload.z)
+      ? { ...base, type: "paste.location", payload: { documentId, x: value.payload.x, y: value.payload.y, z: value.payload.z } }
+      : { invalid: "paste.location needs documentId and the x, y and z fields as short text" };
   }
   if (value.type === "thermal.banner") {
     const level = value.payload.level === "serious" || value.payload.level === "critical" ? (value.payload.level as ThermalBannerLevel) : null;

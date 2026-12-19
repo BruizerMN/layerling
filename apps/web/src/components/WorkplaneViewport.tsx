@@ -98,6 +98,8 @@ import { displayYTurn, insideZ } from "@/lib/displayAxes";
 import { boundsInsideRect, marqueeMode } from "@/lib/marqueeSelection";
 import { slicerLeftTurn } from "@/lib/cameraMouseButtons";
 import { handPanPress, isHandActive } from "@/lib/handTool";
+import { bindDesignHome, resetDesignHome, setDesignHome, hasDesignHome } from "@/lib/designHome";
+import { NATIVE_HOME_VIEW_RESET, NATIVE_HOME_VIEW_SET } from "@/lib/host/nativeStrings";
 import { useSpaceMouse } from "@/components/workplane/useSpaceMouse";
 import { canBeginShapeDrag, handleDimensionLimit, heightHandleLimit, typedDimensionLimit, DEFAULT_SNAP_GRID, effectiveViewSettings, normalizeSnapGrid, normalizeWorkspaceSettings, readWorkspaceDefault, saveShapeDefaultsForNewDesigns, saveWorkspaceDefault, customSnapGridLabel, snapGridForShortcut, snapGridForUnits, snapGridOptions, snapGridStep as snapStep, workplaneSettingsFingerprint, workspaceForUnits, workspaceHydrationSyncDecision, zoomDistanceScale, ZOOM_STEP_IN, ZOOM_STEP_OUT } from "@/lib/workplaneSettings";
 import { withShapeDefaults } from "@/lib/shapeDefaults";
@@ -562,6 +564,7 @@ declare global {
     layerlingCaptureCanvasAsync?: () => Promise<string>;
     layerlingPictureColours?: () => { pending: number; failed: number };
     layerlingCaptureView?: (face?: LayerlingMcpViewFace) => Promise<string> | string;
+    layerlingHomeView?: (request?: { set?: boolean; reset?: boolean }) => { custom: boolean };
     layerlingCaptureImage?: (options?: { plate?: boolean; transparent?: boolean; scale?: number; /** 053: told the size and the scale actually used (the 4096 px cap can lower it). */ report?: (info: { width: number; height: number; scale: number }) => void }) => string;
     /** The section view for MCP: applies what is given, returns the settings it ends on and the plane's range. */
     layerlingSectionView?: (patch: Partial<SectionPlaneSettings> & { center?: boolean; cutFace?: SectionCutFace }) => { settings: SectionPlaneSettings; bounds: { min: number; max: number; center: number }; cutFace: SectionCutFace };
@@ -3913,6 +3916,28 @@ export function WorkplaneViewport({
     return () => {
       delete window.layerlingFramePlates;
     };
+  }, []);
+
+  // 0.5.4 Custom Home View: this design's Home (View > Set as Home View / Reset Home View). The camera as it is now, projection-neutral like the start view.
+  useEffect(() => {
+    bindDesignHome(projectIdRef.current ?? null);
+    window.layerlingHomeView = (request = {}) => {
+      const state = threeRef.current;
+      if (request.set) {
+        if (!state || !setDesignHome(startViewOf(state))) throw new Error("The view is not ready yet");
+        onNotice?.(NATIVE_HOME_VIEW_SET);
+      }
+      if (request.reset) {
+        resetDesignHome();
+        onNotice?.(NATIVE_HOME_VIEW_RESET);
+      }
+      return { custom: hasDesignHome() };
+    };
+    return () => {
+      delete window.layerlingHomeView;
+      bindDesignHome(null);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // The same keys for MCP (layerling_saved_view), through the functions the keys use.

@@ -24,7 +24,7 @@ import { bodyLocked, firstHeldGroupOnPath, groupHeld, holdsShapeLock, shapeLockB
 import { ObjectListPanel } from "@/components/workplane/ObjectListPanel";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { readDesignView, readSavedViews, SAVED_VIEW_KEYS } from "@/lib/designView";
+import { readDesignView, readHomeView, readSavedViews, SAVED_VIEW_KEYS } from "@/lib/designView";
 import { readCornerRulers } from "@/lib/cornerRulerStore";
 import { readTape } from "@/lib/tapeStore";
 import { DocumentRevisionTracker, documentSignature, summarizeShapes, type RevisionState } from "@/lib/host/documentRevision";
@@ -288,6 +288,9 @@ import { addFileBackup, allowBackupFolder, fileBackupsOfDesign, listFileBackups,
 import { backupFileBeforeOverwrite, takeEditorBackupReminder } from "@/components/workplane/fileBackupEditor";
 import { isHandPersistent, setHandPersistent } from "@/lib/handTool";
 import { pickSameColour } from "@/lib/sameColour";
+import { referenceOfPasted, readFields, shownFields, translationBetween } from "@/lib/pastePlacement";
+import { onNativePasteLocation } from "@/lib/host/nativePasteLocation";
+import type { PositionXyz } from "@/lib/positionText";
 import { nativeSelectedSameColour } from "@/lib/host/nativeStrings";
 import { clipboardShape, displayShapeName, hasOwnShapeName, renamedShapeName, iconTagAsset, qrCodeAsset, makeShapeFromAsset, nameTagAsset, sbcBoardAsset, shapeAssetLabel, toolbarShapeAssets } from "@/lib/shapeCatalog";
 import { storeRecentShape } from "@/lib/shapeLibrarySections";
@@ -668,6 +671,9 @@ function readSharedClipboard(): ClipboardPayload<WorkplaneShape> | null {
     return null;
   }
 }
+
+/** The Inspector's "Position from" preference (centre or edge), as the card stores it. */
+const positionAtEdgeNow = (): boolean => readInspectorCards(typeof window === "undefined" ? null : window.localStorage)["positionAtEdge"] ?? false;
 
 async function readSystemClipboard(): Promise<ClipboardPayload<WorkplaneShape> | null> {
   if (typeof navigator === "undefined" || !navigator.clipboard?.readText) {
@@ -3502,7 +3508,7 @@ export function LayerlingEditor({
   // Ctrl+V waits for the browser's paste event (#1548): the press it belongs to, and the one still waiting for it.
   const pasteKeyPressRef = useRef(0);
   const pasteKeyPendingRef = useRef(0);
-  const pasteShapeRef = useRef<(systemText?: string) => Promise<void>>(async () => {});
+  const pasteShapeRef = useRef<(systemText?: string, options?: { inPlace?: boolean; delta?: { dx: number; dz: number; delevation: number }; source?: ClipboardPayload<WorkplaneShape> }) => Promise<void>>(async () => {});
   const [systemClipboardSupported, setSystemClipboardSupported] = useState(false);
   /**
    * Der Verlaufsblick: welcher Stand gerade gezeigt wird, null ausserhalb. Er
@@ -5362,6 +5368,7 @@ export function LayerlingEditor({
       placementElevation: placementElevationRef.current,
       placementWorkplane: placementWorkplaneFingerprint(placementWorkplaneRef.current),
       savedViews: JSON.stringify(readSavedViews(runtimeId)),
+      homeView: readHomeView(runtimeId) ? JSON.stringify(readHomeView(runtimeId)) : undefined,
       cornerRulers: JSON.stringify(readCornerRulers(runtimeId)),
       tape: JSON.stringify(readTape(runtimeId)),
     });
@@ -5451,6 +5458,7 @@ export function LayerlingEditor({
           // The camera and the saved views live under the runtime id; the file carries the document's own id (the camera fix).
           view: readDesignView(runtimeId),
           savedViews: readSavedViews(runtimeId),
+          homeView: readHomeView(runtimeId),
           cornerRulers: readCornerRulers(runtimeId),
           tapeMeasurements: readTape(runtimeId),
         };
@@ -8609,14 +8617,14 @@ export function LayerlingEditor({
    * Reading the system clipboard takes a moment. The copies are added to the document as it is when they arrive, which
    * only ever ADDS to it; a change of editing context meanwhile refuses the paste.
    */
-  const pasteShape = useCallback(async (systemText?: string, options: { inPlace?: boolean } = {}) => {
+  const pasteShape = useCallback(async (systemText?: string, options: { inPlace?: boolean; delta?: { dx: number; dz: number; delevation: number }; source?: ClipboardPayload<WorkplaneShape> } = {}) => {
     // L1-5 (P17, P18): adding only does not establish correctness. The ticket holds the DOCUMENT (the same store, not replaced, reverted or reopened in its
     // place while the clipboard was read) and the editing CONTEXT (not closed, or closed and opened again); it has no operand: nothing in the document is read.
     const pasteTicket = takeAsyncTicket("paste", []);
     const sourceProjectId = projectInfoRef.current.projectId;
     // The newest copy wins, wherever it landed: this tab, another tab (local
     // storage) or another browser (system clipboard).
-    const newest = newestClipboard([
+    const newest = options.source ?? newestClipboard([
       clipboardHeldRef.current,
       pageClipboard,
       readSharedClipboard(),
@@ -8641,7 +8649,11 @@ export function LayerlingEditor({
       // wherever the other program had them (#876); else each is moved a little from where it was.
       // 0.5.4 Paste in Place: exactly where they were (no nudge, no centring); everything else as Paste.
       const centering = !options.inPlace && workspaceSettingsRef.current.pasteCentered ? pasteCenteringShift(copies, placementWorkplaneRef.current) : null;
-      const pasted = options.inPlace ? copies : centering
+      // 0.5.4 Paste to Location: in place, then ONE translation of the top-level objects (a group moves whole; its parts are group-local), inside this same step.
+      const delta = options.delta;
+      const pasted = options.inPlace && delta
+        ? copies.map((shape) => ({ ...shape, x: cleanNearZero(shape.x + delta.dx), z: cleanNearZero(shape.z + delta.dz), elevation: cleanNearZero((shape.elevation ?? 0) + delta.delevation) }))
+        : options.inPlace ? copies : centering
         ? copies.map((shape) => ({
           ...shape,
           x: cleanNearZero(shape.x + centering.x),
@@ -8667,6 +8679,34 @@ export function LayerlingEditor({
     });
   }, [editWithTicket, takeAsyncTicket]);
   pasteShapeRef.current = pasteShape;
+
+  // 0.5.4 Paste to Location: the host asks (`edit.pasteToLocation`), the page says where the paste would land in place (`pasteToLocationPrompt`: the Inspector's own figures), the host's sheet
+  // sends the typed fields back (`paste.location`), and the page pastes there in ONE step. The clipboard read for the prompt is the one that is pasted.
+  const pasteLocationSourceRef = useRef<{ source: ClipboardPayload<WorkplaneShape>; reference: PositionXyz } | null>(null);
+  const promptPasteLocation = useCallback(async () => {
+    const newest = newestClipboard([clipboardHeldRef.current, pageClipboard, readSharedClipboard(), await readSystemClipboard()]);
+    const reference = newest ? referenceOfPasted(newest.shapes, workspaceSettingsRef.current, positionAtEdgeNow()) : null;
+    if (!newest || !reference) {
+      pasteLocationSourceRef.current = null;
+      setNotice(t("status.clipboardEmpty"));
+      return;
+    }
+    pasteLocationSourceRef.current = { source: newest, reference };
+    requestHostAction("pasteToLocationPrompt", { fields: shownFields(reference, workspaceSettingsRef.current), count: newest.shapes.length, from: positionAtEdgeNow() ? "edge" : "centre" });
+  }, [setNotice]);
+  const applyPasteLocation = useCallback((texts: { x: string; y: string; z: string }) => {
+    const held = pasteLocationSourceRef.current;
+    if (!held) { setNotice(t("status.clipboardEmpty")); return; }
+    const read = readFields(texts, held.reference, workspaceSettingsRef.current);
+    if (!read.ok) {
+      setNotice(read.message, true);
+      requestHostAction("pasteToLocationRefused", { message: read.message });
+      return;
+    }
+    pasteLocationSourceRef.current = null;
+    void pasteShapeRef.current(undefined, { inPlace: true, source: held.source, delta: translationBetween(held.reference, read.target) });
+  }, [setNotice]);
+  useEffect(() => onNativePasteLocation((fields) => applyPasteLocation(fields)), [applyPasteLocation]);
 
   // The paste that follows Ctrl+V (#1548): its clipboard text is handed over with the key press, so Firefox does not
   // ask with its Paste menu as it does when the page reads the clipboard itself. Only a paste after the editor's own
@@ -23469,6 +23509,7 @@ export function LayerlingEditor({
         onSplit={toggleSplitMode}
         onPaste={() => void pasteShape()}
         onPasteInPlace={() => void pasteShape(undefined, { inPlace: true })}
+        onPasteToLocation={() => void promptPasteLocation()}
         onRedo={redo}
         onSnap={snapSelected}
         onShowHidden={showHidden}

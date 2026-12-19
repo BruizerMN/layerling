@@ -40,6 +40,8 @@ export interface SignatureParts {
   placementElevation: number;
   placementWorkplane: string;
   savedViews: string;
+  /** 0.5.4: the design's own Home view as a save would write it (absent: none), so setting or resetting it is a change. */
+  homeView?: string;
   cornerRulers: string;
   tape: string;
   /** Linked objects: the update mode and the locations the person chose, when either was changed; absent otherwise. */
@@ -57,6 +59,7 @@ export function documentSignature(parts: SignatureParts): string {
     String(parts.placementElevation),
     parts.placementWorkplane,
     parts.savedViews,
+    ...(parts.homeView ? [parts.homeView] : []),
     parts.cornerRulers,
     parts.tape,
     ...(parts.links ? [parts.links] : []),

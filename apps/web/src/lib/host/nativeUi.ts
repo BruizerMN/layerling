@@ -25,7 +25,7 @@ export type NativeUiState = {
   /** Presentation Mode is showing the standby screen (the model is hidden); the host titles its Presentation menu from it. */
   standby?: boolean;
   edit?: { undo: boolean; redo: boolean; cut: boolean; copy: boolean; paste: boolean; duplicate: boolean; delete: boolean; history: boolean; historyActive: boolean; sameColour?: boolean; sameColourLocked?: boolean } | null;
-  view?: { groupEditing?: boolean; hiddenCount: number; selectionHidden: boolean; hasSelection: boolean; outlinerOpen: boolean; noteCount: number; notesVisible: boolean; overhangsVisible: boolean; overhangAngle: number } | null;
+  view?: { groupEditing?: boolean; hasCustomHome?: boolean; hiddenCount: number; selectionHidden: boolean; hasSelection: boolean; outlinerOpen: boolean; noteCount: number; notesVisible: boolean; overhangsVisible: boolean; overhangAngle: number } | null;
   /** Build 0095: which View Bar commands the mounted view (3D or Sketch) can run now and which are on; the host's "View Bar" menu validates and checks from it. */
   viewBar?: ViewBarState | null;
   file?: { import: boolean; export: boolean; attachments: boolean; /** Build 0070: Import Layerling Files can run now (3D, history view closed). */ insertDesigns?: boolean } | null;
@@ -93,7 +93,7 @@ export function publishUiState(incoming: NativeUiState) {
 }
 
 /** Asks the host to open one of its windows. */
-export function requestHostAction(action: "openSettings" | "openDocumentSettings" | "enterPresentation" | "showMeasureTape" | "showMeasureCornerRuler" | "showMeasureProtractor" | "confirmClearMeasurements" | "showSectionView" | "toggleObjectsTab" | "confirmCancelGroupEditing" | "confirmMeshRepair" | "thermalBannerShow" | "thermalBannerDismiss", detail: { meshes?: number; objects?: number; source?: "command" | "load"; scanMs?: number } = {}) {
+export function requestHostAction(action: "openSettings" | "openDocumentSettings" | "enterPresentation" | "showMeasureTape" | "showMeasureCornerRuler" | "showMeasureProtractor" | "confirmClearMeasurements" | "showSectionView" | "toggleObjectsTab" | "confirmCancelGroupEditing" | "confirmMeshRepair" | "thermalBannerShow" | "thermalBannerDismiss" | "pasteToLocationPrompt" | "pasteToLocationRefused", detail: { meshes?: number; objects?: number; source?: "command" | "load"; scanMs?: number; fields?: { x: string; y: string; z: string }; count?: number; from?: "centre" | "edge"; message?: string } = {}) {
   const bridge = getHostBridge();
   if (!documentId || !bridge?.supportsUi()) return false;
   void bridge.sendUi("ui.action", { documentId, action, ...detail });
