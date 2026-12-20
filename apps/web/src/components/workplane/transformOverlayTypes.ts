@@ -99,6 +99,22 @@ export const CORNER_DOT_MIN_SCREEN_DISTANCE = 22;
  * resize handle lies too; the dot slides along the edge so both can be taken. Only where the dot is drawn
  * changes: a drag measures how far the pointer moved, not where the dot was.
  */
+/**
+ * Where the rotation summary ("X 90° · Y 0° · Z 0°") stands: centred under the selection, below the lowest handle - and below the lowest rotation arrow, whose tag
+ * (the letter of its axis) must stay readable: the arrow under a turned body can hang lower than every other handle. The arrow's tag and arrowheads reach about
+ * ROTATE_ARROW_REACH pixels below its middle.
+ */
+export const ANGLE_BADGE_GAP = 30;
+export const ROTATE_ARROW_REACH = 20;
+export const ANGLE_BADGE_ARROW_GAP = 18;
+export function angleBadgePlacement(handles: ReadonlyArray<{ x: number; y: number }>, rotateHandles: ReadonlyArray<{ x: number; y: number }>) {
+  if (handles.length === 0) return null;
+  const x = handles.reduce((sum, handle) => sum + handle.x, 0) / handles.length;
+  const belowHandles = Math.max(...handles.map((handle) => handle.y)) + ANGLE_BADGE_GAP;
+  const belowArrows = rotateHandles.length > 0 ? Math.max(...rotateHandles.map((handle) => handle.y)) + ROTATE_ARROW_REACH + ANGLE_BADGE_ARROW_GAP : -Infinity;
+  return { x, y: Math.max(belowHandles, belowArrows) };
+}
+
 export function handleClearOfOthers<T extends { x: number; y: number }>(
   point: T,
   along: { x: number; y: number },

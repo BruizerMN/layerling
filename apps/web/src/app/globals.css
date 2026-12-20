@@ -9790,7 +9790,8 @@ html[data-theme="dark"] .align-dot.axis-z, html[data-theme="dark"] .align-spread
   position: absolute;
   left: 0;
   top: 0;
-  z-index: 3;
+  /* Under the rotation arrows (3) and their tags: where the two meet, the arrow's letter is the one that shows. */
+  z-index: 2;
   padding: 4px 9px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.94);

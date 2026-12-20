@@ -3,6 +3,7 @@ import { Lock } from "lucide-react";
 import { t } from "@/lib/i18n";
 import * as THREE from "three";
 import {
+  angleBadgePlacement,
   measureKeyForHandle,
   ROTATION_WHEEL_SHIFT_SNAP_DEGREES,
   ROTATION_WHEEL_SNAP_DEGREES,
@@ -439,12 +440,12 @@ export function TransformOverlay({
         />
       ) : null}
       {!hideDimensionMarks && !rotationReadout && angleBadge && box.handles.length > 0 ? (
-        // Below the lowest handle, centred under the selection.
+        // Below the lowest handle and the lowest rotation arrow, centred under the selection.
         <div
           className="rotation-angle-badge"
           style={{
-            "--overlay-x": `${box.handles.reduce((sum, handle) => sum + handle.x, 0) / box.handles.length}px`,
-            "--overlay-y": `${Math.max(...box.handles.map((handle) => handle.y)) + 30}px`,
+            "--overlay-x": `${angleBadgePlacement(box.handles, box.rotateHandles)!.x}px`,
+            "--overlay-y": `${angleBadgePlacement(box.handles, box.rotateHandles)!.y}px`,
           } as CSSProperties}
         >
           {angleBadge}
